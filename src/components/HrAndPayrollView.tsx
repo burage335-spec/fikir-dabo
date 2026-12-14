@@ -1,0 +1,1291 @@
+import React, { useEffect, useState } from 'react';
+import { Plus, Check, X, Printer, Upload, FileText, Download, Calendar, Pencil, Trash2, Building2 } from 'lucide-react';
+import { apiFetch } from '../api.ts';
+import { usePreferences } from '../i18n.tsx';
+import { formatETB, hasModuleAccess, type AuthUser } from '../types.ts';
+import { extractShopInfo, type ShopHeaderInfo } from '../utils/orderPdf.ts';
+import { downloadPayrollBankPdf } from '../utils/payrollPdf.ts';
+
+const LEAVE_TYPES = [
+  'Annual Leave',
+  'Sick Leave',
+  'Maternity / Paternity Leave',
+  'Emergency Leave',
+  'Bereavement Leave',
+  'Marriage Leave',
+  'Unpaid Leave',
+  'Study / Training Leave',
+];
+
+function calcLeaveDays(start: string, end: string): string {
+  if (!start || !end) return '1';
+  const diff = Math.round((new Date(end).getTime() - new Date(start).getTime()) / 86400000) + 1;
+  return String(Math.max(1, Number.isFinite(diff) ? diff : 1));
+}
+
+export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'attendance' | 'leave' | 'payroll'; user: AuthUser }) {
+  const { t } = usePreferences();
+  const [employees, setEmployees] = useState<any[]>([]);
+  const [departments, setDepartments] = useState<any[]>([]);
+  const [branches, setBranches] = useState<any[]>([]);
+  const [hrRecords, setHrRecords] = useState<any[]>([]);
+  const [attendance, setAttendance] = useState<any[]>([]);
+  const [leaves, setLeaves] = useState<any[]>([]);
+  const [payrolls, setPayrolls] = useState<any[]>([]);
+  const [attDate, setAttDate] = useState('2026-12-10');
+  const [error, setError] = useState('');
+  const [okMsg, setOkMsg] = useState('');
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const emptyEmpForm = () => ({
+    fullName: '',
+    idNumber: '',
+    phone: '',
+    email: '',
+    departmentId: '2',
+    branchId: '1',
+    position: 'Artisan Baker',
+    hireDate: todayIso,
+    contractType: 'Permanent',
+    basicSalary: '18000',
+    housingAllowance: '2000',
+    transportAllowance: '1200',
+    bankName: 'Commercial Bank of Ethiopia',
+    bankAccountNumber: '',
+    photoUrl: '',
+    cvDataUrl: '',
+    cvFilename: '',
+  });
+  const [showEmpModal, setShowEmpModal] = useState(false);
+  const [editingEmp, setEditingEmp] = useState<any>(null);
+  const [empForm, setEmpForm] = useState(emptyEmpForm);
+  const [empSaving, setEmpSaving] = useState(false);
+  const [empSearch, setEmpSearch] = useState('');
+  const [empLeaveTarget, setEmpLeaveTarget] = useState<any>(null);
+  const [empLeaveForm, setEmpLeaveForm] = useState({
+    leaveType: 'Annual Leave',
+    startDate: todayIso,
+    endDate: todayIso,
+    daysCount: '1',
+    reason: '',
+  });
+  const [cvPreviewEmp, setCvPreviewEmp] = useState<any>(null);
+  const [showHrModal, setShowHrModal] = useState(false);
+  const [hrForm, setHrForm] = useState({
+    employeeId: '1',
+    recordType: 'Performance Appraisal',
+    title: '',
+    recordDate: new Date().toISOString().slice(0, 10),
+    scoreOrOutcome: '',
+    notes: '',
+  });
+  const [attForm, setAttForm] = useState({
+    employeeId: '1',
+    shiftName: 'Morning Shift',
+    clockIn: '08:00',
+    clockOut: '17:00',
+    status: 'Present',
+    lateMinutes: '0',
+    overtimeHours: '0',
+  });
+  const [leaveForm, setLeaveForm] = useState({ employeeId: '1', leaveType: 'Annual Leave', startDate: '2026-12-15', endDate: '2026-12-17', daysCount: '3', reason: '' });
+  const [payPeriod, setPayPeriod] = useState('2026-12');
+  const [payBranchId, setPayBranchId] = useState('all');
+  const [payslipModal, setPayslipModal] = useState<any>(null);
+  const [bankSheetModal, setBankSheetModal] = useState<any>(null);
+  const [shopInfo, setShopInfo] = useState<ShopHeaderInfo>(() => extractShopInfo({}));
+
+  const load = async () => {
+    const [d, b, settings] = await Promise.all([
+      apiFetch('/api/departments'),
+      apiFetch('/api/branches'),
+      apiFetch('/api/settings').catch(() => ({})),
+    ]);
+    setDepartments(d);
+    setBranches(b);
+    setShopInfo(extractShopInfo(settings || {}));
+    if (hasModuleAccess(user, 'employees', 'view')) {
+      setEmployees(await apiFetch('/api/employees'));
+    }
+    if (mode === 'hr') setHrRecords(await apiFetch('/api/hr-records'));
+    if (mode === 'attendance') setAttendance(await apiFetch(`/api/attendance?date=${attDate}`));
+    if (mode === 'leave') setLeaves(await apiFetch('/api/leave-requests'));
+    if (mode === 'payroll') setPayrolls(await apiFetch('/api/payroll'));
+  };
+
+  useEffect(() => {
+    load().catch((e) => setError(e.message));
+  }, [mode, attDate]);
+
+  const openNewEmployeeModal = () => {
+    setEditingEmp(null);
+    setEmpForm(emptyEmpForm());
+    setShowEmpModal(true);
+  };
+
+  const openEditEmployeeModal = (emp: any) => {
+    setEditingEmp(emp);
+    setEmpForm({
+      fullName: emp.full_name || '',
+      idNumber: emp.id_number || '',
+      phone: emp.phone || '',
+      email: emp.email || '',
+      departmentId: String(emp.department_id || 2),
+      branchId: String(emp.branch_id || 1),
+      position: emp.position || '',
+      hireDate: emp.hire_date || todayIso,
+      contractType: emp.contract_type || 'Permanent',
+      basicSalary: String(emp.basic_salary ?? 0),
+      housingAllowance: String(emp.housing_allowance ?? 0),
+      transportAllowance: String(emp.transport_allowance ?? 0),
+      bankName: emp.bank_name || 'Commercial Bank of Ethiopia',
+      bankAccountNumber: emp.bank_account_number || '',
+      photoUrl: emp.photo_url || '',
+      cvDataUrl: emp.cv_data_url || '',
+      cvFilename: emp.cv_filename || '',
+    });
+    setShowEmpModal(true);
+  };
+
+  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 3 * 1024 * 1024) {
+      setError('Employee photo must be under 3 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setEmpForm((prev) => ({ ...prev, photoUrl: reader.result as string }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleCvUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setError('CV document must be under 5 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setEmpForm((prev) => ({ ...prev, cvDataUrl: reader.result as string, cvFilename: file.name }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleHire = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(''); setOkMsg('');
+    setEmpSaving(true);
+    try {
+      if (editingEmp) {
+        await apiFetch(`/api/employees/${editingEmp.id}`, {
+          method: 'PUT',
+          body: JSON.stringify(empForm),
+        });
+        setOkMsg(`Updated employee profile for ${empForm.fullName}.`);
+      } else {
+        await apiFetch('/api/employees', { method: 'POST', body: JSON.stringify(empForm) });
+        setOkMsg(`Employee ${empForm.fullName} added to directory.`);
+      }
+      setShowEmpModal(false);
+      setEditingEmp(null);
+      await load();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setEmpSaving(false);
+    }
+  };
+
+  const openEmpLeaveModal = (emp: any) => {
+    setEmpLeaveTarget(emp);
+    setEmpLeaveForm({
+      leaveType: 'Annual Leave',
+      startDate: todayIso,
+      endDate: todayIso,
+      daysCount: '1',
+      reason: '',
+    });
+  };
+
+  const submitEmpLeaveRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!empLeaveTarget) return;
+    setError(''); setOkMsg('');
+    try {
+      await apiFetch('/api/leave-requests', {
+        method: 'POST',
+        body: JSON.stringify({
+          employeeId: empLeaveTarget.id,
+          leaveType: empLeaveForm.leaveType,
+          startDate: empLeaveForm.startDate,
+          endDate: empLeaveForm.endDate,
+          daysCount: Number(empLeaveForm.daysCount || 1),
+          reason: empLeaveForm.reason,
+        }),
+      });
+      setOkMsg(`Leave request submitted for ${empLeaveTarget.full_name} (${empLeaveForm.leaveType} · ${empLeaveForm.daysCount}d).`);
+      setEmpLeaveTarget(null);
+      await load();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const createHrRecord = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(''); setOkMsg('');
+    try {
+      await apiFetch('/api/hr-records', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...hrForm,
+          employeeId: Number(hrForm.employeeId),
+        }),
+      });
+      setShowHrModal(false);
+      setHrForm({ ...hrForm, title: '', scoreOrOutcome: '', notes: '' });
+      setOkMsg('HR record logged.');
+      await load();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const submitAttendance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(''); setOkMsg('');
+    try {
+      await apiFetch('/api/attendance', {
+        method: 'POST',
+        body: JSON.stringify({
+          employeeId: Number(attForm.employeeId),
+          workDate: attDate,
+          shiftName: attForm.shiftName,
+          clockIn: attForm.clockIn || null,
+          clockOut: attForm.clockOut || null,
+          status: attForm.status,
+          lateMinutes: Number(attForm.lateMinutes || 0),
+          overtimeHours: Number(attForm.overtimeHours || 0),
+        }),
+      });
+      setOkMsg(`Attendance recorded for ${attDate}.`);
+      await load();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const markAttendance = async (employeeId: number, status: string) => {
+    try {
+      await apiFetch('/api/attendance', {
+        method: 'POST',
+        body: JSON.stringify({ employeeId, workDate: attDate, clockIn: '08:00', clockOut: status === 'Present' ? '17:00' : null, status }),
+      });
+      setOkMsg('Attendance updated.');
+      await load();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const submitLeave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(''); setOkMsg('');
+    try {
+      await apiFetch('/api/leave-requests', { method: 'POST', body: JSON.stringify(leaveForm) });
+      setLeaveForm({ ...leaveForm, reason: '' });
+      setOkMsg('Leave request submitted.');
+      await load();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const decideLeave = async (id: number, decision: 'Approved' | 'Rejected') => {
+    try {
+      await apiFetch(`/api/leave-requests/${id}/decide`, { method: 'POST', body: JSON.stringify({ decision }) });
+      setOkMsg(`Leave request ${decision.toLowerCase()}.`);
+      await load();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const generatePayroll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(''); setOkMsg('');
+    try {
+      await apiFetch('/api/payroll', {
+        method: 'POST',
+        body: JSON.stringify({
+          periodMonth: payPeriod,
+          branchId: payBranchId === 'all' ? null : Number(payBranchId),
+        }),
+      });
+      setOkMsg(`Monthly payroll run generated for ${payPeriod}.`);
+      await load();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const approvePayroll = async (id: number) => {
+    setError(''); setOkMsg('');
+    try {
+      await apiFetch(`/api/payroll/${id}/approve`, { method: 'POST' });
+      setOkMsg('Payroll approved and posted to Salaries Expense & Payable.');
+      await load();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  return (
+    <div className="space-y-4">
+      {error && (
+        <div className="p-3 bg-[#FEF2F2] dark:bg-[#2B1414] border border-[#FECACA] dark:border-[#7F1D1D] rounded-lg text-xs text-[#B91C1C] dark:text-[#FCA5A5]">
+          {error}
+        </div>
+      )}
+      {okMsg && (
+        <div className="p-3 bg-[#F0FDF4] dark:bg-[#112618] border border-[#BBF7D0] dark:border-[#166534] rounded-lg text-xs text-[#15803D] dark:text-[#86EFAC]">
+          {okMsg}
+        </div>
+      )}
+
+      {mode === 'employees' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
+            <div>
+              <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Employee Directory & HR Documents')}</h2>
+              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Staff photos, CV documents, hiring dates, compensation, and per-employee leave requests</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                placeholder="Search name, code, position..."
+                value={empSearch}
+                onChange={(e) => setEmpSearch(e.target.value)}
+                className="px-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg w-52 text-[#1F1713] dark:text-[#F5EFE6]"
+              />
+              {hasModuleAccess(user, 'employees', 'create') && (
+                <button
+                  type="button"
+                  onClick={openNewEmployeeModal}
+                  className="px-3.5 py-2 text-xs font-medium bg-[#4A2C1D] hover:bg-[#3A2216] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" /> {t('New Employee')}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-[#F4EFE8] dark:bg-[#241C17] text-[#4A2C1D] dark:text-[#E5B966] border-b border-[#E8E2D9] dark:border-[#332720]">
+                <tr>
+                  <th className="text-left px-4 py-3">{t('Employee')}</th>
+                  <th className="text-left px-4 py-3">{t('Department / Position')}</th>
+                  <th className="text-left px-4 py-3">{t('Bank Account')}</th>
+                  <th className="text-left px-4 py-3">{t('Branch')}</th>
+                  <th className="text-left px-4 py-3">{t('Hiring Date')}</th>
+                  <th className="text-left px-4 py-3">{t('CV Document')}</th>
+                  <th className="text-right px-4 py-3">{t('Compensation')}</th>
+                  <th className="text-right px-4 py-3">{t('Leave Bal')}</th>
+                  <th className="text-right px-4 py-3">{t('Actions')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+                {employees
+                  .filter((e) => {
+                    if (!empSearch.trim()) return true;
+                    const q = empSearch.trim().toLowerCase();
+                    return `${e.emp_code} ${e.id_number || ''} ${e.full_name} ${e.position} ${e.department_name} ${e.phone} ${e.bank_account_number || ''}`.toLowerCase().includes(q);
+                  })
+                  .map((e) => {
+                    const initials = String(e.full_name || 'EM')
+                      .split(' ')
+                      .map((p: string) => p[0])
+                      .join('')
+                      .slice(0, 2)
+                      .toUpperCase();
+                    return (
+                      <tr key={e.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+                        <td className="px-4 py-2.5">
+                          <div className="flex items-center gap-2.5">
+                            {e.photo_url ? (
+                              <img
+                                src={e.photo_url}
+                                alt={e.full_name}
+                                referrerPolicy="no-referrer"
+                                className="w-9 h-9 rounded-lg object-cover border border-[#E8E2D9] dark:border-[#332720] shrink-0"
+                              />
+                            ) : (
+                              <div className="w-9 h-9 rounded-lg bg-[#F4EFE8] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] flex items-center justify-center text-[11px] font-semibold text-[#4A2C1D] dark:text-[#E5B966] shrink-0">
+                                {initials}
+                              </div>
+                            )}
+                            <div>
+                              <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{e.full_name}</div>
+                              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] font-mono-num">
+                                {e.emp_code} · ID: {e.id_number || '—'} · {e.phone}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <div className="text-[#1F1713] dark:text-[#F5EFE6]">{e.position}</div>
+                          <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{e.department_name}</div>
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <div className="text-[#1F1713] dark:text-[#F5EFE6]">{e.bank_name || '—'}</div>
+                          <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] font-mono-num">{e.bank_account_number || 'Not set'}</div>
+                        </td>
+                        <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{e.branch_name}</td>
+                        <td className="px-4 py-2.5 font-mono-num whitespace-nowrap text-[#1F1713] dark:text-[#F5EFE6]">{e.hire_date}</td>
+                        <td className="px-4 py-2.5">
+                          {e.cv_data_url ? (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setCvPreviewEmp(e)}
+                                className="px-2 py-1 text-[11px] bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#4A2C1D] dark:text-[#E5B966] rounded inline-flex items-center gap-1 whitespace-nowrap"
+                              >
+                                <FileText className="w-3 h-3 text-[#B47B2B] dark:text-[#E5B966]" /> {t('View CV')}
+                              </button>
+                              <a
+                                href={e.cv_data_url}
+                                download={e.cv_filename || `${e.emp_code}-CV`}
+                                title={e.cv_filename || 'Download CV'}
+                                className="p-1 text-[#6B5E53] dark:text-[#B5A89B] hover:text-[#1F1713] dark:hover:text-[#F5EFE6]"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                              </a>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('No CV')}</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono-num whitespace-nowrap">
+                          <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{formatETB(e.basic_salary)}</div>
+                          <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                            +{formatETB(Number(e.housing_allowance || 0) + Number(e.transport_allowance || 0))}
+                          </div>
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono-num whitespace-nowrap text-[#1F1713] dark:text-[#F5EFE6]">
+                          <div>{e.leave_balance} days</div>
+                          {Number(e.pending_leaves || 0) > 0 && (
+                            <div className="text-[11px] text-[#B45309] dark:text-[#FBBF24]">{e.pending_leaves} pending</div>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {hasModuleAccess(user, 'leave', 'create') && (
+                              <button
+                                type="button"
+                                onClick={() => openEmpLeaveModal(e)}
+                                className="px-2.5 py-1 text-[11px] font-medium bg-[#B47B2B] hover:bg-[#996622] text-white rounded inline-flex items-center gap-1"
+                              >
+                                <Calendar className="w-3 h-3" /> {t('Leave Request')}
+                              </button>
+                            )}
+                            {hasModuleAccess(user, 'employees', 'edit') && (
+                              <button
+                                type="button"
+                                onClick={() => openEditEmployeeModal(e)}
+                                title="Edit employee, photo & CV"
+                                className="px-2 py-1 text-[11px] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded inline-flex items-center gap-1"
+                              >
+                                <Pencil className="w-3 h-3" /> {t('Edit')}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+              </tbody>
+            </table>
+          </div>
+
+          {showEmpModal && (
+            <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+              <form onSubmit={handleHire} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-lg space-y-4 max-h-[90vh] overflow-y-auto">
+                <div className="flex items-center justify-between border-b border-[#F1ECE4] dark:border-[#2A201A] pb-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
+                      {editingEmp ? `${t('Edit')} · ${editingEmp.emp_code}` : t('New Employee')}
+                    </h3>
+                    <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">Upload staff photo, attach CV document, and record hiring date</p>
+                  </div>
+                  <button type="button" onClick={() => setShowEmpModal(false)} className="p-1 text-[#6B5E53] dark:text-[#B5A89B] hover:text-[#1F1713] dark:hover:text-[#F5EFE6]">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Photo Upload */}
+                <div className="flex items-center gap-4 bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3">
+                  {empForm.photoUrl ? (
+                    <img
+                      src={empForm.photoUrl}
+                      alt="Employee preview"
+                      referrerPolicy="no-referrer"
+                      className="w-16 h-16 rounded-xl object-cover border border-[#E8E2D9] dark:border-[#332720] shrink-0"
+                    />
+                  ) : (
+                    <div className="w-16 h-16 rounded-xl bg-white dark:bg-[#140F0D] border border-dashed border-[#D6CEC2] dark:border-[#332720] flex items-center justify-center text-[11px] text-[#6B5E53] dark:text-[#B5A89B] shrink-0">
+                      No Photo
+                    </div>
+                  )}
+                  <div className="flex-1 space-y-1.5">
+                    <div className="text-xs font-medium text-[#1F1713] dark:text-[#F5EFE6]">{t('Employee Photo')}</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="px-3 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg cursor-pointer inline-flex items-center gap-1.5 text-[#1F1713] dark:text-[#F5EFE6]">
+                        <Upload className="w-3.5 h-3.5 text-[#B47B2B] dark:text-[#E5B966]" /> {t('Upload Photo')}
+                        <input type="file" accept="image/*" onChange={handlePhotoUpload} className="hidden" />
+                      </label>
+                      {empForm.photoUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setEmpForm({ ...empForm, photoUrl: '' })}
+                          className="px-2.5 py-1.5 text-xs text-[#B91C1C] dark:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#2B1414] rounded-lg inline-flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3 h-3" /> {t('Remove')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Full Name')}</label>
+                    <input
+                      required
+                      placeholder={t('Full Name')}
+                      value={empForm.fullName}
+                      onChange={(e) => setEmpForm({ ...empForm, fullName: e.target.value })}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('ID Number')} (National / Staff ID)</label>
+                    <input
+                      placeholder="e.g. ETH-ID-104821"
+                      value={empForm.idNumber}
+                      onChange={(e) => setEmpForm({ ...empForm, idNumber: e.target.value })}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Phone Number')}</label>
+                    <input
+                      required
+                      placeholder="+251 9..."
+                      value={empForm.phone}
+                      onChange={(e) => setEmpForm({ ...empForm, phone: e.target.value })}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">Email (Optional)</label>
+                    <input
+                      type="email"
+                      placeholder="staff@fikirbakery.com"
+                      value={empForm.email}
+                      onChange={(e) => setEmpForm({ ...empForm, email: e.target.value })}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Position / Role')}</label>
+                    <input
+                      required
+                      placeholder="Position"
+                      value={empForm.position}
+                      onChange={(e) => setEmpForm({ ...empForm, position: e.target.value })}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Department')}</label>
+                    <select value={empForm.departmentId} onChange={(e) => setEmpForm({ ...empForm, departmentId: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                      {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Branch')}</label>
+                    <select value={empForm.branchId} onChange={(e) => setEmpForm({ ...empForm, branchId: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                      {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Hiring Date')}</label>
+                    <input
+                      type="date"
+                      required
+                      value={empForm.hireDate}
+                      onChange={(e) => setEmpForm({ ...empForm, hireDate: e.target.value })}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Basic Salary')}</label>
+                    <input type="number" placeholder={t('Basic Salary')} value={empForm.basicSalary} onChange={(e) => setEmpForm({ ...empForm, basicSalary: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">Housing Allow.</label>
+                    <input type="number" placeholder="Housing" value={empForm.housingAllowance} onChange={(e) => setEmpForm({ ...empForm, housingAllowance: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">Transport Allow.</label>
+                    <input type="number" placeholder="Transport" value={empForm.transportAllowance} onChange={(e) => setEmpForm({ ...empForm, transportAllowance: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Bank Name')}</label>
+                    <input
+                      placeholder="Commercial Bank of Ethiopia"
+                      value={empForm.bankName}
+                      onChange={(e) => setEmpForm({ ...empForm, bankName: e.target.value })}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Bank Account Number')}</label>
+                    <input
+                      placeholder="1000..."
+                      value={empForm.bankAccountNumber}
+                      onChange={(e) => setEmpForm({ ...empForm, bankAccountNumber: e.target.value })}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]"
+                    />
+                  </div>
+                </div>
+
+                {/* CV Document Upload */}
+                <div className="bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-[#1F1713] dark:text-[#F5EFE6]">{t('CV Document')}</span>
+                    <span className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">PDF, Word, or Image (max 5 MB)</span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="px-3 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg cursor-pointer inline-flex items-center gap-1.5 text-[#1F1713] dark:text-[#F5EFE6]">
+                      <FileText className="w-3.5 h-3.5 text-[#B47B2B] dark:text-[#E5B966]" /> {empForm.cvDataUrl ? 'Replace CV File' : 'Upload CV Document'}
+                      <input
+                        type="file"
+                        accept=".pdf,.doc,.docx,.txt,.png,.jpg,.jpeg,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                        onChange={handleCvUpload}
+                        className="hidden"
+                      />
+                    </label>
+                    {empForm.cvDataUrl && (
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className="text-[#15803D] dark:text-[#4ADE80] font-medium truncate max-w-[200px]">{empForm.cvFilename || 'CV attached'}</span>
+                        <button
+                          type="button"
+                          onClick={() => setEmpForm({ ...empForm, cvDataUrl: '', cvFilename: '' })}
+                          className="text-[#B91C1C] dark:text-[#F87171] hover:underline text-[11px]"
+                        >
+                          {t('Remove')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button type="button" onClick={() => setShowEmpModal(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">{t('Cancel')}</button>
+                  <button type="submit" disabled={empSaving} className="px-4 py-2 text-xs font-medium bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg disabled:opacity-50">
+                    {empSaving ? t('Saving...') : editingEmp ? t('Update Employee') : t('Save Employee')}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {empLeaveTarget && (
+            <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+              <form onSubmit={submitEmpLeaveRequest} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-md space-y-4">
+                <div className="flex items-center justify-between border-b border-[#F1ECE4] dark:border-[#2A201A] pb-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Request Leave')} · {empLeaveTarget.full_name}</h3>
+                    <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                      {empLeaveTarget.emp_code} · {empLeaveTarget.department_name} · Balance: {empLeaveTarget.leave_balance} days
+                    </p>
+                  </div>
+                  <button type="button" onClick={() => setEmpLeaveTarget(null)} className="p-1 text-[#6B5E53] dark:text-[#B5A89B] hover:text-[#1F1713] dark:hover:text-[#F5EFE6]">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Type of Leave Requested')}</label>
+                  <select
+                    value={empLeaveForm.leaveType}
+                    onChange={(e) => setEmpLeaveForm({ ...empLeaveForm, leaveType: e.target.value })}
+                    className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+                  >
+                    {LEAVE_TYPES.map((lt) => (
+                      <option key={lt} value={lt}>{lt}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Start Date')}</label>
+                    <input
+                      type="date"
+                      required
+                      value={empLeaveForm.startDate}
+                      onChange={(e) => {
+                        const s = e.target.value;
+                        const end = empLeaveForm.endDate < s ? s : empLeaveForm.endDate;
+                        setEmpLeaveForm({ ...empLeaveForm, startDate: s, endDate: end, daysCount: calcLeaveDays(s, end) });
+                      }}
+                      className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('End Date')}</label>
+                    <input
+                      type="date"
+                      required
+                      min={empLeaveForm.startDate}
+                      value={empLeaveForm.endDate}
+                      onChange={(e) => {
+                        const end = e.target.value;
+                        setEmpLeaveForm({ ...empLeaveForm, endDate: end, daysCount: calcLeaveDays(empLeaveForm.startDate, end) });
+                      }}
+                      className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Total Days')}</label>
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      value={empLeaveForm.daysCount}
+                      onChange={(e) => setEmpLeaveForm({ ...empLeaveForm, daysCount: e.target.value })}
+                      className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Reason for Leave')}</label>
+                  <textarea
+                    required
+                    rows={3}
+                    placeholder="Enter reason or supporting details..."
+                    value={empLeaveForm.reason}
+                    onChange={(e) => setEmpLeaveForm({ ...empLeaveForm, reason: e.target.value })}
+                    className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-1">
+                  <button type="button" onClick={() => setEmpLeaveTarget(null)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">{t('Cancel')}</button>
+                  <button type="submit" className="px-4 py-2 text-xs font-medium bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg">{t('Submit Leave Request')}</button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {cvPreviewEmp && (
+            <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+              <div className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-5 w-full max-w-2xl space-y-3 max-h-[90vh] flex flex-col">
+                <div className="flex items-center justify-between border-b border-[#F1ECE4] dark:border-[#2A201A] pb-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('CV Document')} · {cvPreviewEmp.full_name}</h3>
+                    <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{cvPreviewEmp.cv_filename || `${cvPreviewEmp.emp_code}-CV`}</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <a
+                      href={cvPreviewEmp.cv_data_url}
+                      download={cvPreviewEmp.cv_filename || `${cvPreviewEmp.emp_code}-CV`}
+                      className="px-3 py-1.5 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg inline-flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" /> {t('Download CV')}
+                    </a>
+                    <button type="button" onClick={() => setCvPreviewEmp(null)} className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                      {t('Close')}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex-1 min-h-[380px] bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg overflow-hidden flex items-center justify-center">
+                  {String(cvPreviewEmp.cv_data_url).startsWith('data:image/') ? (
+                    <img src={cvPreviewEmp.cv_data_url} alt={cvPreviewEmp.cv_filename || 'CV'} className="max-h-[65vh] object-contain" />
+                  ) : String(cvPreviewEmp.cv_data_url).startsWith('data:application/pdf') ? (
+                    <iframe title="Employee CV" src={cvPreviewEmp.cv_data_url} className="w-full h-[65vh] border-0" />
+                  ) : (
+                    <div className="p-8 text-center space-y-2 text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+                      <FileText className="w-8 h-8 mx-auto text-[#B47B2B] dark:text-[#E5B966]" />
+                      <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{cvPreviewEmp.cv_filename || 'Attached Document'}</div>
+                      <p>Use the Download CV button above to open this document.</p>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {mode === 'hr' && (
+        <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Human Resources — Performance, Training & Recruitment')}</h2>
+              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Employee appraisals, food-safety certifications, and disciplinary logs</p>
+            </div>
+            {hasModuleAccess(user, 'hr', 'create') && (
+              <button onClick={() => setShowHrModal(true)} className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg flex items-center gap-1.5">
+                <Plus className="w-3.5 h-3.5" /> {t('Add HR Record')}
+              </button>
+            )}
+          </div>
+          <div className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A] text-xs">
+            {hrRecords.map((r) => (
+              <div key={r.id} className="py-3 flex items-start justify-between gap-4">
+                <div>
+                  <div className="font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{r.title} · {r.full_name} ({r.emp_code})</div>
+                  <div className="text-[#6B5E53] dark:text-[#B5A89B] mt-0.5">{r.record_type} · {r.record_date} · {r.notes}</div>
+                </div>
+                <span className="font-mono-num font-semibold text-[#4A2C1D] dark:text-[#E5B966] whitespace-nowrap">{r.score_or_outcome}</span>
+              </div>
+            ))}
+          </div>
+          {showHrModal && (
+            <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+              <form onSubmit={createHrRecord} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-md space-y-3">
+                <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Log HR Record')}</h3>
+                <select value={hrForm.employeeId} onChange={(e) => setHrForm({ ...hrForm, employeeId: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                  {employees.map((e) => <option key={e.id} value={e.id}>{e.full_name} ({e.emp_code})</option>)}
+                </select>
+                <div className="grid grid-cols-2 gap-2">
+                  <select value={hrForm.recordType} onChange={(e) => setHrForm({ ...hrForm, recordType: e.target.value })} className="px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                    <option>Performance Appraisal</option>
+                    <option>Food Safety Training</option>
+                    <option>Recruitment</option>
+                    <option>Disciplinary</option>
+                    <option>Promotion</option>
+                  </select>
+                  <input type="date" value={hrForm.recordDate} onChange={(e) => setHrForm({ ...hrForm, recordDate: e.target.value })} className="px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                </div>
+                <input required placeholder="Record Title (e.g. HACCP Level 2 Certification)" value={hrForm.title} onChange={(e) => setHrForm({ ...hrForm, title: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                <input placeholder="Score / Outcome (e.g. 94% / Passed)" value={hrForm.scoreOrOutcome} onChange={(e) => setHrForm({ ...hrForm, scoreOrOutcome: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                <textarea placeholder="Notes & evaluator observations" value={hrForm.notes} onChange={(e) => setHrForm({ ...hrForm, notes: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" rows={2} />
+                <div className="flex justify-end gap-2 pt-2">
+                  <button type="button" onClick={() => setShowHrModal(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">{t('Cancel')}</button>
+                  <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg">{t('Save Record')}</button>
+                </div>
+              </form>
+            </div>
+          )}
+        </div>
+      )}
+
+      {mode === 'attendance' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
+            <div>
+              <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Daily Attendance & Shift Logs')}</h2>
+              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Track clock-ins, late arrivals, and bakery overtime hours</p>
+            </div>
+            <input type="date" value={attDate} onChange={(e) => setAttDate(e.target.value)} className="px-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+          </div>
+
+          {hasModuleAccess(user, 'attendance', 'create') && (
+            <form onSubmit={submitAttendance} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 grid grid-cols-2 sm:grid-cols-7 gap-2.5 items-end">
+              <div className="col-span-2 sm:col-span-2">
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Employee')}</label>
+                <select value={attForm.employeeId} onChange={(e) => setAttForm({ ...attForm, employeeId: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                  {employees.map((e) => <option key={e.id} value={e.id}>{e.full_name} ({e.emp_code})</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Shift')}</label>
+                <select value={attForm.shiftName} onChange={(e) => setAttForm({ ...attForm, shiftName: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                  <option>Morning Shift</option>
+                  <option>Afternoon Shift</option>
+                  <option>Night Bake Shift</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Clock In')}</label>
+                <input type="time" value={attForm.clockIn} onChange={(e) => setAttForm({ ...attForm, clockIn: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Clock Out')}</label>
+                <input type="time" value={attForm.clockOut} onChange={(e) => setAttForm({ ...attForm, clockOut: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Status / OT (h)')}</label>
+                <div className="flex gap-1">
+                  <select value={attForm.status} onChange={(e) => setAttForm({ ...attForm, status: e.target.value })} className="w-full px-2 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                    <option>Present</option>
+                    <option>Late</option>
+                    <option>Absent</option>
+                    <option>Half Day</option>
+                  </select>
+                  <input type="number" step="0.5" min="0" title="Overtime Hours" placeholder="OT" value={attForm.overtimeHours} onChange={(e) => setAttForm({ ...attForm, overtimeHours: e.target.value })} className="w-14 px-2 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+                </div>
+              </div>
+              <button type="submit" className="px-3 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg flex items-center justify-center gap-1">
+                <Plus className="w-3.5 h-3.5" /> {t('Record Log')}
+              </button>
+            </form>
+          )}
+
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-[#F4EFE8] dark:bg-[#241C17] text-[#4A2C1D] dark:text-[#E5B966] border-b border-[#E8E2D9] dark:border-[#332720]">
+                <tr>
+                  <th className="text-left px-4 py-3">{t('Employee')}</th>
+                  <th className="text-left px-4 py-3">{t('Shift')}</th>
+                  <th className="text-left px-4 py-3">{t('Clock In / Out')}</th>
+                  <th className="text-right px-4 py-3">{t('Late / OT')}</th>
+                  <th className="text-left px-4 py-3">{t('Status')}</th>
+                  <th className="text-right px-4 py-3">{t('Quick Update')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+                {attendance.map((a) => (
+                  <tr key={a.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+                    <td className="px-4 py-2.5 font-medium text-[#1F1713] dark:text-[#F5EFE6]">{a.full_name} ({a.emp_code})</td>
+                    <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{a.shift_name}</td>
+                    <td className="px-4 py-2.5 font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{a.clock_in || '—'} / {a.clock_out || t('Active')}</td>
+                    <td className="px-4 py-2.5 text-right font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{a.late_minutes}m / {a.overtime_hours}h</td>
+                    <td className="px-4 py-2.5 font-medium text-[#1F1713] dark:text-[#F5EFE6]">{a.status}</td>
+                    <td className="px-4 py-2.5 text-right space-x-1.5">
+                      <button onClick={() => markAttendance(a.employee_id, 'Present')} className="px-2 py-1 text-[11px] border border-[#E8E2D9] dark:border-[#332720] rounded text-[#1F1713] dark:text-[#F5EFE6] hover:border-[#B47B2B]">{t('Clock Out')}</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {mode === 'leave' && (
+        <div className="space-y-4">
+          <form onSubmit={submitLeave} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-7 gap-3 items-end">
+            <select value={leaveForm.employeeId} onChange={(e) => setLeaveForm({ ...leaveForm, employeeId: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+              {employees.map((e) => <option key={e.id} value={e.id}>{e.full_name}</option>)}
+            </select>
+            <select value={leaveForm.leaveType} onChange={(e) => setLeaveForm({ ...leaveForm, leaveType: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+              {LEAVE_TYPES.map((lt) => (
+                <option key={lt} value={lt}>{lt}</option>
+              ))}
+            </select>
+            <input
+              type="date"
+              value={leaveForm.startDate}
+              onChange={(e) => {
+                const s = e.target.value;
+                const end = leaveForm.endDate < s ? s : leaveForm.endDate;
+                setLeaveForm({ ...leaveForm, startDate: s, endDate: end, daysCount: calcLeaveDays(s, end) });
+              }}
+              className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+            />
+            <input
+              type="date"
+              value={leaveForm.endDate}
+              min={leaveForm.startDate}
+              onChange={(e) => {
+                const end = e.target.value;
+                setLeaveForm({ ...leaveForm, endDate: end, daysCount: calcLeaveDays(leaveForm.startDate, end) });
+              }}
+              className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+            />
+            <input type="number" min="1" placeholder="Days" value={leaveForm.daysCount} onChange={(e) => setLeaveForm({ ...leaveForm, daysCount: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+            <input placeholder={t('Reason')} required value={leaveForm.reason} onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+            <button type="submit" className="px-3 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg">{t('Request Leave')}</button>
+          </form>
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-[#F4EFE8] dark:bg-[#241C17] text-[#4A2C1D] dark:text-[#E5B966] border-b border-[#E8E2D9] dark:border-[#332720]">
+                <tr>
+                  <th className="text-left px-4 py-3">{t('Employee')}</th>
+                  <th className="text-left px-4 py-3">{t('Type')}</th>
+                  <th className="text-left px-4 py-3">{t('Dates')}</th>
+                  <th className="text-left px-4 py-3">{t('Reason')}</th>
+                  <th className="text-left px-4 py-3">{t('Status')}</th>
+                  <th className="text-right px-4 py-3">{t('Decision')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+                {leaves.map((l) => (
+                  <tr key={l.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+                    <td className="px-4 py-2.5 font-medium text-[#1F1713] dark:text-[#F5EFE6]">{l.full_name} (Bal: {l.leave_balance}d)</td>
+                    <td className="px-4 py-2.5 text-[#1F1713] dark:text-[#F5EFE6]">{l.leave_type}</td>
+                    <td className="px-4 py-2.5 font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{l.start_date} → {l.end_date} ({l.days_count}d)</td>
+                    <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{l.reason}</td>
+                    <td className="px-4 py-2.5 font-medium text-[#1F1713] dark:text-[#F5EFE6]">{l.status}</td>
+                    <td className="px-4 py-2.5 text-right space-x-1">
+                      {l.status === 'Pending' && hasModuleAccess(user, 'leave', 'approve') && (
+                        <>
+                          <button onClick={() => decideLeave(l.id, 'Approved')} className="p-1 bg-[#15803D] text-white rounded"><Check className="w-3.5 h-3.5" /></button>
+                          <button onClick={() => decideLeave(l.id, 'Rejected')} className="p-1 bg-[#B91C1C] text-white rounded"><X className="w-3.5 h-3.5" /></button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {mode === 'payroll' && (
+        <div className="space-y-4">
+          <form onSubmit={generatePayroll} className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
+            <div>
+              <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Ethiopian Payroll & Bank Transfer Schedule')}</h2>
+              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+                Tax schedule: 0–2,000 (0%) · 2,001–4,000 (15% − 300) · 4,001–7,000 (20% − 500) · 7,001–10,000 (25% − 850) · 10,001–14,000 (30% − 1,350) · Over 14,000 (35% − 2,050) + 7% Pension
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select value={payBranchId} onChange={(e) => setPayBranchId(e.target.value)} className="px-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                <option value="all">{t('All Branches')}</option>
+                {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+              </select>
+              <input type="month" value={payPeriod} onChange={(e) => setPayPeriod(e.target.value)} className="px-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+              {hasModuleAccess(user, 'payroll', 'create') && (
+                <button type="submit" className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg">{t('Run Monthly Payroll')}</button>
+              )}
+            </div>
+          </form>
+
+          {payrolls.map((pr) => (
+            <div key={pr.id} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F1ECE4] dark:border-[#2A201A] pb-3">
+                <div>
+                  <div className="font-mono-num text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{pr.payroll_no} · Period {pr.period_month}</div>
+                  <div className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Status: {pr.status} · Gross {formatETB(pr.total_gross)} · Deductions {formatETB(pr.total_deductions)} · Net {formatETB(pr.total_net)}</div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBankSheetModal(pr)}
+                    className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg inline-flex items-center gap-1.5"
+                  >
+                    <Building2 className="w-3.5 h-3.5 text-[#B47B2B] dark:text-[#E5B966]" /> {t('Preview Bank Sheet')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadPayrollBankPdf(pr, shopInfo)}
+                    className="px-3 py-1.5 text-xs bg-[#B47B2B] hover:bg-[#996622] text-white rounded-lg inline-flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" /> {t('Bank Transfer PDF')}
+                  </button>
+                  {pr.status !== 'Approved' && hasModuleAccess(user, 'payroll', 'approve') && (
+                    <button onClick={() => approvePayroll(pr.id)} className="px-3 py-1.5 text-xs bg-[#15803D] text-white rounded-lg">
+                      {t('Approve & Post to Accounting')}
+                    </button>
+                  )}
+                </div>
+              </div>
+              {(pr.items || []).length > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-[#FAF8F5] dark:bg-[#241C17] text-[#4A2C1D] dark:text-[#E5B966]">
+                      <tr>
+                        <th className="text-left px-3 py-2">{t('Employee')}</th>
+                        <th className="text-left px-3 py-2">{t('ID Number')}</th>
+                        <th className="text-left px-3 py-2">{t('Bank Account')}</th>
+                        <th className="text-right px-3 py-2">{t('Basic')}</th>
+                        <th className="text-right px-3 py-2">{t('Allowances + OT')}</th>
+                        <th className="text-right px-3 py-2">{t('Income Tax')}</th>
+                        <th className="text-right px-3 py-2">{t('Pension (7%)')}</th>
+                        <th className="text-right px-3 py-2">{t('Net Pay')}</th>
+                        <th className="text-right px-3 py-2">{t('Payslip')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+                      {pr.items.map((it: any) => (
+                        <tr key={it.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+                          <td className="px-3 py-2 font-medium text-[#1F1713] dark:text-[#F5EFE6]">{it.full_name} ({it.emp_code})</td>
+                          <td className="px-3 py-2 font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{it.id_number || '—'}</td>
+                          <td className="px-3 py-2">
+                            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{it.bank_name || '—'}</div>
+                            <div className="font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{it.bank_account_number || '—'}</div>
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{formatETB(it.basic_salary)}</td>
+                          <td className="px-3 py-2 text-right font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{formatETB(it.allowances + it.overtime_pay)}</td>
+                          <td className="px-3 py-2 text-right font-mono-num text-[#B91C1C] dark:text-[#F87171]">{formatETB(it.tax_deduction)}</td>
+                          <td className="px-3 py-2 text-right font-mono-num text-[#B91C1C] dark:text-[#F87171]">{formatETB(it.pension_deduction)}</td>
+                          <td className="px-3 py-2 text-right font-mono-num font-semibold text-[#15803D] dark:text-[#4ADE80]">{formatETB(it.net_salary)}</td>
+                          <td className="px-3 py-2 text-right">
+                            <button onClick={() => setPayslipModal({ ...it, period: pr.period_month, payrollNo: pr.payroll_no })} className="text-xs text-[#B47B2B] dark:text-[#E5B966] hover:underline">
+                              {t('View Payslip')}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Printable Bank Salary Transfer Schedule Sheet — kept crisp paper-white for accurate printing/signing */}
+      {bankSheetModal && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white text-[#1F1713] rounded-xl border border-[#E8E2D9] w-full max-w-4xl max-h-[92vh] overflow-y-auto p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8E2D9] pb-3 no-print">
+              <div className="text-xs font-semibold text-[#4A2C1D]">Bank Salary Transfer Schedule · {bankSheetModal.payroll_no}</div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => downloadPayrollBankPdf(bankSheetModal, shopInfo)}
+                  className="px-3 py-1.5 text-xs bg-[#B47B2B] hover:bg-[#996622] text-white rounded-lg inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" /> {t('Download Bank PDF')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="px-3 py-1.5 text-xs bg-[#4A2C1D] text-white rounded-lg inline-flex items-center gap-1.5"
+                >
+                  <Printer className="w-3.5 h-3.5" /> {t('Print')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBankSheetModal(null)}
+                  className="px-3 py-1.5 text-xs border border-[#E8E2D9] text-[#1F1713] bg-white hover:bg-[#FAF8F5] rounded-lg"
+                >
+                  {t('Close')}
+                </button>
+              </div>
+            </div>
+
+            {/* Bakery Shop Header */}
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#B47B2B] pb-4">
+              <div>
+                <h2 className="font-display text-xl font-bold text-[#1F1713]">{shopInfo.companyName}</h2>
+                <p className="text-xs text-[#6B5E53] mt-0.5">{shopInfo.address}</p>
+              </div>
+              <div className="text-xs text-right space-y-0.5 text-[#1F1713]">
+                <div><span className="font-semibold">TIN:</span> <span className="font-mono-num">{shopInfo.tin}</span></div>
+                <div><span className="font-semibold">Tel:</span> <span className="font-mono-num">{shopInfo.phone}</span></div>
+                <div><span className="font-semibold">Email:</span> {shopInfo.email}</div>
+              </div>
+            </div>
+
+            <div className="bg-[#FAF8F5] border border-[#E8E2D9] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-bold text-[#4A2C1D]">BANK SALARY TRANSFER SCHEDULE</div>
+                <div className="text-[11px] text-[#6B5E53]">
+                  Period: {bankSheetModal.period_month} · Branch: {bankSheetModal.branch_name || 'All Branches'} · Staff: {(bankSheetModal.items || []).length}
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="text-xs font-mono-num font-semibold text-[#1F1713]">{bankSheetModal.payroll_no} ({bankSheetModal.status})</div>
+                <div className="text-xs font-mono-num font-bold text-[#15803D]">Total Transfer: {formatETB(bankSheetModal.total_net)}</div>
+              </div>
+            </div>
+
+            <p className="text-xs italic text-[#6B5E53]">
+              To: Bank Branch Manager / Corporate Payroll Desk — Please debit our company account and credit the net salary amounts to each listed employee below:
+            </p>
+
+            <div className="overflow-x-auto border border-[#E8E2D9] rounded-lg">
+              <table className="w-full text-xs">
+                <thead className="bg-[#4A2C1D] text-white">
+                  <tr>
+                    <th className="text-center px-3 py-2">#</th>
+                    <th className="text-left px-3 py-2">{t('Employee Full Name')}</th>
+                    <th className="text-left px-3 py-2">{t('ID Number')}</th>
+                    <th className="text-left px-3 py-2">{t('Bank Name')}</th>
+                    <th className="text-left px-3 py-2">{t('Bank Account Number')}</th>
+                    <th className="text-right px-3 py-2">Net Pay (ETB)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E8E2D9]">
+                  {(bankSheetModal.items || []).map((it: any, idx: number) => (
+                    <tr key={it.id}>
+                      <td className="px-3 py-2 text-center font-mono-num">{idx + 1}</td>
+                      <td className="px-3 py-2 font-medium text-[#1F1713]">{it.full_name}</td>
+                      <td className="px-3 py-2 font-mono-num text-[#6B5E53]">{it.id_number || it.emp_code || '—'}</td>
+                      <td className="px-3 py-2">{it.bank_name || '—'}</td>
+                      <td className="px-3 py-2 font-mono-num">{it.bank_account_number || '—'}</td>
+                      <td className="px-3 py-2 text-right font-mono-num font-semibold">{formatETB(it.net_salary)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot className="bg-[#F4EFE8] font-bold text-[#4A2C1D]">
+                  <tr>
+                    <td colSpan={5} className="px-3 py-2.5 text-right">TOTAL NET BANK TRANSFER</td>
+                    <td className="px-3 py-2.5 text-right font-mono-num">{formatETB(bankSheetModal.total_net)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+
+            {/* Authorization Footer: HR Manager, Owner, and Company Stamp */}
+            <div className="pt-2 border-t border-[#E8E2D9] space-y-2">
+              <div className="text-[11px] font-bold text-[#4A2C1D] uppercase tracking-wider">
+                Bank Transfer Authorization, Signatures &amp; Official Company Stamp
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="bg-[#FAF8F5] border border-[#D6CEC2] rounded-lg p-3 space-y-2">
+                  <div className="font-semibold text-[#1F1713]">HR Manager</div>
+                  <div className="text-[11px] text-[#6B5E53]">Prepared &amp; Verified By</div>
+                  <div className="pt-2 border-b border-dashed border-[#D6CEC2] text-[11px] text-[#6B5E53]">Name:</div>
+                  <div className="pt-3 border-b border-dashed border-[#D6CEC2] text-[11px] text-[#6B5E53]">Signature:</div>
+                  <div className="pt-2 border-b border-dashed border-[#D6CEC2] text-[11px] text-[#6B5E53]">Date:</div>
+                </div>
+                <div className="bg-[#FAF8F5] border border-[#D6CEC2] rounded-lg p-3 space-y-2">
+                  <div className="font-semibold text-[#1F1713]">Owner / Managing Director</div>
+                  <div className="text-[11px] text-[#6B5E53]">Authorized For Bank Debit</div>
+                  <div className="pt-2 border-b border-dashed border-[#D6CEC2] text-[11px] text-[#6B5E53]">Name:</div>
+                  <div className="pt-3 border-b border-dashed border-[#D6CEC2] text-[11px] text-[#6B5E53]">Signature:</div>
+                  <div className="pt-2 border-b border-dashed border-[#D6CEC2] text-[11px] text-[#6B5E53]">Date:</div>
+                </div>
+                <div className="bg-white border-2 border-dashed border-[#B47B2B] rounded-lg p-3 flex flex-col items-center justify-center min-h-[120px]">
+                  <div className="text-[11px] font-bold text-[#4A2C1D] mb-2">COMPANY STAMP</div>
+                  <div className="w-20 h-20 rounded-full border-2 border-[#B47B2B]/70 flex flex-col items-center justify-center text-center text-[9px] font-bold text-[#B47B2B]">
+                    <span>OFFICIAL</span>
+                    <span>STAMP / SEAL</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Printable Official Monthly Payslip — kept crisp paper-white for accurate printing */}
+      {payslipModal && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white text-[#1F1713] rounded-xl border border-[#E8E2D9] p-6 w-full max-w-md space-y-3">
+            <div className="text-center border-b border-[#E8E2D9] pb-3">
+              <div className="font-display text-lg font-bold">{shopInfo.companyName}</div>
+              <div className="text-xs text-[#6B5E53]">Official Monthly Payslip · {payslipModal.period}</div>
+            </div>
+            <div className="text-xs space-y-1.5 font-mono-num">
+              <div className="flex justify-between"><span>Employee:</span><span className="font-sans font-semibold">{payslipModal.full_name} ({payslipModal.emp_code})</span></div>
+              <div className="flex justify-between"><span>ID Number:</span><span>{payslipModal.id_number || '—'}</span></div>
+              <div className="flex justify-between"><span>Bank Account:</span><span className="font-sans">{payslipModal.bank_name ? `${payslipModal.bank_name} · ` : ''}{payslipModal.bank_account_number || '—'}</span></div>
+              <div className="flex justify-between"><span>Basic Salary:</span><span>{formatETB(payslipModal.basic_salary)}</span></div>
+              <div className="flex justify-between"><span>Allowances &amp; OT:</span><span>{formatETB(payslipModal.allowances + payslipModal.overtime_pay)}</span></div>
+              <div className="flex justify-between text-[#B91C1C]"><span>Income Tax:</span><span>-{formatETB(payslipModal.tax_deduction)}</span></div>
+              <div className="flex justify-between text-[#B91C1C]"><span>Employee Pension (7%):</span><span>-{formatETB(payslipModal.pension_deduction)}</span></div>
+              <div className="flex justify-between text-sm font-bold border-t border-[#E8E2D9] pt-2"><span>Net Salary Paid:</span><span>{formatETB(payslipModal.net_salary)}</span></div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 no-print">
+              <button onClick={() => window.print()} className="px-4 py-2 text-xs bg-[#4A2C1D] text-white rounded-lg flex items-center gap-1.5"><Printer className="w-3.5 h-3.5" /> {t('Print')}</button>
+              <button onClick={() => setPayslipModal(null)} className="px-4 py-2 text-xs border border-[#E8E2D9] text-[#1F1713] bg-white hover:bg-[#FAF8F5] rounded-lg">{t('Close')}</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

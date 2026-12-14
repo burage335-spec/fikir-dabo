@@ -1,0 +1,6 @@
+{
+  "name": "FIKIR Bakery & Pastry ERP",
+  "description": "Complete Enterprise Resource Planning system for FIKIR Bakery & Pastry covering POS, Inventory, Barcodes, Purchasing, Production, Recipes, HR, Payroll, Accounting, Multi-Branch Operations, and DirectAdmin PHP/MySQL Deployment.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

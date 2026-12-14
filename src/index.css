@@ -1,0 +1,110 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Playfair Display', 'Noto Sans Ethiopic', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', 'Noto Sans Ethiopic', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    color-scheme: light;
+  }
+
+  .dark {
+    color-scheme: dark;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #FAF8F5;
+    color: #1F1713;
+  }
+
+  .dark body {
+    background-color: #120E0C;
+    color: #F5EFE6;
+  }
+
+  .dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  .dark select,
+  .dark textarea {
+    background-color: #241C17;
+    color: #F5EFE6;
+    border-color: #3A2C24;
+  }
+
+  .dark input::placeholder,
+  .dark textarea::placeholder {
+    color: #8C7E72;
+  }
+
+  .dark option,
+  .dark optgroup {
+    background-color: #1B1512;
+    color: #F5EFE6;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbar for enterprise tables and sidebar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #D6CEC3;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #B8ACA0;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: #3A2C24;
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #523E33;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body,
+  .dark body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  .receipt-print-area {
+    max-width: 82mm !important;
+    margin: 0 auto !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+  .order-doc-print-area {
+    max-width: 100% !important;
+    border: none !important;
+    padding: 0 !important;
+  }
+}

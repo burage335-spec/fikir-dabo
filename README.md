@@ -1,11 +1,20 @@
-<div align="center">
+# FIKIR Bakery & Pastry ERP
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Complete multi-branch Bakery & Pastry Enterprise Resource Planning (ERP) application with:
 
-  <h1>Built with AI Studio</h2>
+- **Live Full-Stack Web App** (React + TypeScript + Tailwind CSS + Chart.js + JsBarcode + Express + SQLite)
+- **DirectAdmin Shared Hosting Deployment Package** (`directadmin_package/` containing PHP 8.2+ MVC source code, MySQL/MariaDB `database/install.sql`, `.htaccess`, `config.example.php`, web installer `install.php`, and user/technical manuals)
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## Running Locally
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+```bash
+npm install
+npm run dev
+```
 
-</div>
+Open `http://localhost:3000`.
+
+## Deploying to DirectAdmin (PHP 8.2+ & MySQL)
+
+1. Zip or upload the contents of `directadmin_package/` (or download the ready-to-upload ZIP directly from **Backup & Restore** / **IT Administration** inside the app).
+2. Follow `directadmin_package/docs/DIRECTADMIN_INSTALLATION_GUIDE.md`.

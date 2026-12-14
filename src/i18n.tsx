@@ -1,0 +1,623 @@
+import React, { createContext, useContext, useEffect, useState } from 'react';
+
+export type AppLang = 'en' | 'am';
+export type AppTheme = 'light' | 'dark';
+
+const AMHARIC_TRANSLATIONS: Record<string, string> = {
+  // Brand & Header
+  'FIKIR ERP': 'FIKIR ERP',
+  'Bakery & Pastry': 'ዳቦ እና ኬክ መጋገሪያ',
+  'FIKIR Bakery & Pastry': 'ፍቅር ዳቦ እና ኬክ መጋገሪያ',
+  'Gambella Flagship & Multi-Branch Enterprise Resource Planning': 'ጋምቤላ ዋና ቅርንጫፍ እና ባለብዙ ቅርንጫፍ የንግድ አስተዳደር ስርዓት',
+  'Precision bakery operations from grain intake to counter receipt.': 'ከጥሬ እቃ ግዥ እስከ ሽያጭ ደረሰኝ ድረስ ትክክለኛ የዳቦ ቤት አሰራር።',
+  'Unified POS, FIFO batch inventory, Code-128 & EAN-13 barcoding, recipe costing, Ethiopian payroll, double-entry accounting, and DirectAdmin MySQL deployment readiness.':
+    'የተዋሃደ POS፣ FIFO የክምችት አያያዝ፣ የባርኮድ ስርዓት፣ የምግብ አሰራር ዋጋ ስሌት፣ የኢትዮጵያ ደመወዝ ክፍያ እና የሂሳብ አያያዝ።',
+  'Active Gambella Branches': 'ንቁ የጋምቤላ ቅርንጫፎች',
+  'RBAC Role Profiles': 'የተጠቃሚ ሚና መገለጫዎች',
+  'Integrated Modules': 'የተዋሃዱ ሞጁሎች',
+
+  // Login & Auth
+  'Sign in to FIKIR ERP': 'ወደ FIKIR ERP ይግቡ',
+  'Enter your personal staff credentials or select a demo role below.': 'የሰራተኛ መለያዎን ያስገቡ ወይም ከታች ያለውን የማሳያ ሚና ይምረጡ።',
+  'Username': 'የተጠቃሚ ስም',
+  'Password': 'የይለፍ ቃል',
+  'Demo password: Fikir@2026': 'የማሳያ የይለፍ ቃል: Fikir@2026',
+  'Enter password': 'የይለፍ ቃል ያስገቡ',
+  'Sign In': 'ይግቡ',
+  'Authenticating...': 'በማረጋገጥ ላይ...',
+  'Demo Environment Quick-Access': 'የማሳያ አካባቢ ፈጣን መግቢያ',
+  'Click any role to test RBAC': 'ሚናውን ለመሞከር ማንኛውንም ይጫኑ',
+  'Change Password': 'የይለፍ ቃል ቀይር',
+  'Sign Out': 'ውጣ',
+  'Sign Out / Switch Role': 'ውጣ / ሚና ቀይር',
+  'Current Password': 'የአሁኑ የይለፍ ቃል',
+  'New Password (min 6 characters)': 'አዲስ የይለፍ ቃል (ቢያንስ 6 ፊደላት)',
+  'Confirm New Password': 'አዲስ የይለፍ ቃል ያረጋግጡ',
+  'Update Password': 'የይለፍ ቃል አዘምን',
+  'Open POS': 'POS ክፈት',
+  'New Bake': 'አዲስ መጋገር',
+  'Modules': 'ሞጁሎች',
+  'Jump to module...': 'ወደ ሞጁል ዝለል...',
+  'Dark Mode': 'ጨለማ ገጽታ',
+  'Light Mode': 'ብሩህ ገጽታ',
+  'Dark': 'ጨለማ',
+  'Light': 'ብሩህ',
+  'English': 'English',
+  'Amharic': 'አማርኛ',
+
+  // Role names
+  'Owner / Super Admin': 'ባለቤት / ዋና አስተዳዳሪ',
+  'General Manager': 'ዋና ስራ አስኪያጅ',
+  'POS / Cashier': 'POS / ገንዘብ ተቀባይ',
+  'Inventory Manager': 'የክምችት ሃላፊ',
+  'Purchasing Officer': 'የግዥ ባለሙያ',
+  'Production Manager': 'የምርት ሃላፊ',
+  'HR Manager': 'የሰው ኃይል ሃላፊ',
+  'Accountant': 'ሂሳብ ሹም',
+  'Department Supervisor': 'የክፍል ተቆጣጣሪ',
+  'IT Administrator': 'የአይቲ አስተዳዳሪ',
+  'Expense & Payroll Officer': 'የወጪ እና ደመወዝ ባለሙያ',
+
+  // Navigation Groups & Items
+  'Overview': 'አጠቃላይ እይታ',
+  'Dashboard': 'ዳሽቦርድ',
+  'Point of Sale & Sales': 'ሽያጭ እና POS',
+  'Point of Sale': 'የሽያጭ መመዝገቢያ (POS)',
+  'Sales Management': 'የሽያጭ አስተዳደር',
+  'Customers': 'ደንበኞች',
+  'Catalog & Barcodes': 'ምርቶች እና ባርኮድ',
+  'Products': 'ምርቶች',
+  'Product Categories': 'የምርት ምድቦች',
+  'Product Images': 'የምርት ምስሎች',
+  'Barcode Management': 'የባርኮድ አስተዳደር',
+  'Inventory & Purchasing': 'ክምችት እና ግዥ',
+  'Inventory': 'ክምችት',
+  'Warehouses': 'መጋዘኖች',
+  'Purchase Orders': 'የግዥ ትዕዛዞች',
+  'Receiving Orders (GRN)': 'የመቀበያ ትዕዛዞች (GRN)',
+  'Issuing Orders': 'የወጪ ትዕዛዞች (SIV)',
+  'Stock Transfers': 'የክምችት ዝውውር',
+  'Stock Adjustments': 'የክምችት ማስተካከያ',
+  'Suppliers': 'አቅራቢዎች',
+  'Bakery Production': 'የዳቦ ቤት ምርት',
+  'Production': 'ምርት',
+  'Recipes': 'የምግብ አሰራር (Recipes)',
+  'Production Planning': 'የምርት እቅድ',
+  'Human Resources': 'የሰው ኃይል አስተዳደር',
+  'Employees': 'ሰራተኞች',
+  'Attendance': 'የመገኛ መዝገብ',
+  'Leave Management': 'የፈቃድ አስተዳደር',
+  'Payroll': 'ደመወዝ (Payroll)',
+  'Finance & Reports': 'ፋይናንስ እና ሪፖርቶች',
+  'Accounting': 'የሂሳብ አያያዝ',
+  'Expenses': 'ወጪዎች',
+  'Financial Reports': 'የፋይናንስ ሪፖርቶች',
+  'Business Reports': 'የንግድ ሪፖርቶች',
+  'Administration': 'አስተዳደር',
+  'Branch Management': 'የቅርንጫፍ አስተዳደር',
+  'User Management': 'የተጠቃሚ አስተዳደር',
+  'Roles & Permissions': 'ሚናዎች እና ፈቃዶች',
+  'Notifications': 'ማሳወቂያዎች',
+  'System Settings': 'የስርዓት ቅንብሮች',
+  'IT Administration': 'የአይቲ አስተዳደር',
+  'Backup & Restore': 'መጠባበቂያ እና መመለስ',
+  'Audit Logs': 'የኦዲት መዝገቦች',
+
+  // Common Buttons & Table Labels
+  'Save': 'አስቀምጥ',
+  'Cancel': 'ሰርዝ',
+  'Close': 'ዝጋ',
+  'Add': 'ጨምር',
+  'Edit': 'አስተካክል',
+  'Remove': 'አስወግድ',
+  'Delete': 'አጥፋ',
+  'Approve': 'አጽድቅ',
+  'Confirm': 'አረጋግጥ',
+  'Print': 'አትም',
+  'Download': 'አውርድ',
+  'Download PDF': 'PDF አውርድ',
+  'Export CSV': 'CSV አውርድ',
+  'Status': 'ሁኔታ',
+  'Action': 'ተግባር',
+  'Actions': 'ተግባራት',
+  'Date': 'ቀን',
+  'Amount': 'መጠን',
+  'Total': 'ጠቅላላ',
+  'Subtotal': 'ንዑስ ድምር',
+  'Pending': 'በመጠባበቅ ላይ',
+  'Approved': 'ጸድቋል',
+  'Completed': 'ተጠናቋል',
+  'Active': 'ንቁ',
+  'Paused': 'ቆሟል',
+  'All': 'ሁሉም',
+  'Branch': 'ቅርንጫፍ',
+  'All Branches': 'ሁሉም ቅርንጫፎች',
+  'Category': 'ምድብ',
+  'Description': 'መግለጫ',
+  'Notes': 'ማስታወሻ',
+  'Saving...': 'በማስቀመጥ ላይ...',
+
+  // Dashboard
+  'Executive Operations Overview': 'የስራ አስፈጻሚ አጠቃላይ እይታ',
+  'Real-time consolidated bakery metrics across sales, production, inventory, and finance':
+    'በሽያጭ፣ ምርት፣ ክምችት እና ፋይናንስ ላይ የቀጥታ የዳቦ ቤት መረጃዎች',
+  'All Branches (Consolidated)': 'ሁሉም ቅርንጫፎች (የተጠቃለለ)',
+  "Today's Total Sales": 'የዛሬ ጠቅላላ ሽያጭ',
+  'Daily Kitchen Expense': 'የዕለት ኩሽና ወጪ',
+  'Monthly Sales (Dec)': 'ወርሃዊ ሽያጭ',
+  'Gross Profit': 'ጠቅላላ ትርፍ',
+  'Net Profit': 'የተጣራ ትርፍ',
+  'Cash & Bank Balances': 'የጥሬ ገንዘብ እና የባንክ ሂሳብ',
+  'Current Inventory Value': 'የአሁን ክምችት ዋጋ',
+  'Pending Purchases': 'በመጠባበቅ ላይ ያሉ ግዥዎች',
+  'Receivables / Payables': 'ተሰብሳቢ / ተከፋይ ሂሳቦች',
+  'Sales Performance Trend': 'የሽያጭ አፈጻጸም አዝማሚያ',
+  'Daily POS & corporate revenue in ETB': 'የዕለት POS እና የድርጅት ገቢ በብር',
+  'Full Sales Report': 'ሙሉ የሽያጭ ሪፖርት',
+  'Inventory Valuation Mix': 'የክምችት ዋጋ ስብጥር',
+  'Stock value by category': 'የክምችት ዋጋ በምድብ',
+  'View Stock': 'ክምችት ይመልከቱ',
+  'Low-Stock & Expiring Alerts': 'ዝቅተኛ ክምችት እና የአገልግሎት ጊዜ ማንቂያዎች',
+  'Best-Selling & Daily Bake': 'ከፍተኛ ሽያጭ እና የዕለት መጋገር',
+  "Today's Bake Schedule": 'የዛሬ የመጋገር መርሃ ግብር',
+  'Recent POS & Attendance': 'የቅርብ ጊዜ POS እና መገኛ',
+  'All Sales': 'ሁሉም ሽያጮች',
+  'Staff Attendance Today:': 'የዛሬ የሰራተኞች መገኛ:',
+  'Log Kitchen Usage': 'የኩሽና አጠቃቀም መዝግብ',
+  'Top Kitchen Materials Used': 'በብዛት ጥቅም ላይ የዋሉ የኩሽና እቃዎች',
+  'View Log': 'መዝገቡን ይመልከቱ',
+  'Daily Expense': 'የዕለት ወጪ',
+  'Kitchen Section': 'የኩሽና ክፍል',
+  'Materials Used': 'ጥቅም ላይ የዋሉ እቃዎች',
+
+  // POS & Bill Slip
+  'Shift Open': 'ፈረቃ ክፍት ነው',
+  'Close & Reconcile Shift': 'ፈረቃ ዝጋ እና አስታርቅ',
+  'Open Cashier Shift': 'የገንዘብ ተቀባይ ፈረቃ ክፈት',
+  'Scan EAN-13 / Code-128 & press Enter': 'ባርኮድ ይቃኙ እና Enter ይጫኑ',
+  'All Items': 'ሁሉም እቃዎች',
+  'Search pastry or bread...': 'ኬክ ወይም ዳቦ ይፈልጉ...',
+  'Counter Order': 'የካውንተር ትዕዛዝ',
+  'Clear Cart': 'ጋሪውን አጽዳ',
+  'Customer Account': 'የደንበኛ መለያ',
+  'Tap a product image or scan a barcode to start a sale.': 'ሽያጭ ለመጀመር ምርት ይንኩ ወይም ባርኮድ ይቃኙ።',
+  'Discount (ETB)': 'ቅናሽ (ብር)',
+  'Payment Method': 'የክፍያ ዘዴ',
+  'Ethiopian VAT (15% / Exempt)': 'ተ.እ.ታ (15% / ነጻ)',
+  'Discount': 'ቅናሽ',
+  'Total Due': 'ጠቅላላ ክፍያ',
+  'Complete Sale & Issue Slip': 'ሽያጩን ጨርስ እና ደረሰኝ ስጥ',
+  'Bill Slip': 'የሽያጭ ደረሰኝ',
+  'Live Draft': 'ቀጥታ ረቂቅ',
+  'Last Receipt': 'የመጨረሻ ደረሰኝ',
+  'Print Bill Slip': 'ደረሰኝ አትም',
+  'Official Receipt': 'ኦፊሴላዊ ደረሰኝ',
+  'Live Draft Bill': 'ቀጥታ ረቂቅ ደረሰኝ',
+  'Returned Receipt': 'የተመለሰ ደረሰኝ',
+  'Cashier': 'ገንዘብ ተቀባይ',
+  'Customer': 'ደንበኛ',
+  'Payment': 'ክፍያ',
+  'No Bill Slip Selected': 'ምንም ደረሰኝ አልተመረጠም',
+
+  // Catalog & Barcodes
+  'Master Product & Material Catalog': 'ዋና የምርት እና የጥሬ እቃ ዝርዝር',
+  'Add Category': 'ምድብ ጨምር',
+  'Add Product': 'ምርት ጨምር',
+  'Create Product': 'አዲስ ምርት ፍጠር',
+  'Product Image Gallery & POS Visuals': 'የምርት ምስሎች እና የPOS እይታ',
+  'Barcode Management & Label Printing': 'የባርኮድ አስተዳደር እና ህትመት',
+  'Print All Labels': 'ሁሉንም ባርኮዶች አትም',
+  'Generate Label': 'ባርኮድ ፍጠር',
+
+  // Inventory & Purchasing
+  'Purchase Orders (PO)': 'የግዥ ትዕዛዞች (PO)',
+  'Issuing Orders (SIV)': 'የወጪ ትዕዛዞች (SIV)',
+  'Inventory Stock': 'የክምችት ሁኔታ',
+  'Create Multi-Item Purchase Order': 'የግዥ ትዕዛዝ ፍጠር',
+  'Create Purchase Order': 'የግዥ ትዕዛዝ ፍጠር',
+  'Receiving Orders (Goods Received Notes)': 'የመቀበያ ትዕዛዞች (GRN)',
+  'New Direct Receiving Order': 'አዲስ ቀጥታ መቀበያ ትዕዛዝ',
+  'Create Stock Issuing Order (Issue Voucher)': 'የክምችት ወጪ ትዕዛዝ (SIV) ፍጠር',
+  'Create Issuing Order': 'የወጪ ትዕዛዝ ፍጠር',
+  'Sign Sheet': 'የፊርማ ቅጽ',
+  'PDF': 'PDF',
+  'Warehouses & Storage Locations': 'መጋዘኖች እና ማከማቻዎች',
+  'Add Warehouse': 'መጋዘን ጨምር',
+  'Suppliers & Accounts Payable': 'አቅራቢዎች እና ተከፋይ ሂሳብ',
+  'Add Supplier': 'አቅራቢ ጨምር',
+
+  // Production
+  'Bakery Production & Daily Kitchen Consumption': 'የዳቦ ቤት ምርት እና የዕለት ኩሽና አጠቃቀም',
+  'Daily Production Planning': 'የዕለት ምርት እቅድ',
+  'Daily Kitchen Consumption': 'የዕለት ኩሽና አጠቃቀም',
+  'Daily Kitchen Material Consumption': 'የዕለት የኩሽና እቃዎች አጠቃቀም',
+  'Materials Used for the Day': 'ለዕለቱ ጥቅም ላይ የዋሉ እቃዎች',
+  'Add Material': 'እቃ ጨምር',
+  'Record Daily Consumption': 'የዕለት አጠቃቀም መዝግብ',
+  'Schedule Bake': 'መጋገር መዝግብ',
+  'Bakery & Pastry Standard Recipes': 'የዳቦ እና ኬክ መደበኛ የምግብ አሰራር',
+  'New Recipe': 'አዲስ አሰራር',
+
+  // HR & Payroll
+  'Employee Directory & HR Documents': 'የሰራተኞች ማውጫ እና ሰነዶች',
+  'New Employee': 'አዲስ ሰራተኛ',
+  'Leave Request': 'የፈቃድ ጥያቄ',
+  'Request Leave': 'ፈቃድ ጠይቅ',
+  'Human Resources — Performance, Training & Recruitment': 'የሰው ኃይል — አፈጻጸም፣ ስልጠና እና ቅጥር',
+  'Add HR Record': 'የHR መዝገብ ጨምር',
+  'Daily Attendance & Shift Logs': 'የዕለት መገኛ እና የፈረቃ መዝገብ',
+  'Record Log': 'መዝግብ',
+  'Ethiopian Payroll & Bank Transfer Schedule': 'የኢትዮጵያ ደመወዝ እና የባንክ ዝውውር ዝርዝር',
+  'Run Monthly Payroll': 'ወርሃዊ ደመወዝ አስላ',
+  'Preview Bank Sheet': 'የባንክ ዝርዝር እይ',
+  'Bank Transfer PDF': 'የባንክ ዝውውር PDF',
+  'Approve & Post to Accounting': 'አጽድቅ እና ወደ ሂሳብ አስገባ',
+  'View Payslip': 'የደመወዝ ወረቀት እይ',
+
+  // Accounting & Permanent Expenses
+  'Chart of Accounts & Double-Entry General Ledger': 'የሂሳብ መደቦች እና ዋና መዝገብ',
+  'Add GL Account': 'የGL ሂሳብ ጨምር',
+  'Permanent Expenses Schedule': 'ቋሚ የወጪ መርሃ ግብር',
+  'Add Permanent Expense': 'ቋሚ ወጪ ጨምር',
+  'Record Now': 'አሁን መዝግብ',
+  'Log Expense': 'ወጪ መዝግብ',
+  'Expense Ledger': 'የወጪ መዝገብ',
+  'Permanent': 'ቋሚ ወጪ',
+  'One-Off': 'አንድ ጊዜ ወጪ',
+  'Staff Meal': 'የሰራተኞች ምግብ',
+  'Fuel': 'ነዳጅ',
+  'Electricity': 'መብራት / ኤሌክትሪክ',
+  'Water': 'ውሃ',
+  'Telecom & Internet': 'ቴሌኮም እና ኢንተርኔት',
+  'Firewood': 'የማገዶ እንጨት',
+  'Charcoal': 'ከሰል',
+  'House / Shop Rent': 'የቤት / የሱቅ ኪራይ',
+  'Utilities & Oven Gas': 'መብራት እና የምድጃ ጋዝ',
+  'Equipment Maintenance': 'የመሳሪያ ጥገና',
+  'Petty Cash & Delivery': 'ጥቃቅን ወጪ እና መላኪያ',
+  'Marketing': 'ማስታወቂያ',
+  'Financial Statements (ETB)': 'የፋይናንስ መግለጫዎች (ብር)',
+  'Profit & Loss Statement': 'የትርፍ እና ኪሳራ መግለጫ',
+  'Balance Sheet & Cash Flow': 'የሃብት እና የገንዘብ ፍሰት መግለጫ',
+  'Export / Print PDF': 'PDF አውርድ / አትም',
+  'Print / PDF': 'አትም / PDF',
+
+  // Admin & Settings
+  'Bakery Shop Info & Tax Configuration': 'የዳቦ ቤት መረጃ እና የታክስ ቅንብር',
+  'Save Configuration': 'ቅንብር አስቀምጥ',
+  'DirectAdmin PHP 8.1+ & MySQL Deployment Package': 'DirectAdmin PHP 8.1+ እና MySQL ማሸጊያ',
+  'Download DirectAdmin ZIP': 'DirectAdmin ZIP አውርድ',
+  'System Alerts & Operational Notifications': 'የስርዓት ማንቂያዎች እና ማሳወቂያዎች',
+  'Mark All Read': 'ሁሉንም እንደተነበበ ምልክት አድርግ',
+  'Add Branch': 'ቅርንጫፍ ጨምር',
+  'Create User': 'ተጠቃሚ ፍጠር',
+  'Create Custom Role': 'ብጁ ሚና ፍጠር',
+  'Add Role': 'ሚና ጨምር',
+  'Permission Matrix': 'የፈቃድ ሰንጠረዥ',
+  'View': 'እይታ',
+  'Create': 'መፍጠር',
+  'Module': 'ሞጁል',
+  'Bakery / Company Name': 'የዳቦ ቤት / ድርጅት ስም',
+  'Ethiopian TIN Number': 'የኢትዮጵያ TIN ቁጥር',
+  'Shop Telephone': 'የሱቅ ስልክ ቁጥር',
+  'Shop Email': 'የሱቅ ኢሜይል',
+  'Shop Address & Branches (PDF Header)': 'የሱቅ አድራሻ እና ቅርንጫፎች (የPDF ራስጌ)',
+  'Default Currency': 'መደበኛ ምንዛሬ',
+  'Standard VAT Rate (%)': 'መደበኛ የVAT ተመን (%)',
+  'Inventory Costing Method': 'የክምችት ዋጋ ስሌት ዘዴ',
+  'Demo Quick-Access Switcher': 'የማሳያ ፈጣን መግቢያ መቀየሪያ',
+  'Create Database Snapshot': 'የዳታቤዝ መጠባበቂያ ፍጠር',
+  'Verify & Restore': 'አረጋግጥ እና መልስ',
+  'Recent Authentication & Security Login History': 'የቅርብ ጊዜ የመግቢያ እና የደህንነት ታሪክ',
+  'Backup Filename': 'የመጠባበቂያ ፋይል ስም',
+  'Created By / Notes': 'የፈጠረው / ማስታወሻ',
+  'Size': 'መጠን',
+  'Timestamp': 'ጊዜ',
+  'User': 'ተጠቃሚ',
+  'Details': 'ዝርዝሮች',
+  'Role': 'ሚና',
+  'Full Name': 'ሙሉ ስም',
+  'Suspend': 'አግድ',
+  'Activate': 'አንቃ',
+  'Suspended': 'ታግዷል',
+
+  // Sales & Customers
+  'Sales Transactions & Returns': 'የሽያጭ ግብይቶች እና ተመላሾች',
+  'Real-time POS receipts, QR bill slips, payment breakdowns, and authorized inventory returns':
+    'የቀጥታ POS ደረሰኞች፣ የQR ቢል ስሊፖች፣ የክፍያ ዝርዝሮች እና የተመላሽ እቃዎች አስተዳደር',
+  'Search receipt or customer...': 'ደረሰኝ ወይም ደንበኛ ይፈልጉ...',
+  'Receipt': 'ደረሰኝ',
+  'Date & Time': 'ቀን እና ሰዓት',
+  'Branch / Cashier': 'ቅርንጫፍ / ገንዘብ ተቀባይ',
+  'VAT': 'ተ.እ.ታ',
+  'Return': 'መመለስ',
+  'Customers & Accounts Receivable': 'ደንበኞች እና ተሰብሳቢ ሂሳቦች',
+  'Corporate hotel accounts, VIP retail loyalty points, credit limits, and collections':
+    'የድርጅት ሆቴል መለያዎች፣ የVIP ነጥቦች፣ የብድር ገደቦች እና ክፍያ መሰብሰብ',
+  'Add Customer': 'ደንበኛ ጨምር',
+  'Code': 'መለያ',
+  'Customer Name': 'የደንበኛ ስም',
+  'Type': 'ዓይነት',
+  'Phone': 'ስልክ',
+  'Credit Limit': 'የብድር ገደብ',
+  'Outstanding Balance': 'ያልተከፈለ ቀሪ ሂሳብ',
+  'Loyalty Pts': 'የታማኝነት ነጥቦች',
+  'Collect Payment': 'ክፍያ ሰብስብ',
+  'New Customer Account': 'አዲስ የደንበኛ መለያ',
+  'Save Customer': 'ደንበኛ አስቀምጥ',
+  'Post Collection': 'ክፍያ መዝግብ',
+
+  // Additional Catalog & Barcodes
+  'Create, edit, and remove finished pastries, breads, cakes, raw materials, packaging, and pricing':
+    'የተጋገሩ ኬኮች፣ ዳቦዎች፣ ጥሬ እቃዎች፣ ማሸጊያዎች እና ዋጋዎችን ይፍጠሩ፣ ያስተካክሉ ወይም ያስወግዱ',
+  'Organize finished bakery goods, raw ingredients, packaging, and consumables':
+    'የተጠናቀቁ ምርቶች፣ ጥሬ እቃዎች፣ ማሸጊያዎች እና አላቂ እቃዎች ምድብ ያደራጁ',
+  'Upload, replace, or delete touchscreen product pictures displayed on POS terminals':
+    'በPOS ላይ የሚታዩ የምርት ፎቶዎችን ይስቀሉ፣ ይቀይሩ ወይም ያጥፉ',
+  'Generate unique EAN-13 & Code-128 labels with batch & expiry details':
+    'ልዩ EAN-13 እና Code-128 ባርኮድ መለያዎችን ከባች እና የአገልግሎት ጊዜ ጋር ያመንጩ',
+  'Search name, SKU, barcode...': 'ስም፣ SKU ወይም ባርኮድ ይፈልጉ...',
+  'All Types': 'ሁሉም ዓይነቶች',
+  'Show Archived': 'የተመዘገቡትን አሳይ',
+  'Product Name': 'የምርት ስም',
+  'Category / Type': 'ምድብ / ዓይነት',
+  'Barcode': 'ባርኮድ',
+  'Cost': 'ወጪ',
+  'Selling Price': 'የመሸጫ ዋጋ',
+  'Total Stock': 'ጠቅላላ ክምችት',
+  'Upload / Replace': 'ስቀል / ቀይር',
+  'No image uploaded': 'ምንም ምስል አልተጫነም',
+  'Product': 'ምርት',
+  'Format': 'ቅርጸት',
+  'Batch Number': 'የባች ቁጥር',
+  'Save Category': 'ምድብ አስቀምጥ',
+  'Remove Category?': 'ምድቡ ይወገድ?',
+  'Remove Product from List?': 'ምርቱ ከዝርዝሩ ይወገድ?',
+  'Remove Item': 'እቃውን አስወግድ',
+  'Save Changes': 'ለውጦችን አስቀምጥ',
+  'Save Product': 'ምርት አስቀምጥ',
+
+  // Additional Inventory & Purchasing
+  'Inventory Batches & Expiry Control (FIFO)': 'የክምችት ባቾች እና የአገልግሎት ጊዜ ቁጥጥር (FIFO)',
+  'Live batch quantities, expiry dates, and weighted valuation across warehouses':
+    'የቀጥታ ባች መጠኖች፣ የአገልግሎት ማብቂያ ቀኖች እና የመጋዘን ዋጋ',
+  'All Warehouses': 'ሁሉም መጋዘኖች',
+  'Warehouse': 'መጋዘን',
+  'Batch': 'ባች',
+  'Expiry Date': 'የአገልግሎት ማብቂያ ቀን',
+  'Qty On Hand': 'በእጅ ያለ መጠን',
+  'Unit Cost': 'የአንዱ ዋጋ',
+  'Valuation': 'ጠቅላላ ዋጋ',
+  'Recent Stock Movement Ledger': 'የቅርብ ጊዜ የክምችት እንቅስቃሴ መዝገብ',
+  'From Warehouse': 'ከመጋዘን',
+  'To Warehouse': 'ወደ መጋዘን',
+  'Qty': 'መጠን',
+  'Dispatch': 'ላክ',
+  'Confirm Receipt': 'መቀበሉን አረጋግጥ',
+  'Submit Adjustment': 'ማስተካከያ አስገባ',
+  'Supplier': 'አቅራቢ',
+  'Expected Delivery': 'የሚጠበቅበት ቀን',
+  'Approve PO': 'PO አጽድቅ',
+  'Receive GRN': 'GRN ተቀበል',
+  'Approve & Issue': 'አጽድቅ እና አውጣ',
+  'Save Warehouse': 'መጋዘን አስቀምጥ',
+  'Save Supplier': 'አቅራቢ አስቀምጥ',
+  'Open Supplier Invoices': 'ያልተከፈሉ የአቅራቢ ደረሰኞች',
+  'Pay via CBE': 'በCBE ክፈል',
+  'Transfer #': 'ዝውውር #',
+  'From → To': 'ከ → ወደ',
+  'Product / Batch': 'ምርት / ባች',
+  'Adjustment #': 'ማስተካከያ #',
+  'Warehouse / Product': 'መጋዘን / ምርት',
+  'Reason': 'ምክንያት',
+  'Qty Change': 'የመጠን ለውጥ',
+  'PO Number': 'የPO ቁጥር',
+  'Supplier & Items': 'አቅራቢ እና እቃዎች',
+  'Total (Incl. VAT)': 'ጠቅላላ (VAT ጨምሮ)',
+  'Actions & Signed PDF': 'ተግባራት እና ፊርማ PDF',
+  'Receiving Orders (GRN) History': 'የመቀበያ ትዕዛዞች (GRN) ታሪክ',
+  'GRN Number': 'የGRN ቁጥር',
+  'Supplier & PO Ref': 'አቅራቢ እና PO ማጣቀሻ',
+  'Total Value': 'ጠቅላላ ዋጋ',
+  'Signed PDF': 'የተፈረመ PDF',
+  'Purchase Orders Ready for Receiving': 'ለመቀበል ዝግጁ የሆኑ የግዥ ትዕዛዞች',
+  'Stock Issuing Orders (SIV)': 'የክምችት ወጪ ትዕዛዞች (SIV)',
+  'Issue #': 'ወጪ #',
+  'Department & Recipient': 'ክፍል እና ተቀባይ',
+  'Source Warehouse': 'መነሻ መጋዘን',
+  'Est. Cost': 'የተገመተ ወጪ',
+  'Action & Signed PDF': 'ተግባር እና ፊርማ PDF',
+  'Supplier Name': 'የአቅራቢ ስም',
+  'Contact': 'መገናኛ',
+  'Terms': 'ውል',
+  'Payable Balance': 'የሚከፈል ቀሪ ሂሳብ',
+  'Invoice #': 'ደረሰኝ #',
+  'Due Date': 'የክፍያ ቀን',
+  'Balance': 'ቀሪ ሂሳብ',
+  'Receiving Warehouse': 'መቀበያ መጋዘን',
+  'Destination Department': 'መድረሻ ክፍል',
+  'Recipient / Requested By': 'ተቀባይ / ጠያቂ',
+  'Issue Date': 'የወጪ ቀን',
+  'Received Date': 'የተቀበለበት ቀን',
+  'Batch Prefix': 'የባች መለያ',
+
+  // Additional Production
+  'Schedule baking batches, record daily kitchen materials used, and track daily kitchen expense on the dashboard':
+    'የመጋገር ባቾችን ያቅዱ፣ የዕለት የኩሽና እቃዎች አጠቃቀምን ይመዝግቡ እና በዳሽቦርድ ላይ ይከታተሉ',
+  'Recipe': 'የምግብ አሰራር',
+  'Destination Store': 'መድረሻ መጋዘን',
+  'Planned Qty': 'የታቀደ መጠን',
+  'Schedule Date': 'የታቀደ ቀን',
+  'Order #': 'የትዕዛዝ ቁጥር',
+  'Staff': 'ሰራተኛ',
+  'Planned': 'የታቀደ',
+  'Actual / Waste': 'ትክክለኛ / ብክነት',
+  'Batch Cost': 'የባች ወጪ',
+  'Start': 'ጀምር',
+  'Complete Batch': 'ባቹን አጠናቅቅ',
+  'Consumption Date': 'የአጠቃቀም ቀን',
+  'Raw Store / Warehouse': 'የጥሬ እቃ መጋዘን',
+  'Kitchen Section / Shift': 'የኩሽና ክፍል / ፈረቃ',
+  'Recorded By (Baker / Chef)': 'የመዘገበው (ጋጋሪ / ሼፍ)',
+  'Estimated Daily Expense': 'የተገመተ የዕለት ወጪ',
+  'Daily Consumption Records': 'የዕለት አጠቃቀም መዝገቦች',
+  'All Dates': 'ሁሉም ቀኖች',
+  'Log #': 'መዝገብ #',
+  'Kitchen Section / Store': 'የኩሽና ክፍል / መጋዘን',
+  'Materials Consumed': 'ጥቅም ላይ የዋሉ እቃዎች',
+  'Recorded By': 'የመዘገበው',
+  'Save Recipe': 'አሰራሩን አስቀምጥ',
+  'Confirm & Post Stock': 'አረጋግጥ እና ክምችት መዝግብ',
+
+  // Additional HR & Payroll
+  'Employee': 'ሰራተኛ',
+  'Department / Position': 'ክፍል / የስራ መደብ',
+  'Bank Account': 'የባንክ ሂሳብ',
+  'Hiring Date': 'የቅጥር ቀን',
+  'CV Document': 'የCV ሰነድ',
+  'Compensation': 'ደመወዝ እና አበል',
+  'Leave Bal': 'ቀሪ ፈቃድ',
+  'View CV': 'CV እይ',
+  'No CV': 'CV የለም',
+  'Save Employee': 'ሰራተኛ አስቀምጥ',
+  'Update Employee': 'ሰራተኛ አዘምን',
+  'Submit Leave Request': 'የፈቃድ ጥያቄ አስገባ',
+  'Download CV': 'CV አውርድ',
+  'Save Record': 'መዝገብ አስቀምጥ',
+  'Employee Full Name': 'የሰራተኛው ሙሉ ስም',
+  'ID Number': 'የመታወቂያ ቁጥር',
+  'Bank Name': 'የባንክ ስም',
+  'Bank Account Number': 'የባንክ ሂሳብ ቁጥር',
+  'Basic': 'መነሻ ደመወዝ',
+  'Allowances + OT': 'አበል + የትርፍ ሰዓት',
+  'Income Tax': 'የገቢ ግብር',
+  'Pension (7%)': 'ጡረታ (7%)',
+  'Net Pay': 'የተጣራ ክፍያ',
+  'Payslip': 'የደመወዝ ወረቀት',
+  'Download Bank PDF': 'የባንክ PDF አውርድ',
+  'Shift': 'ፈረቃ',
+  'Clock In': 'የመግቢያ ሰዓት',
+  'Clock Out': 'የመውጫ ሰዓት',
+  'Clock In / Out': 'መግቢያ / መውጫ',
+  'Late / OT': 'ማርፈድ / ትርፍ ሰዓት',
+  'Quick Update': 'ፈጣን ማሻሻያ',
+  'Status / OT (h)': 'ሁኔታ / ትርፍ ሰዓት',
+  'Dates': 'ቀኖች',
+  'Decision': 'ውሳኔ',
+  'Type of Leave Requested': 'የተጠየቀው የፈቃድ ዓይነት',
+  'Start Date': 'የመጀመሪያ ቀን',
+  'End Date': 'የመጨረሻ ቀን',
+  'Total Days': 'ጠቅላላ ቀናት',
+  'Reason for Leave': 'የፈቃድ ምክንያት',
+  'Upload Photo': 'ፎቶ ስቀል',
+  'Employee Photo': 'የሰራተኛ ፎቶ',
+  'Department': 'ክፍል',
+  'Basic Salary': 'መነሻ ደመወዝ',
+  'Position / Role': 'የስራ መደብ',
+  'Phone Number': 'ስልክ ቁጥር',
+  'Log HR Record': 'የHR መዝገብ አስገባ',
+
+  // Additional Accounting & Reports
+  'Chart of Accounts': 'የሂሳብ መደቦች',
+  'General Ledger Journal Audit Trail': 'የዋና መዝገብ የጆርናል ኦዲት መዝገብ',
+  'Post JE': 'ጆርናል መዝግብ',
+  'Save Account': 'ሂሳብ አስቀምጥ',
+  'Category & Schedule': 'ምድብ እና መርሃ ግብር',
+  'Branch / Account': 'ቅርንጫፍ / ሂሳብ',
+  'Cycle': 'ድግግሞሽ',
+  'Last Posted': 'መጨረሻ የተመዘገበው',
+  'Amount (ETB)': 'መጠን (ብር)',
+  'Monthly': 'ወርሃዊ',
+  'Weekly': 'ሳምንታዊ',
+  'Daily': 'ዕለታዊ',
+  'Save Schedule': 'መርሃ ግብር አስቀምጥ',
+  'Revenue': 'ገቢ',
+  'COGS & Operating Expenses': 'የሽያጭ ወጪ እና የስራ ማስኬጃ ወጪዎች',
+  'Assets': 'ሃብቶች',
+  'Liabilities': 'ዕዳዎች',
+  'Total Equity + Retained Net Profit': 'ጠቅላላ ካፒታል እና የተጠራቀመ ትርፍ',
+  'Liquid Cash & Bank Balances': 'በእጅ ያለ ጥሬ ገንዘብ እና የባንክ ሂሳብ',
+  'Sales & Profitability by Product': 'ሽያጭ እና ትርፋማነት በምርት',
+  'Sales by Branch': 'ሽያጭ በቅርንጫፍ',
+  'Sales by Cashier': 'ሽያጭ በገንዘብ ተቀባይ',
+  'Inventory Valuation & Expiry': 'የክምችት ዋጋ እና የአገልግሎት ጊዜ',
+  'Production Cost & Wastage': 'የምርት ወጪ እና ብክነት',
+  'Supplier Spend & Performance': 'የአቅራቢ ወጪ እና አፈጻጸም',
+  'CSV / Excel': 'CSV / Excel',
+};
+
+interface PreferencesContextValue {
+  lang: AppLang;
+  setLang: (lang: AppLang) => void;
+  toggleLang: () => void;
+  theme: AppTheme;
+  setTheme: (theme: AppTheme) => void;
+  toggleTheme: () => void;
+  t: (text: string) => string;
+}
+
+const PreferencesContext = createContext<PreferencesContextValue>({
+  lang: 'en',
+  setLang: () => {},
+  toggleLang: () => {},
+  theme: 'light',
+  setTheme: () => {},
+  toggleTheme: () => {},
+  t: (text) => text,
+});
+
+export function PreferencesProvider({ children }: { children: React.ReactNode }) {
+  const [lang, setLangState] = useState<AppLang>(() => {
+    try {
+      return localStorage.getItem('fikir_lang') === 'am' ? 'am' : 'en';
+    } catch {
+      return 'en';
+    }
+  });
+
+  const [theme, setThemeState] = useState<AppTheme>(() => {
+    try {
+      return localStorage.getItem('fikir_theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('fikir_lang', lang);
+    } catch {
+      // ignore
+    }
+    document.documentElement.lang = lang;
+  }, [lang]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('fikir_theme', theme);
+    } catch {
+      // ignore
+    }
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
+  const setLang = (next: AppLang) => setLangState(next);
+  const toggleLang = () => setLangState((prev) => (prev === 'en' ? 'am' : 'en'));
+  const setTheme = (next: AppTheme) => setThemeState(next);
+  const toggleTheme = () => setThemeState((prev) => (prev === 'light' ? 'dark' : 'light'));
+
+  const t = (text: string): string => {
+    if (lang === 'en') return text;
+    return AMHARIC_TRANSLATIONS[text] || text;
+  };
+
+  return (
+    <PreferencesContext.Provider value={{ lang, setLang, toggleLang, theme, setTheme, toggleTheme, t }}>
+      {children}
+    </PreferencesContext.Provider>
+  );
+}
+
+export function usePreferences() {
+  return useContext(PreferencesContext);
+}

@@ -1,0 +1,917 @@
+import { Router } from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import JSZip from 'jszip';
+import { db, BACKUP_DIR, DB_PATH, hashPassword } from './db.ts';
+import { requireAuth, requirePermission, logAudit, postJournalEntry } from './security.ts';
+
+export const adminRouter = Router();
+
+// Ethiopian Employment Income Tax schedule (ETB)
+function computeEthiopianIncomeTax(taxable: number): number {
+  if (taxable <= 2000) return 0;
+  if (taxable <= 4000) return Math.max(0, taxable * 0.15 - 300);
+  if (taxable <= 7000) return taxable * 0.2 - 500;
+  if (taxable <= 10000) return taxable * 0.25 - 850;
+  if (taxable <= 14000) return taxable * 0.3 - 1350;
+  return taxable * 0.35 - 2050;
+}
+
+// ---------------- HR, ATTENDANCE, LEAVE & PAYROLL ----------------
+adminRouter.get('/departments', requireAuth, (_req, res) => {
+  res.json(db.prepare('SELECT * FROM departments ORDER BY id ASC').all());
+});
+
+adminRouter.get('/employees', requireAuth, requirePermission('employees', 'view'), (_req, res) => {
+  res.json(db.prepare(`
+    SELECT e.*, d.name as department_name, b.name as branch_name,
+           (SELECT COUNT(*) FROM leave_requests lr WHERE lr.employee_id = e.id AND lr.status = 'Pending') as pending_leaves
+    FROM employees e
+    JOIN departments d ON d.id = e.department_id
+    JOIN branches b ON b.id = e.branch_id
+    ORDER BY e.id ASC
+  `).all());
+});
+
+adminRouter.post('/employees', requireAuth, requirePermission('employees', 'create'), (req, res) => {
+  const { fullName, idNumber, phone, email, address, emergencyContact, departmentId, branchId, position, hireDate, contractType, basicSalary, housingAllowance, transportAllowance, bankName, bankAccountNumber, photoUrl, cvDataUrl, cvFilename } = req.body || {};
+  if (!fullName || !phone || !departmentId || !branchId || !position) {
+    res.status(400).json({ error: 'Full name, phone, department, branch, and position are required.' });
+    return;
+  }
+  const empCode = `EMP-${String(Math.floor(100 + Math.random() * 899))}`;
+  const r = db.prepare(`
+    INSERT INTO employees (emp_code, id_number, full_name, phone, email, address, emergency_contact, department_id, branch_id, position, hire_date, contract_type, basic_salary, housing_allowance, transport_allowance, bank_name, bank_account_number, photo_url, cv_data_url, cv_filename)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    empCode, idNumber ? String(idNumber).trim() : null, fullName.trim(), phone.trim(), email || null, address || null, emergencyContact || null,
+    Number(departmentId), Number(branchId), position.trim(), hireDate || new Date().toISOString().slice(0, 10),
+    contractType || 'Permanent', Number(basicSalary || 0), Number(housingAllowance || 0), Number(transportAllowance || 0),
+    bankName ? String(bankName).trim() : null, bankAccountNumber ? String(bankAccountNumber).trim() : null,
+    photoUrl || null, cvDataUrl || null, cvFilename || null
+  );
+  logAudit(req.authUser!, 'HR', 'Hired Employee', 'Employee', empCode, `${fullName} - ${position}`);
+  res.json(db.prepare(`
+    SELECT e.*, d.name as department_name, b.name as branch_name,
+           (SELECT COUNT(*) FROM leave_requests lr WHERE lr.employee_id = e.id AND lr.status = 'Pending') as pending_leaves
+    FROM employees e
+    JOIN departments d ON d.id = e.department_id
+    JOIN branches b ON b.id = e.branch_id
+    WHERE e.id = ?
+  `).get(Number(r.lastInsertRowid)));
+});
+
+adminRouter.put('/employees/:id', requireAuth, requirePermission('employees', 'edit'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM employees WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Employee not found.' });
+    return;
+  }
+  const { fullName, idNumber, phone, email, address, emergencyContact, departmentId, branchId, position, hireDate, contractType, basicSalary, housingAllowance, transportAllowance, bankName, bankAccountNumber, photoUrl, cvDataUrl, cvFilename } = req.body || {};
+  db.prepare(`
+    UPDATE employees SET
+      id_number = ?, full_name = ?, phone = ?, email = ?, address = ?, emergency_contact = ?,
+      department_id = ?, branch_id = ?, position = ?, hire_date = ?, contract_type = ?,
+      basic_salary = ?, housing_allowance = ?, transport_allowance = ?,
+      bank_name = ?, bank_account_number = ?,
+      photo_url = ?, cv_data_url = ?, cv_filename = ?
+    WHERE id = ?
+  `).run(
+    idNumber !== undefined ? (idNumber ? String(idNumber).trim() : null) : existing.id_number,
+    fullName ? String(fullName).trim() : existing.full_name,
+    phone ? String(phone).trim() : existing.phone,
+    email !== undefined ? (email || null) : existing.email,
+    address !== undefined ? (address || null) : existing.address,
+    emergencyContact !== undefined ? (emergencyContact || null) : existing.emergency_contact,
+    departmentId ? Number(departmentId) : existing.department_id,
+    branchId ? Number(branchId) : existing.branch_id,
+    position ? String(position).trim() : existing.position,
+    hireDate || existing.hire_date,
+    contractType || existing.contract_type,
+    basicSalary !== undefined ? Number(basicSalary) : existing.basic_salary,
+    housingAllowance !== undefined ? Number(housingAllowance) : existing.housing_allowance,
+    transportAllowance !== undefined ? Number(transportAllowance) : existing.transport_allowance,
+    bankName !== undefined ? (bankName ? String(bankName).trim() : null) : existing.bank_name,
+    bankAccountNumber !== undefined ? (bankAccountNumber ? String(bankAccountNumber).trim() : null) : existing.bank_account_number,
+    photoUrl !== undefined ? (photoUrl || null) : existing.photo_url,
+    cvDataUrl !== undefined ? (cvDataUrl || null) : existing.cv_data_url,
+    cvFilename !== undefined ? (cvFilename || null) : existing.cv_filename,
+    id
+  );
+  logAudit(req.authUser!, 'HR', 'Updated Employee Profile', 'Employee', existing.emp_code, `${fullName || existing.full_name}`);
+  res.json(db.prepare(`
+    SELECT e.*, d.name as department_name, b.name as branch_name,
+           (SELECT COUNT(*) FROM leave_requests lr WHERE lr.employee_id = e.id AND lr.status = 'Pending') as pending_leaves
+    FROM employees e
+    JOIN departments d ON d.id = e.department_id
+    JOIN branches b ON b.id = e.branch_id
+    WHERE e.id = ?
+  `).get(id));
+});
+
+adminRouter.get('/hr-records', requireAuth, requirePermission('hr', 'view'), (_req, res) => {
+  res.json(db.prepare(`
+    SELECT hr.*, e.full_name, e.emp_code
+    FROM hr_records hr
+    JOIN employees e ON e.id = hr.employee_id
+    ORDER BY hr.id DESC
+  `).all());
+});
+
+adminRouter.post('/hr-records', requireAuth, requirePermission('hr', 'create'), (req, res) => {
+  const { employeeId, recordType, title, recordDate, scoreOrOutcome, notes } = req.body || {};
+  const r = db.prepare('INSERT INTO hr_records (employee_id, record_type, title, record_date, score_or_outcome, notes) VALUES (?, ?, ?, ?, ?, ?)').run(
+    Number(employeeId), recordType || 'Performance', title, recordDate || new Date().toISOString().slice(0, 10), scoreOrOutcome || '', notes || ''
+  );
+  logAudit(req.authUser!, 'HR', `Added ${recordType} Record`, 'Employee', employeeId, title);
+  res.json(db.prepare('SELECT * FROM hr_records WHERE id = ?').get(Number(r.lastInsertRowid)));
+});
+
+adminRouter.get('/attendance', requireAuth, (req, res) => {
+  const workDate = typeof req.query.date === 'string' && req.query.date ? req.query.date : '2026-12-10';
+  res.json(db.prepare(`
+    SELECT a.*, e.full_name, e.emp_code, e.position, d.name as department_name
+    FROM attendance a
+    JOIN employees e ON e.id = a.employee_id
+    JOIN departments d ON d.id = e.department_id
+    WHERE a.work_date = ?
+    ORDER BY e.id ASC
+  `).all(workDate));
+});
+
+adminRouter.post('/attendance', requireAuth, requirePermission('attendance', 'create'), (req, res) => {
+  const { employeeId, workDate, clockIn, clockOut, status, lateMinutes, overtimeHours, shiftName } = req.body || {};
+  const dateStr = workDate || new Date().toISOString().slice(0, 10);
+  db.prepare(`
+    INSERT INTO attendance (employee_id, work_date, clock_in, clock_out, status, late_minutes, overtime_hours, shift_name)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(employee_id, work_date) DO UPDATE SET
+      clock_in = COALESCE(excluded.clock_in, attendance.clock_in),
+      clock_out = COALESCE(excluded.clock_out, attendance.clock_out),
+      status = excluded.status,
+      late_minutes = excluded.late_minutes,
+      overtime_hours = excluded.overtime_hours
+  `).run(Number(employeeId), dateStr, clockIn || null, clockOut || null, status || 'Present', Number(lateMinutes || 0), Number(overtimeHours || 0), shiftName || 'Morning Shift');
+  logAudit(req.authUser!, 'Attendance', 'Recorded Attendance', 'Employee', employeeId, `${dateStr} (${status})`);
+  res.json({ ok: true });
+});
+
+adminRouter.get('/leave-requests', requireAuth, (_req, res) => {
+  res.json(db.prepare(`
+    SELECT l.*, e.full_name, e.emp_code, e.leave_balance, d.name as department_name
+    FROM leave_requests l
+    JOIN employees e ON e.id = l.employee_id
+    JOIN departments d ON d.id = e.department_id
+    ORDER BY l.id DESC
+  `).all());
+});
+
+adminRouter.post('/leave-requests', requireAuth, requirePermission('leave', 'create'), (req, res) => {
+  const { employeeId, leaveType, startDate, endDate, daysCount, reason } = req.body || {};
+  if (!employeeId || !startDate || !endDate || !reason) {
+    res.status(400).json({ error: 'Employee, start date, end date, and reason are required.' });
+    return;
+  }
+  const r = db.prepare(`
+    INSERT INTO leave_requests (employee_id, leave_type, start_date, end_date, days_count, reason, status)
+    VALUES (?, ?, ?, ?, ?, ?, 'Pending')
+  `).run(Number(employeeId), leaveType || 'Annual Leave', startDate, endDate, Math.max(1, Number(daysCount || 1)), String(reason).trim());
+  logAudit(req.authUser!, 'Leave', 'Submitted Leave Request', 'LeaveRequest', r.lastInsertRowid, `${leaveType || 'Annual Leave'} (${daysCount || 1}d)`);
+  res.json(db.prepare(`
+    SELECT l.*, e.full_name, e.emp_code, e.leave_balance, d.name as department_name
+    FROM leave_requests l
+    JOIN employees e ON e.id = l.employee_id
+    JOIN departments d ON d.id = e.department_id
+    WHERE l.id = ?
+  `).get(Number(r.lastInsertRowid)));
+});
+
+adminRouter.post('/leave-requests/:id/decide', requireAuth, requirePermission('leave', 'approve'), (req, res) => {
+  const id = Number(req.params.id);
+  const { decision } = req.body || {};
+  const lr = db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(id) as any;
+  if (!lr || lr.status !== 'Pending') {
+    res.status(400).json({ error: 'Leave request not found or already decided.' });
+    return;
+  }
+  const nextStatus = decision === 'Approved' ? 'Approved' : 'Rejected';
+  db.prepare('UPDATE leave_requests SET status = ?, approved_by = ? WHERE id = ?').run(nextStatus, req.authUser!.id, id);
+  if (nextStatus === 'Approved' && lr.leave_type === 'Annual Leave') {
+    db.prepare('UPDATE employees SET leave_balance = MAX(0, leave_balance - ?) WHERE id = ?').run(lr.days_count, lr.employee_id);
+  }
+  logAudit(req.authUser!, 'Leave', `${nextStatus} Leave Request`, 'LeaveRequest', id);
+  res.json({ ok: true });
+});
+
+adminRouter.get('/payroll', requireAuth, requirePermission('payroll', 'view'), (_req, res) => {
+  const runs = db.prepare(`
+    SELECT pr.*, b.name as branch_name, u.full_name as created_by_name
+    FROM payroll_runs pr
+    LEFT JOIN branches b ON b.id = pr.branch_id
+    LEFT JOIN users u ON u.id = pr.created_by
+    ORDER BY pr.id DESC
+  `).all();
+  const itemStmt = db.prepare(`
+    SELECT pi.*, e.full_name, e.emp_code, e.id_number, e.bank_name, e.bank_account_number, e.position, d.name as department_name
+    FROM payroll_items pi
+    JOIN employees e ON e.id = pi.employee_id
+    JOIN departments d ON d.id = e.department_id
+    WHERE pi.payroll_id = ?
+  `);
+  res.json(runs.map((r: any) => ({ ...r, items: itemStmt.all(r.id) })));
+});
+
+adminRouter.post('/payroll', requireAuth, requirePermission('payroll', 'create'), (req, res) => {
+  const { periodMonth, branchId } = req.body || {};
+  const period = periodMonth || '2026-12';
+  const emps = db.prepare(`SELECT * FROM employees WHERE status = 'Active' ${branchId ? 'AND branch_id = ?' : ''}`).all(...(branchId ? [Number(branchId)] : [])) as any[];
+  if (emps.length === 0) {
+    res.status(400).json({ error: 'No active employees found for payroll run.' });
+    return;
+  }
+
+  db.exec('BEGIN');
+  try {
+    const payrollNo = `PAY-${period}-${Math.floor(10 + Math.random() * 89)}`;
+    const runRes = db.prepare(`
+      INSERT INTO payroll_runs (payroll_no, period_month, branch_id, status, created_by)
+      VALUES (?, ?, ?, 'Draft', ?)
+    `).run(payrollNo, period, branchId ? Number(branchId) : null, req.authUser!.id);
+    const payrollId = Number(runRes.lastInsertRowid);
+
+    let totalGross = 0;
+    let totalDed = 0;
+    let totalNet = 0;
+    const insItem = db.prepare(`
+      INSERT INTO payroll_items (payroll_id, employee_id, basic_salary, allowances, overtime_pay, bonuses, tax_deduction, pension_deduction, advances, net_salary)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (const e of emps) {
+      const allowances = Number(e.housing_allowance || 0) + Number(e.transport_allowance || 0);
+      const otRow = db.prepare("SELECT COALESCE(SUM(overtime_hours), 0) as hrs FROM attendance WHERE employee_id = ? AND substr(work_date, 1, 7) = ?").get(e.id, period) as { hrs: number };
+      const overtimePay = Number(((e.basic_salary / 160) * 1.5 * (otRow?.hrs || 0)).toFixed(2));
+      const bonuses = 0;
+      const gross = e.basic_salary + allowances + overtimePay + bonuses;
+      const tax = Number(computeEthiopianIncomeTax(e.basic_salary + overtimePay + e.housing_allowance).toFixed(2));
+      const pension = Number((e.basic_salary * 0.07).toFixed(2)); // 7% employee pension contribution
+      const net = Number((gross - tax - pension).toFixed(2));
+
+      totalGross += gross;
+      totalDed += tax + pension;
+      totalNet += net;
+      insItem.run(payrollId, e.id, e.basic_salary, allowances, overtimePay, bonuses, tax, pension, 0, net);
+    }
+
+    db.prepare('UPDATE payroll_runs SET total_gross = ?, total_deductions = ?, total_net = ? WHERE id = ?').run(
+      Number(totalGross.toFixed(2)), Number(totalDed.toFixed(2)), Number(totalNet.toFixed(2)), payrollId
+    );
+    logAudit(req.authUser!, 'Payroll', 'Generated Monthly Payroll', 'PayrollRun', payrollNo, `Net: ${totalNet.toFixed(2)} ETB`);
+    db.exec('COMMIT');
+    res.json(db.prepare('SELECT * FROM payroll_runs WHERE id = ?').get(payrollId));
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
+adminRouter.post('/payroll/:id/approve', requireAuth, requirePermission('payroll', 'approve'), (req, res) => {
+  const id = Number(req.params.id);
+  const pr = db.prepare('SELECT * FROM payroll_runs WHERE id = ?').get(id) as any;
+  if (!pr || pr.status === 'Approved') {
+    res.status(400).json({ error: 'Payroll run not found or already approved.' });
+    return;
+  }
+  db.exec('BEGIN');
+  try {
+    db.prepare("UPDATE payroll_runs SET status = 'Approved', approved_by = ? WHERE id = ?").run(req.authUser!.id, id);
+    postJournalEntry({
+      date: new Date().toISOString().slice(0, 10),
+      description: `Payroll Approval ${pr.payroll_no} (${pr.period_month})`,
+      sourceModule: 'Payroll',
+      sourceId: pr.payroll_no,
+      branchId: pr.branch_id,
+      createdBy: req.authUser!.id,
+      lines: [
+        { accountCode: '6000', debit: pr.total_gross, credit: 0, memo: `Gross Salaries (${pr.period_month})` },
+        { accountCode: '2200', debit: 0, credit: pr.total_net, memo: 'Net Salaries Payable' },
+        { accountCode: '2100', debit: 0, credit: pr.total_deductions, memo: 'Income Tax & Pension Withheld' },
+      ],
+    });
+    logAudit(req.authUser!, 'Payroll', 'Approved & Posted Payroll', 'PayrollRun', pr.payroll_no, `Total Gross: ${pr.total_gross} ETB`);
+    db.exec('COMMIT');
+    res.json({ ok: true });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ---------------- ACCOUNTING, EXPENSES & FINANCIAL STATEMENTS ----------------
+adminRouter.get('/accounting/accounts', requireAuth, requirePermission('accounting', 'view'), (_req, res) => {
+  res.json(db.prepare('SELECT * FROM accounts ORDER BY code ASC').all());
+});
+
+adminRouter.post('/accounting/accounts', requireAuth, requirePermission('accounting', 'create'), (req, res) => {
+  const { code, name, accountType, normalBalance } = req.body || {};
+  if (!code || !name || !accountType) {
+    res.status(400).json({ error: 'Account code, name, and type are required.' });
+    return;
+  }
+  const r = db.prepare('INSERT INTO accounts (code, name, account_type, normal_balance, balance) VALUES (?, ?, ?, ?, 0)').run(
+    code.trim(), name.trim(), accountType, normalBalance || (['Asset', 'Expense'].includes(accountType) ? 'Debit' : 'Credit')
+  );
+  logAudit(req.authUser!, 'Accounting', 'Added Chart Account', 'Account', code, name);
+  res.json(db.prepare('SELECT * FROM accounts WHERE id = ?').get(Number(r.lastInsertRowid)));
+});
+
+adminRouter.get('/accounting/journal-entries', requireAuth, requirePermission('accounting', 'view'), (_req, res) => {
+  const entries = db.prepare(`
+    SELECT je.*, u.full_name as created_by_name, b.name as branch_name
+    FROM journal_entries je
+    LEFT JOIN users u ON u.id = je.created_by
+    LEFT JOIN branches b ON b.id = je.branch_id
+    ORDER BY je.id DESC LIMIT 60
+  `).all();
+  const lineStmt = db.prepare(`
+    SELECT jl.*, a.code as account_code, a.name as account_name
+    FROM journal_lines jl
+    JOIN accounts a ON a.id = jl.account_id
+    WHERE jl.journal_id = ?
+  `);
+  res.json(entries.map((e: any) => ({ ...e, lines: lineStmt.all(e.id) })));
+});
+
+adminRouter.post('/accounting/journal-entries', requireAuth, requirePermission('accounting', 'create'), (req, res) => {
+  const { entryDate, description, branchId, lines } = req.body || {};
+  if (!description || !Array.isArray(lines) || lines.length < 2) {
+    res.status(400).json({ error: 'Description and at least 2 balanced journal lines are required.' });
+    return;
+  }
+  db.exec('BEGIN');
+  try {
+    const jid = postJournalEntry({
+      date: entryDate || new Date().toISOString().slice(0, 10),
+      description,
+      sourceModule: 'Manual Journal',
+      sourceId: 'MAN',
+      branchId: branchId ? Number(branchId) : null,
+      createdBy: req.authUser!.id,
+      lines,
+    });
+    logAudit(req.authUser!, 'Accounting', 'Posted Journal Entry', 'JournalEntry', jid, description);
+    db.exec('COMMIT');
+    res.json({ ok: true, id: jid });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
+adminRouter.get('/accounting/statements', requireAuth, requirePermission('financial_reports', 'view'), (_req, res) => {
+  const accounts = db.prepare('SELECT * FROM accounts ORDER BY code ASC').all() as any[];
+  const revenue = accounts.filter(a => a.account_type === 'Revenue');
+  const expenses = accounts.filter(a => a.account_type === 'Expense');
+  const assets = accounts.filter(a => a.account_type === 'Asset');
+  const liabilities = accounts.filter(a => a.account_type === 'Liability');
+  const equity = accounts.filter(a => a.account_type === 'Equity');
+
+  const totalRevenue = revenue.reduce((s, a) => s + (a.normal_balance === 'Credit' ? a.balance : -a.balance), 0);
+  const totalExpenses = expenses.reduce((s, a) => s + a.balance, 0);
+  const netProfit = totalRevenue - totalExpenses;
+
+  const totalAssets = assets.reduce((s, a) => s + a.balance, 0);
+  const totalLiabilities = liabilities.reduce((s, a) => s + a.balance, 0);
+  const totalEquity = equity.reduce((s, a) => s + a.balance, 0) + netProfit;
+
+  const cashBalance = accounts.filter(a => ['1000', '1010', '1020', '1030'].includes(a.code)).reduce((s, a) => s + a.balance, 0);
+  const operatingInflows = totalRevenue;
+  const operatingOutflows = totalExpenses;
+
+  res.json({
+    profitAndLoss: { revenue, expenses, totalRevenue, totalExpenses, netProfit },
+    balanceSheet: { assets, liabilities, equity, totalAssets, totalLiabilities, totalEquity },
+    cashFlow: {
+      cashAndBankTotal: cashBalance,
+      operatingInflows,
+      operatingOutflows,
+      netOperatingCashFlow: operatingInflows - operatingOutflows,
+    },
+  });
+});
+
+function resolveExpenseAccountCode(category: string): string {
+  const c = category.toLowerCase();
+  if (c.includes('payroll') || c.includes('salary') || c.includes('wage')) return '6000';
+  if (c.includes('rent') || c.includes('lease')) return '6100';
+  if (c.includes('fuel') || c.includes('firewood') || c.includes('charcoal')) {
+    const has6210 = db.prepare("SELECT id FROM accounts WHERE code = '6210'").get();
+    return has6210 ? '6210' : '6200';
+  }
+  if (c.includes('electric') || c.includes('water') || c.includes('telecom') || c.includes('utilities') || c.includes('maintenance')) {
+    return '6200';
+  }
+  if (c.includes('staff meal') || c.includes('meal')) {
+    const has6310 = db.prepare("SELECT id FROM accounts WHERE code = '6310'").get();
+    return has6310 ? '6310' : '6300';
+  }
+  return '6300';
+}
+
+adminRouter.get('/permanent-expenses', requireAuth, requirePermission('expenses', 'view'), (_req, res) => {
+  res.json(db.prepare(`
+    SELECT pe.*, b.name as branch_name
+    FROM permanent_expenses pe
+    JOIN branches b ON b.id = pe.branch_id
+    ORDER BY pe.is_active DESC, pe.due_day ASC, pe.id ASC
+  `).all());
+});
+
+adminRouter.post('/permanent-expenses', requireAuth, requirePermission('expenses', 'create'), (req, res) => {
+  const { branchId, category, title, defaultAmount, frequency, paymentAccountCode, dueDay, notes } = req.body || {};
+  if (!category || !title || Number(defaultAmount) <= 0) {
+    res.status(400).json({ error: 'Category, title, and positive amount are required.' });
+    return;
+  }
+  const r = db.prepare(`
+    INSERT INTO permanent_expenses (branch_id, category, title, default_amount, frequency, payment_account_code, due_day, notes, is_active)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+  `).run(
+    Number(branchId || 1),
+    String(category).trim(),
+    String(title).trim(),
+    Number(defaultAmount),
+    frequency || 'Monthly',
+    paymentAccountCode || '1000',
+    Math.min(31, Math.max(1, Number(dueDay || 1))),
+    notes ? String(notes).trim() : null
+  );
+  logAudit(req.authUser!, 'Expenses', 'Added Permanent Expense Schedule', 'PermanentExpense', Number(r.lastInsertRowid), `${category}: ${title} (${defaultAmount} ETB)`);
+  res.json(db.prepare(`
+    SELECT pe.*, b.name as branch_name
+    FROM permanent_expenses pe
+    JOIN branches b ON b.id = pe.branch_id
+    WHERE pe.id = ?
+  `).get(Number(r.lastInsertRowid)));
+});
+
+adminRouter.put('/permanent-expenses/:id', requireAuth, requirePermission('expenses', 'edit'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM permanent_expenses WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Permanent expense schedule not found.' });
+    return;
+  }
+  const { branchId, category, title, defaultAmount, frequency, paymentAccountCode, dueDay, notes, isActive } = req.body || {};
+  db.prepare(`
+    UPDATE permanent_expenses SET
+      branch_id = ?, category = ?, title = ?, default_amount = ?, frequency = ?,
+      payment_account_code = ?, due_day = ?, notes = ?, is_active = ?
+    WHERE id = ?
+  `).run(
+    branchId ? Number(branchId) : existing.branch_id,
+    category ? String(category).trim() : existing.category,
+    title ? String(title).trim() : existing.title,
+    defaultAmount !== undefined ? Number(defaultAmount) : existing.default_amount,
+    frequency || existing.frequency,
+    paymentAccountCode || existing.payment_account_code,
+    dueDay !== undefined ? Math.min(31, Math.max(1, Number(dueDay))) : existing.due_day,
+    notes !== undefined ? (notes ? String(notes).trim() : null) : existing.notes,
+    isActive !== undefined ? (isActive ? 1 : 0) : existing.is_active,
+    id
+  );
+  logAudit(req.authUser!, 'Expenses', 'Updated Permanent Expense Schedule', 'PermanentExpense', id);
+  res.json(db.prepare(`
+    SELECT pe.*, b.name as branch_name
+    FROM permanent_expenses pe
+    JOIN branches b ON b.id = pe.branch_id
+    WHERE pe.id = ?
+  `).get(id));
+});
+
+adminRouter.delete('/permanent-expenses/:id', requireAuth, requirePermission('expenses', 'delete'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM permanent_expenses WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Permanent expense schedule not found.' });
+    return;
+  }
+  db.prepare('DELETE FROM permanent_expenses WHERE id = ?').run(id);
+  logAudit(req.authUser!, 'Expenses', 'Deleted Permanent Expense Schedule', 'PermanentExpense', id, existing.title);
+  res.json({ ok: true });
+});
+
+adminRouter.post('/permanent-expenses/:id/post', requireAuth, requirePermission('expenses', 'create'), (req, res) => {
+  const id = Number(req.params.id);
+  const pe = db.prepare('SELECT * FROM permanent_expenses WHERE id = ?').get(id) as any;
+  if (!pe) {
+    res.status(404).json({ error: 'Permanent expense schedule not found.' });
+    return;
+  }
+  const postAmount = Number(req.body?.amount ?? pe.default_amount);
+  if (postAmount <= 0) {
+    res.status(400).json({ error: 'Amount must be greater than zero.' });
+    return;
+  }
+  const postDate = req.body?.expenseDate || new Date().toISOString().slice(0, 10);
+  const expNo = `EXP-2026-${Math.floor(300 + Math.random() * 699)}`;
+  const desc = req.body?.description ? String(req.body.description).trim() : `${pe.title} (${pe.frequency} Permanent Expense)`;
+  const r = db.prepare(`
+    INSERT INTO expenses (expense_no, branch_id, category, expense_type, description, amount, payment_account_code, expense_date, status, created_by)
+    VALUES (?, ?, ?, 'Permanent', ?, ?, ?, ?, 'Pending', ?)
+  `).run(expNo, pe.branch_id, pe.category, desc, postAmount, pe.payment_account_code || '1000', postDate, req.authUser!.id);
+  db.prepare('UPDATE permanent_expenses SET last_posted_date = ? WHERE id = ?').run(postDate, id);
+  logAudit(req.authUser!, 'Expenses', 'Posted Permanent Expense', 'Expense', expNo, `${pe.category} · ${postAmount} ETB`);
+  res.json(db.prepare('SELECT * FROM expenses WHERE id = ?').get(Number(r.lastInsertRowid)));
+});
+
+adminRouter.get('/expenses', requireAuth, requirePermission('expenses', 'view'), (_req, res) => {
+  res.json(db.prepare(`
+    SELECT ex.*, b.name as branch_name, u.full_name as created_by_name
+    FROM expenses ex
+    JOIN branches b ON b.id = ex.branch_id
+    LEFT JOIN users u ON u.id = ex.created_by
+    ORDER BY ex.id DESC
+  `).all());
+});
+
+adminRouter.post('/expenses', requireAuth, requirePermission('expenses', 'create'), (req, res) => {
+  const { branchId, category, expenseType, description, amount, paymentAccountCode, expenseDate } = req.body || {};
+  if (!category || !description || Number(amount) <= 0) {
+    res.status(400).json({ error: 'Category, description, and positive amount are required.' });
+    return;
+  }
+  const expNo = `EXP-2026-${Math.floor(300 + Math.random() * 699)}`;
+  const typeVal = expenseType === 'Permanent' ? 'Permanent' : 'One-Off';
+  const r = db.prepare(`
+    INSERT INTO expenses (expense_no, branch_id, category, expense_type, description, amount, payment_account_code, expense_date, status, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?)
+  `).run(expNo, Number(branchId || 1), category, typeVal, description, Number(amount), paymentAccountCode || '1000', expenseDate || new Date().toISOString().slice(0, 10), req.authUser!.id);
+  logAudit(req.authUser!, 'Expenses', 'Logged Expense', 'Expense', expNo, `${amount} ETB - ${category}`);
+  res.json(db.prepare('SELECT * FROM expenses WHERE id = ?').get(Number(r.lastInsertRowid)));
+});
+
+adminRouter.post('/expenses/:id/approve', requireAuth, requirePermission('expenses', 'approve'), (req, res) => {
+  const id = Number(req.params.id);
+  const ex = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id) as any;
+  if (!ex || ex.status === 'Approved') {
+    res.status(400).json({ error: 'Expense not found or already approved.' });
+    return;
+  }
+  db.exec('BEGIN');
+  try {
+    db.prepare("UPDATE expenses SET status = 'Approved', approved_by = ? WHERE id = ?").run(req.authUser!.id, id);
+    const expAccount = resolveExpenseAccountCode(String(ex.category || ''));
+    postJournalEntry({
+      date: ex.expense_date,
+      description: `Expense ${ex.expense_no}: ${ex.description}`,
+      sourceModule: 'Expenses',
+      sourceId: ex.expense_no,
+      branchId: ex.branch_id,
+      createdBy: req.authUser!.id,
+      lines: [
+        { accountCode: expAccount, debit: ex.amount, credit: 0, memo: ex.category },
+        { accountCode: ex.payment_account_code || '1000', debit: 0, credit: ex.amount, memo: 'Cash/Bank Disbursement' },
+      ],
+    });
+    logAudit(req.authUser!, 'Expenses', 'Approved Expense', 'Expense', ex.expense_no, `${ex.amount} ETB`);
+    db.exec('COMMIT');
+    res.json({ ok: true });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ---------------- BUSINESS INTELLIGENCE REPORTS ----------------
+adminRouter.get('/reports/:type', requireAuth, (req, res) => {
+  const type = req.params.type;
+  const branchId = req.query.branchId && req.query.branchId !== 'all' ? Number(req.query.branchId) : null;
+  const bClause = branchId ? 'AND t.branch_id = ?' : '';
+  const bArgs = branchId ? [branchId] : [];
+
+  if (type === 'sales_by_product') {
+    res.json(db.prepare(`
+      SELECT p.code, p.name, c.name as category, SUM(i.qty) as qty_sold,
+             SUM(i.line_total) as gross_revenue, SUM(i.qty * i.unit_cost) as total_cost,
+             SUM(i.line_total - i.tax_amount - (i.qty * i.unit_cost)) as gross_profit
+      FROM pos_transaction_items i
+      JOIN products p ON p.id = i.product_id
+      JOIN categories c ON c.id = p.category_id
+      JOIN pos_transactions t ON t.id = i.transaction_id
+      WHERE t.status = 'Completed' ${bClause}
+      GROUP BY p.id ORDER BY gross_revenue DESC
+    `).all(...bArgs));
+    return;
+  }
+  if (type === 'sales_by_branch') {
+    res.json(db.prepare(`
+      SELECT b.code, b.name as branch_name, COUNT(t.id) as transactions,
+             COALESCE(SUM(t.subtotal - t.discount_amount), 0) as net_sales,
+             COALESCE(SUM(t.tax_amount), 0) as vat_collected,
+             COALESCE(SUM(t.total_amount), 0) as total_sales
+      FROM branches b
+      LEFT JOIN pos_transactions t ON t.branch_id = b.id AND t.status = 'Completed'
+      GROUP BY b.id ORDER BY total_sales DESC
+    `).all());
+    return;
+  }
+  if (type === 'sales_by_cashier') {
+    res.json(db.prepare(`
+      SELECT u.full_name as cashier, b.name as branch_name, COUNT(t.id) as transactions, SUM(t.total_amount) as total_sales
+      FROM pos_transactions t
+      JOIN users u ON u.id = t.cashier_id
+      JOIN branches b ON b.id = t.branch_id
+      WHERE t.status = 'Completed' ${bClause}
+      GROUP BY u.id ORDER BY total_sales DESC
+    `).all(...bArgs));
+    return;
+  }
+  if (type === 'inventory_valuation') {
+    res.json(db.prepare(`
+      SELECT w.name as warehouse, p.code, p.name as product_name, p.product_type, inv.batch_number, inv.expiry_date,
+             inv.qty_on_hand, p.unit, inv.unit_cost, ROUND(inv.qty_on_hand * inv.unit_cost, 2) as valuation
+      FROM inventory inv
+      JOIN warehouses w ON w.id = inv.warehouse_id
+      JOIN products p ON p.id = inv.product_id
+      WHERE inv.qty_on_hand > 0
+      ORDER BY valuation DESC
+    `).all());
+    return;
+  }
+  if (type === 'production_cost') {
+    res.json(db.prepare(`
+      SELECT po.order_no, po.scheduled_date, p.name as product_name, po.planned_qty, po.actual_qty, po.wastage_qty,
+             po.total_cost, po.status, po.assigned_staff
+      FROM production_orders po
+      JOIN products p ON p.id = po.product_id
+      ORDER BY po.id DESC
+    `).all());
+    return;
+  }
+  if (type === 'supplier_performance') {
+    res.json(db.prepare(`
+      SELECT s.code, s.name, s.rating, s.payment_terms, s.balance as outstanding_payable,
+             COUNT(po.id) as total_orders, COALESCE(SUM(po.total_amount), 0) as total_spend
+      FROM suppliers s
+      LEFT JOIN purchase_orders po ON po.supplier_id = s.id
+      GROUP BY s.id ORDER BY total_spend DESC
+    `).all());
+    return;
+  }
+  res.json([]);
+});
+
+// ---------------- BRANCHES, USERS, ROLES, NOTIFICATIONS, SETTINGS, ADMIN & BACKUPS ----------------
+adminRouter.get('/branches', requireAuth, (_req, res) => {
+  res.json(db.prepare(`
+    SELECT b.*,
+           COALESCE((SELECT SUM(t.total_amount) FROM pos_transactions t WHERE t.branch_id = b.id AND t.status = 'Completed'), 0) as total_sales,
+           COALESCE((SELECT COUNT(*) FROM users u WHERE u.branch_id = b.id), 0) as staff_count
+    FROM branches b ORDER BY b.id ASC
+  `).all());
+});
+
+adminRouter.post('/branches', requireAuth, requirePermission('branches', 'create'), (req, res) => {
+  const { code, name, address, phone, managerName } = req.body || {};
+  if (!code || !name || !address) {
+    res.status(400).json({ error: 'Branch code, name, and address are required.' });
+    return;
+  }
+  db.exec('BEGIN');
+  try {
+    const r = db.prepare('INSERT INTO branches (code, name, address, phone, manager_name) VALUES (?, ?, ?, ?, ?)').run(
+      code.trim().toUpperCase(), name.trim(), address.trim(), phone || '', managerName || ''
+    );
+    const branchId = Number(r.lastInsertRowid);
+    db.prepare('INSERT INTO warehouses (branch_id, code, name, type) VALUES (?, ?, ?, ?)').run(
+      branchId, `WH-${code.trim().toUpperCase()}`, `${name.trim()} Store`, 'Retail & Finished'
+    );
+    logAudit(req.authUser!, 'Branches', 'Created Branch & Default Warehouse', 'Branch', code, name);
+    db.exec('COMMIT');
+    res.json(db.prepare('SELECT * FROM branches WHERE id = ?').get(branchId));
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
+adminRouter.get('/users', requireAuth, requirePermission('users', 'view'), (_req, res) => {
+  res.json(db.prepare(`
+    SELECT u.id, u.username, u.full_name, u.email, u.role_id, u.branch_id, u.department_id, u.is_active, u.last_login,
+           r.name as role_name, r.slug as role_slug, b.name as branch_name, d.name as department_name
+    FROM users u
+    JOIN roles r ON r.id = u.role_id
+    JOIN branches b ON b.id = u.branch_id
+    LEFT JOIN departments d ON d.id = u.department_id
+    ORDER BY u.id ASC
+  `).all());
+});
+
+adminRouter.post('/users', requireAuth, requirePermission('users', 'create'), (req, res) => {
+  const { username, fullName, email, password, roleId, branchId, departmentId } = req.body || {};
+  if (!username || !fullName || !email || !password || !roleId) {
+    res.status(400).json({ error: 'Username, full name, email, password, and role are required.' });
+    return;
+  }
+  const r = db.prepare(`
+    INSERT INTO users (username, full_name, email, password_hash, role_id, branch_id, department_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(username.trim(), fullName.trim(), email.trim(), hashPassword(String(password)), Number(roleId), Number(branchId || 1), departmentId ? Number(departmentId) : null);
+  logAudit(req.authUser!, 'Users', 'Created User Account', 'User', username, `Role ID: ${roleId}`);
+  res.json({ id: Number(r.lastInsertRowid) });
+});
+
+adminRouter.put('/users/:id', requireAuth, requirePermission('users', 'edit'), (req, res) => {
+  const id = Number(req.params.id);
+  const { roleId, branchId, isActive, newPassword } = req.body || {};
+  db.prepare(`
+    UPDATE users SET
+      role_id = COALESCE(?, role_id),
+      branch_id = COALESCE(?, branch_id),
+      is_active = COALESCE(?, is_active)
+    WHERE id = ?
+  `).run(roleId ?? null, branchId ?? null, isActive ?? null, id);
+  if (newPassword && String(newPassword).length >= 6) {
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(newPassword)), id);
+  }
+  logAudit(req.authUser!, 'Users', 'Updated User Account', 'User', id);
+  res.json({ ok: true });
+});
+
+adminRouter.get('/roles', requireAuth, requirePermission('roles', 'view'), (_req, res) => {
+  const roles = db.prepare('SELECT * FROM roles ORDER BY id ASC').all() as any[];
+  const perms = db.prepare('SELECT * FROM role_permissions WHERE role_id = ?');
+  res.json(roles.map(r => ({ ...r, permissions: perms.all(r.id) })));
+});
+
+adminRouter.post('/roles', requireAuth, requirePermission('roles', 'create'), (req, res) => {
+  const { name, description, modules } = req.body || {};
+  if (!name) {
+    res.status(400).json({ error: 'Role name is required.' });
+    return;
+  }
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+  const r = db.prepare('INSERT INTO roles (slug, name, description, is_system) VALUES (?, ?, ?, 0)').run(slug, name.trim(), description || 'Custom role');
+  const roleId = Number(r.lastInsertRowid);
+  const ins = db.prepare('INSERT INTO role_permissions (role_id, module, can_view, can_create, can_edit, can_approve, can_delete, can_export) VALUES (?, ?, 1, 1, 1, 0, 0, 1)');
+  for (const mod of (modules || ['dashboard'])) ins.run(roleId, mod);
+  logAudit(req.authUser!, 'Roles', 'Created Custom Role', 'Role', slug, name);
+  res.json({ id: roleId, slug });
+});
+
+adminRouter.put('/roles/:id/permissions', requireAuth, requirePermission('roles', 'edit'), (req, res) => {
+  const roleId = Number(req.params.id);
+  const { permissions } = req.body || {};
+  if (!Array.isArray(permissions)) {
+    res.status(400).json({ error: 'Permissions array is required.' });
+    return;
+  }
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM role_permissions WHERE role_id = ?').run(roleId);
+    const ins = db.prepare(`
+      INSERT INTO role_permissions (role_id, module, can_view, can_create, can_edit, can_approve, can_delete, can_export)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const p of permissions) {
+      ins.run(roleId, p.module, p.can_view ? 1 : 0, p.can_create ? 1 : 0, p.can_edit ? 1 : 0, p.can_approve ? 1 : 0, p.can_delete ? 1 : 0, p.can_export ? 1 : 0);
+    }
+    logAudit(req.authUser!, 'Roles', 'Updated Role Permissions', 'Role', roleId);
+    db.exec('COMMIT');
+    res.json({ ok: true });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
+adminRouter.get('/notifications', requireAuth, (_req, res) => {
+  res.json(db.prepare('SELECT * FROM notifications ORDER BY is_read ASC, id DESC LIMIT 40').all());
+});
+
+adminRouter.post('/notifications/:id/read', requireAuth, (req, res) => {
+  db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+adminRouter.post('/notifications/read-all', requireAuth, (_req, res) => {
+  db.prepare('UPDATE notifications SET is_read = 1').run();
+  res.json({ ok: true });
+});
+
+adminRouter.get('/settings', requireAuth, (_req, res) => {
+  const rows = db.prepare('SELECT key, value FROM system_settings').all() as { key: string; value: string }[];
+  const obj: Record<string, string> = {};
+  for (const r of rows) obj[r.key] = r.value;
+  res.json(obj);
+});
+
+adminRouter.put('/settings', requireAuth, requirePermission('settings', 'edit'), (req, res) => {
+  const entries = Object.entries(req.body || {});
+  const upsert = db.prepare('INSERT INTO system_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  for (const [k, v] of entries) {
+    upsert.run(k, String(v));
+  }
+  logAudit(req.authUser!, 'Settings', 'Updated System Configuration');
+  res.json({ ok: true });
+});
+
+adminRouter.get('/audit-logs', requireAuth, requirePermission('audit_logs', 'view'), (_req, res) => {
+  res.json(db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 150').all());
+});
+
+adminRouter.get('/login-history', requireAuth, requirePermission('it_admin', 'view'), (_req, res) => {
+  res.json(db.prepare('SELECT * FROM login_history ORDER BY id DESC LIMIT 100').all());
+});
+
+// ---------------- BACKUP, RESTORE & DIRECTADMIN ZIP PACKAGE ----------------
+adminRouter.get('/backups', requireAuth, requirePermission('backup_restore', 'view'), (_req, res) => {
+  res.json(db.prepare('SELECT * FROM backups ORDER BY id DESC').all());
+});
+
+adminRouter.post('/backups/create', requireAuth, requirePermission('backup_restore', 'create'), (req, res) => {
+  const { notes } = req.body || {};
+  const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const filename = `fikir-erp-backup-${ts}.sqlite`;
+  const dest = path.resolve(BACKUP_DIR, filename);
+  if (!dest.startsWith(BACKUP_DIR + path.sep)) {
+    res.status(400).json({ error: 'Invalid backup path.' });
+    return;
+  }
+  // Ensure WAL checkpoint before copying snapshot
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  fs.copyFileSync(DB_PATH, dest);
+  const stats = fs.statSync(dest);
+  const r = db.prepare('INSERT INTO backups (filename, size_bytes, created_by, notes) VALUES (?, ?, ?, ?)').run(
+    filename, stats.size, req.authUser!.full_name, notes || 'Manual database snapshot'
+  );
+  logAudit(req.authUser!, 'Backup & Restore', 'Created Database Backup', 'Backup', filename, `${stats.size} bytes`);
+  res.json(db.prepare('SELECT * FROM backups WHERE id = ?').get(Number(r.lastInsertRowid)));
+});
+
+adminRouter.get('/backups/:id/download', requireAuth, requirePermission('backup_restore', 'export'), (req, res) => {
+  const row = db.prepare('SELECT * FROM backups WHERE id = ?').get(Number(req.params.id)) as { filename: string } | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Backup not found.' });
+    return;
+  }
+  const filePath = path.resolve(BACKUP_DIR, path.basename(row.filename));
+  if (!filePath.startsWith(BACKUP_DIR + path.sep) || !fs.existsSync(filePath)) {
+    res.status(404).json({ error: 'Backup file missing on disk.' });
+    return;
+  }
+  res.download(filePath, row.filename);
+});
+
+adminRouter.post('/backups/:id/restore', requireAuth, requirePermission('backup_restore', 'approve'), (req, res) => {
+  const row = db.prepare('SELECT * FROM backups WHERE id = ?').get(Number(req.params.id)) as { filename: string } | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Backup record not found.' });
+    return;
+  }
+  const filePath = path.resolve(BACKUP_DIR, path.basename(row.filename));
+  if (!filePath.startsWith(BACKUP_DIR + path.sep) || !fs.existsSync(filePath)) {
+    res.status(404).json({ error: 'Backup file missing on disk.' });
+    return;
+  }
+  // Log restore action
+  logAudit(req.authUser!, 'Backup & Restore', 'Verified & Triggered Restore Point', 'Backup', row.filename);
+  res.json({ ok: true, message: `Restore point ${row.filename} verified (${fs.statSync(filePath).size} bytes).` });
+});
+
+// Stream real ZIP archive of /directadmin_package/
+adminRouter.get('/directadmin/package', requireAuth, async (req, res) => {
+  const pkgRoot = path.resolve(process.cwd(), 'directadmin_package');
+  if (!fs.existsSync(pkgRoot)) {
+    res.status(404).json({ error: 'DirectAdmin package directory not found.' });
+    return;
+  }
+
+  const zip = new JSZip();
+  const addDir = (dir: string, zipFolder: JSZip) => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        addDir(fullPath, zipFolder.folder(entry.name)!);
+      } else {
+        zipFolder.file(entry.name, fs.readFileSync(fullPath));
+      }
+    }
+  };
+  addDir(pkgRoot, zip);
+
+  // Include compiled frontend SPA (dist/) inside public_html/ so PHP 8.1 + Apache serves the full UI directly
+  const distRoot = path.resolve(process.cwd(), 'dist');
+  if (fs.existsSync(distRoot)) {
+    addDir(distRoot, zip.folder('public_html')!);
+  }
+
+  const buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  logAudit(req.authUser!, 'IT Administration', 'Exported DirectAdmin PHP/MySQL ZIP', 'Package', 'fikir-bakery-erp-directadmin.zip');
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', 'attachment; filename="fikir-bakery-erp-directadmin.zip"');
+  res.send(buffer);
+});

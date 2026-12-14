@@ -1,0 +1,34 @@
+Options -Indexes
+DirectoryIndex index.html
+RewriteEngine On
+
+# Force HTTPS on fikirbakery.com
+RewriteCond %{HTTPS} !=on
+RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+# Preserve Authorization Bearer header for PHP-FPM / FastCGI on DirectAdmin
+RewriteCond %{HTTP:Authorization} ^(.*)
+RewriteRule .* - [e=HTTP_AUTHORIZATION:%1]
+
+# Route /api/* requests to PHP 8.1 API router
+RewriteRule ^api/(.*)$ api.php?endpoint=$1 [QSA,L]
+
+# Allow direct access to install.php and existing static assets
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+
+# SPA fallback to compiled React app
+RewriteRule ^ index.html [L]
+
+# Security Headers
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+  Header always set Permissions-Policy "camera=(self)"
+</IfModule>
+
+# Block sensitive file extensions
+<FilesMatch "\.(sql|md|log|example|ini)$">
+  Require all denied
+</FilesMatch>
