@@ -932,6 +932,57 @@ export function initDatabase() {
   db.prepare(
     "UPDATE users SET full_name = 'Sisay Dejene (Owner)', email = 'sisay@fikirbakery.et' WHERE username = 'owner' AND (full_name LIKE '%Fikirte%' OR email = 'fikirte@fikirbakery.et')"
   ).run();
+
+  // Idempotent 12th RBAC Role Profile: Developer / Super Admin + burage335@gmail.com access
+  const allModulesList = [
+    'dashboard', 'pos', 'sales', 'products', 'categories', 'product_images', 'barcodes',
+    'inventory', 'warehouses', 'stock_receiving', 'stock_issuing', 'stock_transfers', 'stock_adjustments',
+    'purchasing', 'suppliers', 'production', 'recipes', 'production_planning', 'customers',
+    'hr', 'employees', 'attendance', 'leave', 'payroll', 'accounting', 'expenses',
+    'financial_reports', 'business_reports', 'branches', 'users', 'roles',
+    'notifications', 'settings', 'it_admin', 'backup_restore', 'audit_logs',
+  ];
+  let devRole = db.prepare("SELECT id FROM roles WHERE slug = 'developer'").get() as { id: number } | undefined;
+  if (!devRole) {
+    const dRes = db.prepare(
+      'INSERT INTO roles (slug, name, description, is_system) VALUES (?, ?, ?, 1)'
+    ).run(
+      'developer',
+      'Developer / Super Admin',
+      'Full developer, engineering, system configuration, IT administration, database backups, and all ERP module permissions'
+    );
+    devRole = { id: Number(dRes.lastInsertRowid) };
+  }
+  const chkDevPerm = db.prepare('SELECT id FROM role_permissions WHERE role_id = ? AND module = ?');
+  const addDevPerm = db.prepare(
+    'INSERT INTO role_permissions (role_id, module, can_view, can_create, can_edit, can_approve, can_delete, can_export) VALUES (?, ?, 1, 1, 1, 1, 1, 1)'
+  );
+  for (const mod of allModulesList) {
+    if (!chkDevPerm.get(devRole.id, mod)) {
+      addDevPerm.run(devRole.id, mod);
+    }
+  }
+  const devByEmail = db.prepare("SELECT id FROM users WHERE LOWER(email) = 'burage335@gmail.com'").get() as { id: number } | undefined;
+  const devByUser = db.prepare("SELECT id FROM users WHERE username = 'developer'").get() as { id: number } | undefined;
+  if (devByEmail) {
+    db.prepare('UPDATE users SET role_id = ?, is_active = 1 WHERE id = ?').run(devRole.id, devByEmail.id);
+  } else if (devByUser) {
+    db.prepare("UPDATE users SET email = 'burage335@gmail.com', role_id = ?, is_active = 1 WHERE id = ?").run(devRole.id, devByUser.id);
+  } else {
+    const defaultDeptId = (db.prepare("SELECT id FROM departments WHERE code = 'DEPT-BFM'").get() as { id: number } | undefined)?.id
+      || (db.prepare('SELECT id FROM departments ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id
+      || null;
+    db.prepare(
+      'INSERT INTO users (username, full_name, email, password_hash, role_id, branch_id, department_id, is_active) VALUES (?, ?, ?, ?, ?, 1, ?, 1)'
+    ).run(
+      'developer',
+      'Developer (burage335)',
+      'burage335@gmail.com',
+      hashPassword('Fikir@2026'),
+      devRole.id,
+      defaultDeptId
+    );
+  }
 }
 
 export const MASTER_CATALOG_ITEMS_39: Array<{
@@ -1575,7 +1626,8 @@ function seedInitialData() {
       ['accountant', 'Accountant', 'Chart of accounts, AP/AR, expenses, cash & bank, journal entries, and financial statements', 1],
       ['supervisor', 'Department Supervisor', 'Monitor assigned department operations, staff attendance, and submit approval requests', 1],
       ['it_admin', 'IT Administrator', 'Technical system administration, user accounts, roles, database backups, error & audit logs (separated from financial approvals)', 1],
-      ['expense_payroll_officer', 'Expense & Payroll Officer', 'Permanent expenses (staff meal, fuel, utilities, firewood, charcoal, rent), disbursements, and payroll operations', 1]
+      ['expense_payroll_officer', 'Expense & Payroll Officer', 'Permanent expenses (staff meal, fuel, utilities, firewood, charcoal, rent), disbursements, and payroll operations', 1],
+      ['developer', 'Developer / Super Admin', 'Full developer, engineering, system configuration, IT administration, database backups, and all ERP module permissions', 1]
     ];
     const insertRole = db.prepare('INSERT INTO roles (slug, name, description, is_system) VALUES (?, ?, ?, ?)');
     for (const r of rolesData) insertRole.run(...r);
@@ -1602,7 +1654,8 @@ function seedInitialData() {
       supervisor: ['dashboard', 'production', 'production_planning', 'attendance', 'leave', 'inventory', 'stock_issuing', 'notifications'],
       // IT Admin: technical access WITHOUT financial/payroll approval authority
       it_admin: ['dashboard', 'users', 'roles', 'branches', 'settings', 'it_admin', 'backup_restore', 'audit_logs', 'notifications', 'barcodes', 'products', 'product_images'],
-      expense_payroll_officer: ['dashboard', 'expenses', 'payroll', 'employees', 'attendance', 'accounting', 'financial_reports', 'business_reports', 'production', 'notifications']
+      expense_payroll_officer: ['dashboard', 'expenses', 'payroll', 'employees', 'attendance', 'accounting', 'financial_reports', 'business_reports', 'production', 'notifications'],
+      developer: allModules
     };
 
     const insertPerm = db.prepare(`INSERT INTO role_permissions (role_id, module, can_view, can_create, can_edit, can_approve, can_delete, can_export) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
@@ -1611,8 +1664,8 @@ function seedInitialData() {
       const allowed = roleMap[rr.slug] || [];
       for (const mod of allowed) {
         const isItRestricted = rr.slug === 'it_admin' && ['accounting', 'payroll', 'expenses', 'purchasing'].includes(mod);
-        const canApprove = isItRestricted ? 0 : (['owner', 'general_manager', 'hr_manager', 'accountant', 'inventory_manager', 'production_manager', 'it_admin'].includes(rr.slug) || (rr.slug === 'expense_payroll_officer' && mod === 'expenses')) ? 1 : 0;
-        const canDelete = ['owner', 'it_admin', 'general_manager'].includes(rr.slug) ? 1 : 0;
+        const canApprove = isItRestricted ? 0 : (['owner', 'developer', 'general_manager', 'hr_manager', 'accountant', 'inventory_manager', 'production_manager', 'it_admin'].includes(rr.slug) || (rr.slug === 'expense_payroll_officer' && mod === 'expenses')) ? 1 : 0;
+        const canDelete = ['owner', 'developer', 'it_admin', 'general_manager'].includes(rr.slug) ? 1 : 0;
         insertPerm.run(rr.id, mod, 1, 1, 1, canApprove, canDelete, 1);
       }
     }
@@ -1630,7 +1683,8 @@ function seedInitialData() {
       ['accountant', 'Hanna Solomon (Accountant)', 'hanna@fikirbakery.et', demoPassHash, 8, 1, bfmDeptId],
       ['supervisor', 'Mekdes Tesfaye (Pastry Sup.)', 'mekdes@fikirbakery.et', demoPassHash, 9, 2, bfmDeptId],
       ['itadmin', 'Bereket Desta (IT Admin)', 'bereket@fikirbakery.et', demoPassHash, 10, 1, bfmDeptId],
-      ['expenses', 'Birtukan Tadesse (Expense & Payroll)', 'birtukan@fikirbakery.et', demoPassHash, 11, 1, bfmDeptId]
+      ['expenses', 'Birtukan Tadesse (Expense & Payroll)', 'birtukan@fikirbakery.et', demoPassHash, 11, 1, bfmDeptId],
+      ['developer', 'Developer (burage335)', 'burage335@gmail.com', demoPassHash, 12, 1, bfmDeptId]
     ];
     const insertUser = db.prepare('INSERT INTO users (username, full_name, email, password_hash, role_id, branch_id, department_id) VALUES (?, ?, ?, ?, ?, ?, ?)');
     for (const u of usersData) insertUser.run(...u);

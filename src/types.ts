@@ -142,7 +142,7 @@ export const NAV_GROUPS: NavGroup[] = [
 ];
 
 export function hasModuleAccess(user: AuthUser, moduleId: PageId, action: keyof PermissionSet = 'view'): boolean {
-  if (user.role_slug === 'owner') return true;
+  if (user.role_slug === 'owner' || user.role_slug === 'developer') return true;
   if (user.role_slug === 'it_admin' && action === 'approve' && ['accounting', 'payroll', 'expenses', 'purchasing'].includes(moduleId)) {
     return false;
   }

@@ -128,7 +128,7 @@ export function requirePermission(module: string, action: 'view' | 'create' | 'e
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (user.role_slug === 'owner') {
+    if (user.role_slug === 'owner' || user.role_slug === 'developer') {
       next();
       return;
     }

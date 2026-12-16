@@ -734,7 +734,16 @@ adminRouter.post('/users', requireAuth, requirePermission('users', 'create'), (r
 adminRouter.put('/users/:id', requireAuth, requirePermission('users', 'edit'), (req, res) => {
   const id = Number(req.params.id);
   const { roleId, branchId, isActive, newPassword, email } = req.body || {};
-  const cleanEmail = typeof email === 'string' && email.trim() ? email.trim() : null;
+  const targetUser = db.prepare('SELECT id, username FROM users WHERE id = ?').get(id) as { id: number; username: string } | undefined;
+  if (!targetUser) {
+    res.status(404).json({ error: 'User account not found.' });
+    return;
+  }
+  if ((targetUser.username === 'owner' || targetUser.username === 'developer') && isActive === 0) {
+    res.status(400).json({ error: 'Owner and Developer accounts cannot be suspended.' });
+    return;
+  }
+  const cleanEmail = typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : null;
   if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
     res.status(400).json({ error: 'Please provide a valid email address.' });
     return;
@@ -904,6 +913,7 @@ adminRouter.get('/cloud-sync/export', requireAuth, (req, res) => {
   const authUser = req.authUser!;
   const canSync =
     authUser.role_slug === 'owner' ||
+    authUser.role_slug === 'developer' ||
     Boolean(authUser.permissions.backup_restore?.view) ||
     Boolean(authUser.permissions.it_admin?.view);
   if (!canSync) {

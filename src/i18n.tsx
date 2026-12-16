@@ -831,6 +831,20 @@ const AMHARIC_TRANSLATIONS: Record<string, string> = {
   'Lost & Found Notice': 'የጠፋ መታወቂያ ማሳሰቢያ',
   'Staff ID Cards': 'የሰራተኛ መታወቂያዎች',
   'ID Card': 'መታወቂያ',
+  'Password must be at least 6 characters.': 'የይለፍ ቃል ቢያንስ 6 ፊደላት ወይም ቁጥሮች መሆን አለበት።',
+  'Passwords do not match.': 'የይለፍ ቃሎቹ አይመሳሰሉም።',
+  'Sign in with your email, register a new staff email account, or continue with Google.':
+    'በኢሜልዎ ይግቡ፣ አዲስ የሰራተኛ ኢሜል መለያ ይመዝገቡ ወይም በGoogle ይቀጥሉ።',
+  'Sign In with Email': 'በኢሜል ግባ',
+  'Register Email': 'በኢሜል ተመዝገብ',
+  'Email or Username': 'ኢሜል ወይም የተጠቃሚ ስም',
+  'Email Address': 'የኢሜል አድራሻ',
+  'Min 6 characters': 'ቢያንስ 6 ቁምፊዎች',
+  'Confirm Password': 'የይለፍ ቃል ያረጋግጡ',
+  'Repeat password': 'የይለፍ ቃሉን ይድገሙ',
+  'Creating account...': 'መለያ በመፍጠር ላይ...',
+  'Create Account & Sign In': 'መለያ ፍጠር እና ግባ',
+  'Developer / Super Admin': 'ገንቢ / ዋና አስተዳዳሪ (Developer)',
 };
 
 interface PreferencesContextValue {

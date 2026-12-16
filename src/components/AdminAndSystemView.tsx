@@ -341,7 +341,7 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
                     <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{u.branch_name}</td>
                     <td className="px-4 py-2.5 font-medium">{u.is_active ? t('Active') : t('Suspended')}</td>
                     <td className="px-4 py-2.5 text-right">
-                      {u.username !== 'owner' && (
+                      {u.username !== 'owner' && u.username !== 'developer' && (
                         <button onClick={() => toggleUserActive(u)} className="px-2.5 py-1 text-[11px] border border-[#E8E2D9] dark:border-[#332720] rounded">
                           {u.is_active ? t('Suspend') : t('Activate')}
                         </button>

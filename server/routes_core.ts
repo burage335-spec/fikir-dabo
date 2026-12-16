@@ -100,34 +100,114 @@ async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; em
   };
 }
 
+function buildUniqueUsernameFromEmail(email: string): string {
+  const baseRaw = email.split('@')[0] || 'staff';
+  const base = baseRaw.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 20) || 'staff';
+  const existsStmt = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1');
+  if (!existsStmt.get(base)) return base;
+  for (let i = 1; i <= 999; i++) {
+    const candidate = `${base}_${i}`;
+    if (!existsStmt.get(candidate)) return candidate;
+  }
+  return `${base}_${crypto.randomBytes(3).toString('hex')}`;
+}
+
 // ---------------- AUTHENTICATION ----------------
 coreRouter.post('/auth/login', (req, res) => {
-  const { username, password } = req.body || {};
-  if (!username || !password) {
-    res.status(400).json({ error: 'Username and password are required.' });
+  const { email, identifier, username, password } = req.body || {};
+  const loginId = String(email || identifier || username || '').trim();
+  if (!loginId || !password) {
+    res.status(400).json({ error: 'Email (or username) and password are required.' });
     return;
   }
-  const userRow = db.prepare('SELECT id, username, password_hash, is_active FROM users WHERE username = ?').get(String(username).trim()) as any;
+  const userRow = db.prepare(`
+    SELECT id, username, email, password_hash, is_active
+    FROM users
+    WHERE LOWER(email) = LOWER(?) OR LOWER(username) = LOWER(?)
+    LIMIT 1
+  `).get(loginId, loginId) as any;
   const ip = req.ip || '127.0.0.1';
 
-  // Allow ADMIN_PASSCODE override for owner if configured in env
+  // Allow ADMIN_PASSCODE override for owner or developer if configured in env
   const envPasscode = process.env.ADMIN_PASSCODE?.trim();
-  const isEnvOverride = userRow?.username === 'owner' && envPasscode && password === envPasscode;
+  const isEnvOverride = (userRow?.username === 'owner' || userRow?.username === 'developer') && envPasscode && password === envPasscode;
 
   if (!userRow || !userRow.is_active || (!isEnvOverride && !verifyPassword(String(password), userRow.password_hash))) {
     db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 0, ?, ?)').run(
-      String(username), userRow?.id ?? null, ip, 'Invalid credentials or inactive account'
+      loginId, userRow?.id ?? null, ip, 'Invalid credentials or inactive account'
     );
-    res.status(401).json({ error: 'Invalid username or password.' });
+    res.status(401).json({ error: 'Invalid email/username or password.' });
     return;
   }
 
   const token = createSession(userRow.id, ip, req.headers['user-agent']);
   db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 1, ?, ?)').run(
-    userRow.username, userRow.id, ip, 'Password login'
+    userRow.username, userRow.id, ip, `Email/password login (${userRow.email})`
   );
-  logAudit({ id: userRow.id, username: userRow.username }, 'Auth', 'User Signed In', 'User', userRow.id, `IP ${ip}`);
+  logAudit({ id: userRow.id, username: userRow.username }, 'Auth', 'User Signed In', 'User', userRow.id, `${userRow.email} · IP ${ip}`);
   const user = loadUserById(userRow.id);
+  res.json({ token, user });
+});
+
+coreRouter.post('/auth/register', (req, res) => {
+  const { fullName, email, password } = req.body || {};
+  const cleanName = String(fullName || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const rawPass = String(password || '');
+  const ip = req.ip || '127.0.0.1';
+
+  if (cleanName.length < 2) {
+    res.status(400).json({ error: 'Please enter your full name (at least 2 characters).' });
+    return;
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    res.status(400).json({ error: 'Please enter a valid email address.' });
+    return;
+  }
+  if (rawPass.length < 6) {
+    res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    return;
+  }
+
+  const existing = db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1').get(cleanEmail) as { id: number } | undefined;
+  if (existing) {
+    res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
+    return;
+  }
+
+  // Server-enforced lowest-privilege staff role (never accepts roleId from client)
+  const devRoleNeeded = cleanEmail === 'burage335@gmail.com';
+  const assignedRole = db.prepare('SELECT id FROM roles WHERE slug = ? LIMIT 1').get(devRoleNeeded ? 'developer' : 'pos_cashier') as { id: number } | undefined
+    || (db.prepare('SELECT id FROM roles ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined);
+  if (!assignedRole) {
+    res.status(500).json({ error: 'System roles not initialized.' });
+    return;
+  }
+
+  const matchedEmp = db.prepare('SELECT branch_id, department_id FROM employees WHERE LOWER(email) = LOWER(?) LIMIT 1').get(cleanEmail) as { branch_id: number | null; department_id: number | null } | undefined;
+  const defaultBranch = (db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id || 1;
+  const username = buildUniqueUsernameFromEmail(cleanEmail);
+
+  const ins = db.prepare(`
+    INSERT INTO users (username, full_name, email, password_hash, role_id, branch_id, department_id, is_active)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+  `).run(
+    username,
+    cleanName,
+    cleanEmail,
+    hashPassword(rawPass),
+    assignedRole.id,
+    matchedEmp?.branch_id || defaultBranch,
+    matchedEmp?.department_id ?? null
+  );
+  const newUserId = Number(ins.lastInsertRowid);
+
+  const token = createSession(newUserId, ip, req.headers['user-agent']);
+  db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 1, ?, ?)').run(
+    username, newUserId, ip, `Self-registered via email (${cleanEmail})`
+  );
+  logAudit({ id: newUserId, username }, 'Auth', 'User Registered with Email', 'User', newUserId, `${cleanEmail} · IP ${ip}`);
+  const user = loadUserById(newUserId);
   res.json({ token, user });
 });
 
@@ -150,28 +230,61 @@ coreRouter.post('/auth/firebase-login', async (req, res) => {
     return;
   }
 
+  const normalizedEmail = claims.email.trim().toLowerCase();
   let userRow = db.prepare(`
     SELECT id, username, email, is_active FROM users
-    WHERE LOWER(email) = LOWER(?) AND is_active = 1
+    WHERE LOWER(email) = LOWER(?)
     LIMIT 1
-  `).get(claims.email) as { id: number; username: string; email: string; is_active: number } | undefined;
+  `).get(normalizedEmail) as { id: number; username: string; email: string; is_active: number } | undefined;
 
-  if (!userRow && claims.email.toLowerCase() === 'burage335@gmail.com') {
+  if (userRow && !userRow.is_active) {
+    db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 0, ?, ?)').run(
+      normalizedEmail, userRow.id, ip, 'Google Sign-In blocked: account suspended'
+    );
+    res.status(403).json({ error: `Account for ${claims.email} is currently suspended. Contact your administrator.` });
+    return;
+  }
+
+  if (!userRow && normalizedEmail === 'burage335@gmail.com') {
     userRow = db.prepare(`
       SELECT id, username, email, is_active FROM users
-      WHERE username = 'owner' AND is_active = 1
+      WHERE username IN ('developer', 'owner') AND is_active = 1
+      ORDER BY CASE WHEN username = 'developer' THEN 0 ELSE 1 END
       LIMIT 1
     `).get() as { id: number; username: string; email: string; is_active: number } | undefined;
   }
 
   if (!userRow) {
-    db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, NULL, 0, ?, ?)').run(
-      claims.email, ip, 'Google Sign-In blocked: email not linked to an active ERP account'
+    const staffRole = db.prepare("SELECT id FROM roles WHERE slug = 'pos_cashier' LIMIT 1").get() as { id: number } | undefined
+      || (db.prepare('SELECT id FROM roles ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined);
+    if (!staffRole) {
+      res.status(500).json({ error: 'System roles not initialized.' });
+      return;
+    }
+    const matchedEmp = db.prepare('SELECT full_name, branch_id, department_id FROM employees WHERE LOWER(email) = LOWER(?) LIMIT 1').get(normalizedEmail) as { full_name?: string; branch_id?: number; department_id?: number } | undefined;
+    const defaultBranch = (db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id || 1;
+    const username = buildUniqueUsernameFromEmail(normalizedEmail);
+    const displayName = (claims.name || matchedEmp?.full_name || normalizedEmail.split('@')[0]).trim();
+    const randomOAuthPass = hashPassword(crypto.randomBytes(24).toString('hex'));
+
+    const ins = db.prepare(`
+      INSERT INTO users (username, full_name, email, password_hash, role_id, branch_id, department_id, is_active)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+    `).run(
+      username,
+      displayName,
+      normalizedEmail,
+      randomOAuthPass,
+      staffRole.id,
+      matchedEmp?.branch_id || defaultBranch,
+      matchedEmp?.department_id ?? null
     );
-    res.status(403).json({
-      error: `No active ERP staff account is linked to ${claims.email}. Ask your IT Administrator to link your Google email under User Management.`,
-    });
-    return;
+    userRow = {
+      id: Number(ins.lastInsertRowid),
+      username,
+      email: normalizedEmail,
+      is_active: 1,
+    };
   }
 
   const token = createSession(userRow.id, ip, req.headers['user-agent']);
@@ -217,12 +330,12 @@ coreRouter.get('/auth/demo-roles', (_req, res) => {
     return;
   }
   const roles = db.prepare(`
-    SELECT r.slug, r.name, r.description, u.username, u.full_name
+    SELECT r.slug, r.name, r.description, u.username, u.full_name, u.email
     FROM roles r
     JOIN users u ON u.role_id = r.id
     WHERE u.is_active = 1
     GROUP BY r.id
-    ORDER BY r.id ASC
+    ORDER BY CASE WHEN r.slug = 'developer' THEN 0 ELSE r.id END ASC
   `).all();
   res.json({ enabled: true, roles });
 });
