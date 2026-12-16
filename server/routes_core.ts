@@ -34,17 +34,21 @@ function buildUniqueUsernameFromEmail(email: string): string {
 // ---------------- AUTHENTICATION ----------------
 coreRouter.post('/auth/login', (req, res) => {
   const { email, identifier, username, password } = req.body || {};
-  const loginId = String(email || identifier || username || '').trim();
-  if (!loginId || !password) {
-    res.status(400).json({ error: 'Email (or username) and password are required.' });
+  const loginEmail = String(email || identifier || username || '').trim().toLowerCase();
+  if (!loginEmail || !password) {
+    res.status(400).json({ error: 'Email address and password are required.' });
+    return;
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(loginEmail)) {
+    res.status(400).json({ error: 'Please sign in using a valid email address.' });
     return;
   }
   const userRow = db.prepare(`
     SELECT id, username, email, password_hash, is_active
     FROM users
-    WHERE LOWER(email) = LOWER(?) OR LOWER(username) = LOWER(?)
+    WHERE LOWER(email) = LOWER(?)
     LIMIT 1
-  `).get(loginId, loginId) as any;
+  `).get(loginEmail) as any;
   const ip = req.ip || '127.0.0.1';
 
   // Allow ADMIN_PASSCODE override for owner or developer if configured in env
@@ -53,15 +57,15 @@ coreRouter.post('/auth/login', (req, res) => {
 
   if (!userRow || !userRow.is_active || (!isEnvOverride && !verifyPassword(String(password), userRow.password_hash))) {
     db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 0, ?, ?)').run(
-      loginId, userRow?.id ?? null, ip, 'Invalid credentials or inactive account'
+      loginEmail, userRow?.id ?? null, ip, 'Invalid email credentials or inactive account'
     );
-    res.status(401).json({ error: 'Invalid email/username or password.' });
+    res.status(401).json({ error: 'Invalid email or password.' });
     return;
   }
 
   const token = createSession(userRow.id, ip, req.headers['user-agent']);
   db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 1, ?, ?)').run(
-    userRow.username, userRow.id, ip, `Email/password login (${userRow.email})`
+    userRow.username, userRow.id, ip, `Email login (${userRow.email})`
   );
   logAudit({ id: userRow.id, username: userRow.username }, 'Auth', 'User Signed In', 'User', userRow.id, `${userRow.email} · IP ${ip}`);
   const user = loadUserById(userRow.id);
@@ -224,50 +228,6 @@ coreRouter.post('/auth/firebase-login', async (req, res) => {
     }).catch(() => {});
   }
   res.json({ token, user });
-});
-
-coreRouter.post('/auth/demo-login', (req, res) => {
-  const demoSetting = db.prepare("SELECT value FROM system_settings WHERE key = 'demo_mode_enabled'").get() as { value: string } | undefined;
-  if (demoSetting?.value !== '1') {
-    res.status(403).json({ error: 'Demo quick-access is disabled by IT Administrator.' });
-    return;
-  }
-  const { roleSlug } = req.body || {};
-  const userRow = db.prepare(`
-    SELECT u.id, u.username, u.is_active FROM users u
-    JOIN roles r ON r.id = u.role_id
-    WHERE r.slug = ? AND u.is_active = 1
-    LIMIT 1
-  `).get(String(roleSlug || 'owner')) as any;
-  if (!userRow) {
-    res.status(404).json({ error: 'Demo user for selected role not found.' });
-    return;
-  }
-  const ip = req.ip || '127.0.0.1';
-  const token = createSession(userRow.id, ip, req.headers['user-agent']);
-  db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 1, ?, ?)').run(
-    userRow.username, userRow.id, ip, `Demo quick-login (${roleSlug})`
-  );
-  logAudit({ id: userRow.id, username: userRow.username }, 'Auth', 'Demo Role Switch', 'User', userRow.id, `Role: ${roleSlug}`);
-  const user = loadUserById(userRow.id);
-  res.json({ token, user });
-});
-
-coreRouter.get('/auth/demo-roles', (_req, res) => {
-  const demoSetting = db.prepare("SELECT value FROM system_settings WHERE key = 'demo_mode_enabled'").get() as { value: string } | undefined;
-  if (demoSetting?.value !== '1') {
-    res.json({ enabled: false, roles: [] });
-    return;
-  }
-  const roles = db.prepare(`
-    SELECT r.slug, r.name, r.description, u.username, u.full_name, u.email
-    FROM roles r
-    JOIN users u ON u.role_id = r.id
-    WHERE u.is_active = 1
-    GROUP BY r.id
-    ORDER BY CASE WHEN r.slug = 'developer' THEN 0 ELSE r.id END ASC
-  `).all();
-  res.json({ enabled: true, roles });
 });
 
 coreRouter.get('/auth/me', requireAuth, (req, res) => {

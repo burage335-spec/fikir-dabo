@@ -507,13 +507,6 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
                 <option value="WEIGHTED_AVG">Weighted Average</option>
               </select>
             </div>
-            <div>
-              <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Demo Quick-Access Switcher')}</label>
-              <select value={settings.demo_mode_enabled || '1'} onChange={(e) => setSettings({ ...settings, demo_mode_enabled: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-                <option value="1">Enabled (Evaluation / Demo)</option>
-                <option value="0">Disabled (Strict Password Only)</option>
-              </select>
-            </div>
           </div>
           <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">{t('Save Configuration')}</button>
         </form>

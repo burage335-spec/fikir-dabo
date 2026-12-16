@@ -1019,6 +1019,9 @@ export function initDatabase() {
       defaultDeptId
     );
   }
+
+  // Ensure demo quick-login is permanently disabled so all users authenticate via email
+  db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('demo_mode_enabled', '0')").run();
 }
 
 export const MASTER_CATALOG_ITEMS_39: Array<{
@@ -1867,7 +1870,7 @@ function seedInitialData() {
       ('vat_rate', '15'),
       ('costing_method', 'FIFO'),
       ('session_timeout_minutes', '480'),
-      ('demo_mode_enabled', '1'),
+      ('demo_mode_enabled', '0'),
       ('receipt_footer', 'Thank you for choosing FIKIR Bakery & Pastry! Freshly baked in Gambella.'),
       ('fiscal_year', '2026/2027 (EC 2019)'),
       ('product_catalog_v2_39', '1'),

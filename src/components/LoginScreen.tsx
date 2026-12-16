@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Lock, ArrowRight, ShieldCheck, Languages, Moon, Sun, Mail, UserPlus } from 'lucide-react';
+import React, { useState } from 'react';
+import { Lock, ArrowRight, Languages, Moon, Sun, Mail, UserPlus } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../api.ts';
 import { signInWithGoogleForFirebase, formatFirebaseActionError } from '../firebaseSync.ts';
 import { usePreferences } from '../i18n.tsx';
@@ -9,19 +9,10 @@ interface LoginScreenProps {
   onLogin: (user: AuthUser) => void;
 }
 
-interface DemoRole {
-  slug: string;
-  name: string;
-  description: string;
-  username: string;
-  full_name: string;
-  email: string;
-}
-
 export function LoginScreen({ onLogin }: LoginScreenProps) {
   const { lang, setLang, theme, toggleTheme, t } = usePreferences();
   const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin');
-  const [identifier, setIdentifier] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
@@ -29,17 +20,6 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
   const [regConfirm, setRegConfirm] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [demoRoles, setDemoRoles] = useState<DemoRole[]>([]);
-  const [demoEnabled, setDemoEnabled] = useState(false);
-
-  useEffect(() => {
-    apiFetch<{ enabled: boolean; roles: DemoRole[] }>('/api/auth/demo-roles')
-      .then((res) => {
-        setDemoEnabled(res.enabled);
-        setDemoRoles(res.roles);
-      })
-      .catch(() => {});
-  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,7 +28,7 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
     try {
       const res = await apiFetch<{ token: string; user: AuthUser }>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ identifier, password }),
+        body: JSON.stringify({ email, password }),
       });
       setAuthToken(res.token);
       onLogin(res.user);
@@ -84,23 +64,6 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
       onLogin(res.user);
     } catch (err: any) {
       setError(err.message || 'Registration failed');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleDemoSignIn = async (roleSlug: string) => {
-    setError('');
-    setLoading(true);
-    try {
-      const res = await apiFetch<{ token: string; user: AuthUser }>('/api/auth/demo-login', {
-        method: 'POST',
-        body: JSON.stringify({ roleSlug }),
-      });
-      setAuthToken(res.token);
-      onLogin(res.user);
-    } catch (err: any) {
-      setError(err.message || 'Demo login failed');
     } finally {
       setLoading(false);
     }
@@ -158,7 +121,7 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
               <div className="text-[#D6CEC3] mt-0.5">{t('Active Gambella Branches')}</div>
             </div>
             <div>
-              <div className="font-mono-num text-xl font-semibold text-[#D9A441]">{demoRoles.length > 0 ? demoRoles.length : 12}</div>
+              <div className="font-mono-num text-xl font-semibold text-[#D9A441]">12</div>
               <div className="text-[#D6CEC3] mt-0.5">{t('RBAC Role Profiles')}</div>
             </div>
             <div>
@@ -169,7 +132,7 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
         </div>
       </div>
 
-      {/* Right Authentication & Demo Environment Panel */}
+      {/* Right Email Authentication Panel */}
       <div className="lg:w-1/2 flex items-center justify-center p-6 sm:p-10 lg:p-14">
         <div className="w-full max-w-lg space-y-6">
           {/* Language & Dark Screen Mode Controls */}
@@ -266,21 +229,21 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
             {authMode === 'signin' ? (
               <form onSubmit={handleSubmit} className="mt-5 space-y-4">
                 <div>
-                  <label className="block text-xs font-medium text-[#4A2C1D] dark:text-[#E5B966] mb-1.5">{t('Email or Username')}</label>
+                  <label className="block text-xs font-medium text-[#4A2C1D] dark:text-[#E5B966] mb-1.5">{t('Email Address')}</label>
                   <input
-                    type="text"
+                    type="email"
                     inputMode="email"
-                    autoComplete="username"
-                    value={identifier}
-                    onChange={(e) => setIdentifier(e.target.value)}
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
                     className="w-full px-3.5 py-2.5 text-sm bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#3A2C24] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg focus:outline-none focus:border-[#B47B2B]"
-                    placeholder="e.g. burage335@gmail.com, sisay@fikirbakery.et"
+                    placeholder="you@fikirbakery.et"
                     required
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#4A2C1D] dark:text-[#E5B966] mb-1.5">
-                    {t('Password')} <span className="text-[#6B5E53] dark:text-[#B5A89B] font-normal">({t('Demo password: Fikir@2026')})</span>
+                    {t('Password')}
                   </label>
                   <input
                     type="password"
@@ -383,40 +346,6 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
               <span>{t('Continue with Google')}</span>
             </button>
           </div>
-
-          {demoEnabled && demoRoles.length > 0 && (
-            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-6">
-              <div className="flex items-center justify-between mb-3 gap-2">
-                <div className="flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-[#B47B2B] shrink-0" />
-                  <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
-                    {t('Demo Environment Quick-Access')}
-                  </h3>
-                </div>
-                <span className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">{t('Click any role to test RBAC')}</span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {demoRoles.map((r) => (
-                  <button
-                    key={r.slug}
-                    type="button"
-                    disabled={loading}
-                    onClick={() => handleDemoSignIn(r.slug)}
-                    className={`text-left px-3 py-2.5 rounded-lg border transition-colors ${
-                      r.slug === 'developer'
-                        ? 'border-[#B47B2B] bg-[#FDF8EF] dark:bg-[#241B12] hover:bg-[#FAF1DF] dark:hover:bg-[#2E2317]'
-                        : 'border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]'
-                    }`}
-                  >
-                    <div className="text-xs font-semibold text-[#1F1713] dark:text-[#F5EFE6] truncate">{t(r.name)}</div>
-                    <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] truncate mt-0.5">
-                      {r.full_name} · {r.email || r.username}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </div>
