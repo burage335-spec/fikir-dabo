@@ -2,101 +2,20 @@ import { Router } from 'express';
 import crypto from 'node:crypto';
 import { db, verifyPassword, hashPassword } from './db.ts';
 import { createSession, loadUserById, requireAuth, requirePermission, logAudit, createNotification, postJournalEntry } from './security.ts';
+import { adminAuth } from '../src/lib/firebase-admin.ts';
+import { upsertCloudUser } from '../src/db/cloudSync.ts';
 
 export const coreRouter = Router();
 
-const FIREBASE_PROJECT_ID = 'khaki-collector-5r8gb';
-const FIREBASE_CERTS_URL = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
-let cachedFirebaseCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
-
-async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
-  if (!forceRefresh && cachedFirebaseCerts && Date.now() < cachedFirebaseCerts.expiresAt) {
-    return cachedFirebaseCerts.certs;
-  }
-  const res = await fetch(FIREBASE_CERTS_URL);
-  if (!res.ok) {
-    throw new Error('Unable to fetch Google Firebase verification certificates.');
-  }
-  const cacheControl = res.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
-  const certs = (await res.json()) as Record<string, string>;
-  cachedFirebaseCerts = {
-    certs,
-    expiresAt: Date.now() + Math.max(60, maxAgeSec) * 1000,
-  };
-  return certs;
-}
-
-function decodeBase64UrlJson<T>(segment: string): T {
-  const json = Buffer.from(segment, 'base64url').toString('utf8');
-  return JSON.parse(json) as T;
-}
-
 async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email: string; name?: string }> {
-  const parts = idToken.split('.');
-  if (parts.length !== 3) {
-    throw new Error('Malformed Firebase ID token.');
-  }
-  const [headerSeg, payloadSeg, sigSeg] = parts;
-  const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerSeg);
-  const payload = decodeBase64UrlJson<{
-    iss?: string;
-    aud?: string;
-    sub?: string;
-    exp?: number;
-    iat?: number;
-    auth_time?: number;
-    email?: string;
-    email_verified?: boolean;
-    name?: string;
-  }>(payloadSeg);
-
-  if (header.alg !== 'RS256' || !header.kid) {
-    throw new Error('Unsupported Firebase token signature algorithm.');
-  }
-
-  let certs = await getFirebasePublicCerts(false);
-  let pem = certs[header.kid];
-  if (!pem) {
-    certs = await getFirebasePublicCerts(true);
-    pem = certs[header.kid];
-  }
-  if (!pem) {
-    throw new Error('Unknown Firebase signing key.');
-  }
-
-  const verifier = crypto.createVerify('RSA-SHA256');
-  verifier.update(`${headerSeg}.${payloadSeg}`);
-  const sigBuf = Buffer.from(sigSeg, 'base64url');
-  if (!verifier.verify(pem, sigBuf)) {
-    throw new Error('Invalid Firebase token signature.');
-  }
-
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (payload.aud !== FIREBASE_PROJECT_ID) {
-    throw new Error('Firebase token audience mismatch.');
-  }
-  if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) {
-    throw new Error('Firebase token issuer mismatch.');
-  }
-  if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.length > 128) {
-    throw new Error('Invalid Firebase subject.');
-  }
-  if (!payload.exp || payload.exp <= nowSec) {
-    throw new Error('Firebase token has expired. Please sign in again.');
-  }
-  if (!payload.iat || payload.iat > nowSec + 300) {
-    throw new Error('Firebase token issue time is invalid.');
-  }
+  const payload = await adminAuth.verifyIdToken(idToken);
   if (!payload.email || payload.email_verified !== true) {
     throw new Error('A verified Google email address is required.');
   }
-
   return {
-    uid: payload.sub,
+    uid: payload.uid,
     email: payload.email.trim(),
-    name: payload.name,
+    name: typeof payload.name === 'string' ? payload.name : undefined,
   };
 }
 
@@ -293,6 +212,17 @@ coreRouter.post('/auth/firebase-login', async (req, res) => {
   );
   logAudit({ id: userRow.id, username: userRow.username }, 'Auth', 'Google Sign-In via Firebase', 'User', userRow.id, `${claims.email} · IP ${ip}`);
   const user = loadUserById(userRow.id);
+  if (user) {
+    upsertCloudUser({
+      uid: claims.uid,
+      username: user.username,
+      fullName: user.full_name,
+      email: user.email,
+      roleSlug: user.role_slug,
+      branchId: user.branch_id,
+      isActive: true,
+    }).catch(() => {});
+  }
   res.json({ token, user });
 });
 

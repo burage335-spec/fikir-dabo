@@ -6,6 +6,7 @@ import { initDatabase } from './server/db.ts';
 import { coreRouter } from './server/routes_core.ts';
 import { opsRouter } from './server/routes_ops.ts';
 import { adminRouter } from './server/routes_admin.ts';
+import { ensureCloudSqlReady, pushErpSnapshotToCloudSql } from './src/db/cloudSync.ts';
 
 async function startServer() {
   initDatabase();
@@ -16,6 +17,29 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', system: 'FIKIR Bakery & Pastry ERP' });
+  });
+
+  // Lazy Cloud SQL hydration & write persistence (no eager startup probes)
+  app.use('/api', async (req, res, next) => {
+    try {
+      await ensureCloudSqlReady();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Database connection error';
+      res.status(503).json({ error: message });
+      return;
+    }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+      const syncMirrors = /\/(users|branches|products|employees|pos|auth)/.test(req.path);
+      const actor = req.authUser?.username || 'api';
+      res.on('finish', () => {
+        if (res.statusCode < 400) {
+          pushErpSnapshotToCloudSql(actor, syncMirrors).catch(() => {});
+        }
+      });
+    }
+
+    next();
   });
 
   app.use('/api', coreRouter);

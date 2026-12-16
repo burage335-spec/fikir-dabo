@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const BACKUP_DIR = path.resolve(DATA_DIR, 'backups');
@@ -10,9 +11,44 @@ export const DB_PATH = path.resolve(DATA_DIR, 'fikir_erp.db');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(BACKUP_DIR, { recursive: true });
 
-export const db = new DatabaseSync(DB_PATH);
-db.exec('PRAGMA journal_mode = WAL;');
-db.exec('PRAGMA foreign_keys = ON;');
+export const hadExistingLocalDb = fs.existsSync(DB_PATH) && fs.statSync(DB_PATH).size > 0;
+
+let _db = new DatabaseSync(DB_PATH);
+_db.exec('PRAGMA journal_mode = WAL;');
+_db.exec('PRAGMA foreign_keys = ON;');
+
+export const db: DatabaseSync = new Proxy({} as DatabaseSync, {
+  get(_target, prop) {
+    const val = (_db as any)[prop];
+    return typeof val === 'function' ? val.bind(_db) : val;
+  },
+});
+
+export function exportSnapshotBuffer(): Buffer {
+  _db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  const raw = fs.readFileSync(DB_PATH);
+  return zlib.gzipSync(raw);
+}
+
+export function importSnapshotBuffer(gzipBuf: Buffer): void {
+  const raw = zlib.gunzipSync(gzipBuf);
+  if (raw.length < 100 || raw.subarray(0, 15).toString('utf8') !== 'SQLite format 3') {
+    throw new Error('Invalid database snapshot payload.');
+  }
+  const tmpPath = `${DB_PATH}.restore.tmp`;
+  fs.writeFileSync(tmpPath, raw);
+  _db.close();
+  for (const suffix of ['-wal', '-shm']) {
+    if (fs.existsSync(DB_PATH + suffix)) {
+      fs.unlinkSync(DB_PATH + suffix);
+    }
+  }
+  fs.renameSync(tmpPath, DB_PATH);
+  _db = new DatabaseSync(DB_PATH);
+  _db.exec('PRAGMA journal_mode = WAL;');
+  _db.exec('PRAGMA foreign_keys = ON;');
+  initDatabase();
+}
 
 export function hashPassword(password: string, existingSalt?: string): string {
   const salt = existingSalt || crypto.randomBytes(16).toString('hex');
