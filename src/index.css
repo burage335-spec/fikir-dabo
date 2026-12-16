@@ -107,4 +107,48 @@
     border: none !important;
     padding: 0 !important;
   }
+  body.printing-report-modal > #root {
+    display: none !important;
+  }
+  body.printing-report-modal .report-print-chrome {
+    display: none !important;
+  }
+  body.printing-report-modal .report-print-portal {
+    position: static !important;
+    inset: auto !important;
+    width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    display: block !important;
+  }
+  body.printing-report-modal .report-print-dialog {
+    position: static !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    display: block !important;
+  }
+  body.printing-report-modal .report-print-scroll {
+    overflow: visible !important;
+    max-height: none !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+  body.printing-report-modal #report-print-sheet {
+    max-width: 100% !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
 }

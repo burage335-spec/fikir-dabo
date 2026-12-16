@@ -1,0 +1,207 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'burage335@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidWorkspaceSummary(data, uid) {
+      return data.keys().hasAll([
+        'ownerUid', 'companyName', 'companyTin', 'currency',
+        'branchCount', 'productCount', 'employeeCount', 'syncedByEmail', 'syncedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'companyName', 'companyTin', 'companyPhone', 'companyEmail',
+        'currency', 'branchCount', 'productCount', 'employeeCount',
+        'totalInventoryValue', 'totalMonthlyExpenses', 'syncedByEmail', 'syncedAt'
+      ])
+      && isValidId(data.ownerUid)
+      && data.ownerUid == uid
+      && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 160
+      && data.companyTin is string && data.companyTin.size() <= 64
+      && (!('companyPhone' in data) || (data.companyPhone is string && data.companyPhone.size() <= 64))
+      && (!('companyEmail' in data) || (data.companyEmail is string && data.companyEmail.size() <= 160))
+      && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16
+      && data.branchCount is number && data.branchCount >= 0
+      && data.productCount is number && data.productCount >= 0
+      && data.employeeCount is number && data.employeeCount >= 0
+      && (!('totalInventoryValue' in data) || (data.totalInventoryValue is number && data.totalInventoryValue >= 0))
+      && (!('totalMonthlyExpenses' in data) || (data.totalMonthlyExpenses is number && data.totalMonthlyExpenses >= 0))
+      && data.syncedByEmail is string && data.syncedByEmail.size() >= 3 && data.syncedByEmail.size() <= 200
+      && data.syncedAt == request.time;
+    }
+
+    function isValidCloudSnapshot(data, uid) {
+      return data.keys().hasAll([
+        'ownerUid', 'snapshotName', 'companyName', 'branchCount',
+        'productCount', 'employeeCount', 'createdByEmail', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'snapshotName', 'notes', 'companyName', 'branchCount',
+        'productCount', 'employeeCount', 'customerCount', 'supplierCount',
+        'permanentExpenseCount', 'totalInventoryValue', 'createdByEmail', 'createdAt'
+      ])
+      && isValidId(data.ownerUid)
+      && data.ownerUid == uid
+      && data.snapshotName is string && data.snapshotName.size() >= 1 && data.snapshotName.size() <= 160
+      && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+      && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 160
+      && data.branchCount is number && data.branchCount >= 0
+      && data.productCount is number && data.productCount >= 0
+      && data.employeeCount is number && data.employeeCount >= 0
+      && (!('customerCount' in data) || (data.customerCount is number && data.customerCount >= 0))
+      && (!('supplierCount' in data) || (data.supplierCount is number && data.supplierCount >= 0))
+      && (!('permanentExpenseCount' in data) || (data.permanentExpenseCount is number && data.permanentExpenseCount >= 0))
+      && (!('totalInventoryValue' in data) || (data.totalInventoryValue is number && data.totalInventoryValue >= 0))
+      && data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 200
+      && data.createdAt == request.time;
+    }
+
+    function isValidCatalogItem(data, uid) {
+      return data.keys().hasAll([
+        'ownerUid', 'code', 'name', 'productType', 'unit',
+        'costPrice', 'sellingPrice', 'isActive', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'code', 'barcode', 'name', 'categoryName', 'productType',
+        'unit', 'costPrice', 'sellingPrice', 'isActive', 'updatedAt'
+      ])
+      && isValidId(data.ownerUid)
+      && data.ownerUid == uid
+      && data.code is string && data.code.size() >= 1 && data.code.size() <= 64
+      && (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 64))
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+      && (!('categoryName' in data) || (data.categoryName is string && data.categoryName.size() <= 120))
+      && data.productType is string && data.productType.size() >= 1 && data.productType.size() <= 64
+      && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 32
+      && data.costPrice is number && data.costPrice >= 0
+      && data.sellingPrice is number && data.sellingPrice >= 0
+      && data.isActive is bool
+      && data.updatedAt == request.time;
+    }
+
+    function isValidPermanentExpense(data, uid) {
+      return data.keys().hasAll([
+        'ownerUid', 'category', 'title', 'defaultAmount', 'frequency', 'isActive', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'category', 'title', 'branchName', 'defaultAmount', 'frequency', 'isActive', 'updatedAt'
+      ])
+      && isValidId(data.ownerUid)
+      && data.ownerUid == uid
+      && data.category is string && data.category.size() >= 1 && data.category.size() <= 100
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+      && (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 120))
+      && data.defaultAmount is number && data.defaultAmount >= 0
+      && data.frequency in ['Daily', 'Weekly', 'Monthly']
+      && data.isActive is bool
+      && data.updatedAt == request.time;
+    }
+
+    function hasWorkspaceParent(uid) {
+      return exists(/databases/$(database)/documents/erpWorkspaces/$(uid))
+        && get(/databases/$(database)/documents/erpWorkspaces/$(uid)).data.ownerUid == uid;
+    }
+
+    match /admins/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /erpWorkspaces/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if (isVerified() && resource.data.ownerUid == request.auth.uid) || isAdmin();
+      allow create: if isVerified() && isValidId(uid) && isValidWorkspaceSummary(incoming(), uid) && isOwner(uid);
+      allow update: if isVerified() && isValidId(uid)
+        && isValidWorkspaceSummary(incoming(), existing().ownerUid)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyName', 'companyTin', 'companyPhone', 'companyEmail', 'currency',
+          'branchCount', 'productCount', 'employeeCount', 'totalInventoryValue',
+          'totalMonthlyExpenses', 'syncedByEmail', 'syncedAt'
+        ])
+        && (isOwner(uid) || isAdmin());
+      allow delete: if false;
+
+      match /snapshots/{snapshotId} {
+        allow get: if isVerified() && isValidId(uid) && isValidId(snapshotId) && hasWorkspaceParent(uid) && (isOwner(uid) || isAdmin());
+        allow list: if (isVerified() && isValidId(uid) && uid == request.auth.uid && resource.data.ownerUid == request.auth.uid) || isAdmin();
+        allow create: if isVerified() && isValidId(uid) && isValidId(snapshotId)
+          && isValidCloudSnapshot(incoming(), uid)
+          && hasWorkspaceParent(uid)
+          && isOwner(uid);
+        allow update, delete: if false;
+      }
+
+      match /catalog/{itemId} {
+        allow get: if isVerified() && isValidId(uid) && isValidId(itemId) && hasWorkspaceParent(uid) && (isOwner(uid) || isAdmin());
+        allow list: if (isVerified() && isValidId(uid) && uid == request.auth.uid && resource.data.ownerUid == request.auth.uid) || isAdmin();
+        allow create: if isVerified() && isValidId(uid) && isValidId(itemId)
+          && isValidCatalogItem(incoming(), uid)
+          && hasWorkspaceParent(uid)
+          && isOwner(uid);
+        allow update: if isVerified() && isValidId(uid) && isValidId(itemId)
+          && isValidCatalogItem(incoming(), existing().ownerUid)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'code', 'barcode', 'name', 'categoryName', 'productType', 'unit',
+            'costPrice', 'sellingPrice', 'isActive', 'updatedAt'
+          ])
+          && hasWorkspaceParent(uid)
+          && (isOwner(uid) || isAdmin());
+        allow delete: if isVerified() && isValidId(uid) && isValidId(itemId) && hasWorkspaceParent(uid) && (isOwner(uid) || isAdmin());
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isVerified() && isValidId(uid) && isValidId(expenseId) && hasWorkspaceParent(uid) && (isOwner(uid) || isAdmin());
+        allow list: if (isVerified() && isValidId(uid) && uid == request.auth.uid && resource.data.ownerUid == request.auth.uid) || isAdmin();
+        allow create: if isVerified() && isValidId(uid) && isValidId(expenseId)
+          && isValidPermanentExpense(incoming(), uid)
+          && hasWorkspaceParent(uid)
+          && isOwner(uid);
+        allow update: if isVerified() && isValidId(uid) && isValidId(expenseId)
+          && isValidPermanentExpense(incoming(), existing().ownerUid)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'category', 'title', 'branchName', 'defaultAmount', 'frequency', 'isActive', 'updatedAt'
+          ])
+          && hasWorkspaceParent(uid)
+          && (isOwner(uid) || isAdmin());
+        allow delete: if isVerified() && isValidId(uid) && isValidId(expenseId) && hasWorkspaceParent(uid) && (isOwner(uid) || isAdmin());
+      }
+    }
+  }
+}

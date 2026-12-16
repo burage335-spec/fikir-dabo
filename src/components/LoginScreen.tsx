@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Lock, ArrowRight, ShieldCheck, Languages, Moon, Sun } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../api.ts';
+import { signInWithGoogleForFirebase, formatFirebaseActionError } from '../firebaseSync.ts';
 import { usePreferences } from '../i18n.tsx';
 import type { AuthUser } from '../types.ts';
 
@@ -64,6 +65,24 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
       onLogin(res.user);
     } catch (err: any) {
       setError(err.message || 'Demo login failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setError('');
+    setLoading(true);
+    try {
+      const { idToken } = await signInWithGoogleForFirebase();
+      const res = await apiFetch<{ token: string; user: AuthUser }>('/api/auth/firebase-login', {
+        method: 'POST',
+        body: JSON.stringify({ idToken }),
+      });
+      setAuthToken(res.token);
+      onLogin(res.user);
+    } catch (err: unknown) {
+      setError(formatFirebaseActionError(err));
     } finally {
       setLoading(false);
     }
@@ -216,6 +235,24 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>
+
+            <div className="my-4 flex items-center gap-3">
+              <div className="h-px flex-1 bg-[#E8E2D9] dark:bg-[#332720]" />
+              <span className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] uppercase tracking-wider">{t('or')}</span>
+              <div className="h-px flex-1 bg-[#E8E2D9] dark:bg-[#332720]" />
+            </div>
+
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleGoogleSignIn}
+              className="w-full py-2.5 px-4 bg-white dark:bg-[#241C17] hover:bg-[#FAF8F5] dark:hover:bg-[#2E241E] border border-[#E8E2D9] dark:border-[#3A2C24] text-[#1F1713] dark:text-[#F5EFE6] text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2.5 disabled:opacity-60"
+            >
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.9 1.5l2.7-2.6C16.9 3.2 14.7 2.2 12 2.2 6.6 2.2 2.2 6.6 2.2 12s4.4 9.8 9.8 9.8c5.7 0 9.4-4 9.4-9.6 0-.6-.1-1.1-.2-2H12z" />
+              </svg>
+              <span>{t('Continue with Google')}</span>
+            </button>
           </div>
 
           {demoEnabled && demoRoles.length > 0 && (

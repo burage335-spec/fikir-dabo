@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, Upload, Trash2, Printer, ScanBarcode, Pencil, Search, Image as ImageIcon, X } from 'lucide-react';
 import { apiFetch } from '../api.ts';
-import { usePreferences } from '../i18n.tsx';
+import { getAmharicName, usePreferences } from '../i18n.tsx';
 import { formatETB, hasModuleAccess, type AuthUser } from '../types.ts';
 import { BarcodeSvg } from './BarcodeSvg.tsx';
 
 export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'categories' | 'product_images' | 'barcodes'; user: AuthUser }) {
-  const { t } = usePreferences();
+  const { lang, t } = usePreferences();
   const [products, setProducts] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
   const [barcodes, setBarcodes] = useState<any[]>([]);
@@ -240,8 +240,8 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
               <div>
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="text-xs text-[#B47B2B] dark:text-[#E5B966] font-medium">{c.type}</div>
-                    <div className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6] mt-1">{c.name}</div>
+                    <div className="text-xs text-[#B47B2B] dark:text-[#E5B966] font-medium">{t(c.type)}</div>
+                    <div className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6] mt-1">{t(c.name)}</div>
                   </div>
                   {hasModuleAccess(user, 'categories', 'delete') && (
                     <button
@@ -333,7 +333,7 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
               </div>
               <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
                 <div>
-                  <div className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{p.name}</div>
+                  <div className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t(p.name)}</div>
                   <div className="text-xs text-[#6B5E53] dark:text-[#B5A89B] font-mono-num">{p.code} · {formatETB(p.selling_price)}</div>
                 </div>
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F1ECE4] dark:border-[#2A201A]">
@@ -393,7 +393,7 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
             <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Product')}</label>
             <select value={barForm.productId} onChange={(e) => setBarForm({ ...barForm, productId: e.target.value })} className="w-full px-3 py-2 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
               {products.map((p) => (
-                <option key={p.id} value={p.id}>{p.name} ({p.code})</option>
+                <option key={p.id} value={p.id}>{t(p.name)} ({p.code})</option>
               ))}
             </select>
           </div>
@@ -416,7 +416,7 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {barcodes.map((b) => (
             <div key={b.id} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 flex flex-col items-center text-center">
-              <div className="text-xs font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{b.product_name}</div>
+              <div className="text-xs font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t(b.product_name)}</div>
               <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] font-mono-num mt-0.5">
                 {b.product_code} {b.batch_number ? `· ${b.batch_number}` : ''} {b.expiry_date ? `· Exp ${b.expiry_date}` : ''}
               </div>
@@ -437,7 +437,8 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
     const matchActive = showArchived ? true : Boolean(p.is_active);
     const matchType = typeFilter === 'all' || p.product_type === typeFilter;
     const q = search.trim().toLowerCase();
-    const matchQ = !q || p.name.toLowerCase().includes(q) || p.code.toLowerCase().includes(q) || String(p.barcode).toLowerCase().includes(q);
+    const amName = (getAmharicName(p.name) || '').toLowerCase();
+    const matchQ = !q || p.name.toLowerCase().includes(q) || amName.includes(q) || p.code.toLowerCase().includes(q) || String(p.barcode).toLowerCase().includes(q);
     return matchActive && matchType && matchQ;
   });
 
@@ -507,10 +508,17 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
                         <ImageIcon className="w-3.5 h-3.5" />
                       </div>
                     )}
-                    <span className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{p.name}</span>
+                    <div className="min-w-0">
+                      <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{t(p.name)}</div>
+                      {(() => {
+                        const am = getAmharicName(p.name);
+                        const alt = lang === 'en' ? am : (am && am !== p.name ? p.name : undefined);
+                        return alt ? <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{alt}</div> : null;
+                      })()}
+                    </div>
                   </div>
                 </td>
-                <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{p.category_name} · {p.product_type}</td>
+                <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{t(p.category_name)} · {t(p.product_type)}</td>
                 <td className="px-4 py-2.5 font-mono-num">{p.barcode}</td>
                 <td className="px-4 py-2.5 text-right font-mono-num">{formatETB(p.cost_price)}</td>
                 <td className="px-4 py-2.5 text-right font-mono-num font-semibold">{p.selling_price > 0 ? formatETB(p.selling_price) : '—'}</td>
@@ -626,7 +634,7 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
               <div>
                 <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Category')}</label>
                 <select value={prodForm.categoryId} onChange={(e) => setProdForm({ ...prodForm, categoryId: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-                  {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  {categories.map((c) => <option key={c.id} value={c.id}>{t(c.name)}</option>)}
                 </select>
               </div>
               <div>

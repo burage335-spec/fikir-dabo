@@ -249,10 +249,12 @@ export function generatePayrollBankPdf(run: PayrollBankPdfRun, shop: ShopHeaderI
     {
       title: 'HR Manager',
       subtitle: 'Prepared & Verified By',
+      name: '',
     },
     {
       title: 'Owner / Managing Director',
       subtitle: 'Authorized For Bank Debit',
+      name: 'Sisay Dejene',
     },
   ];
 
@@ -273,7 +275,7 @@ export function generatePayrollBankPdf(run: PayrollBankPdfRun, shop: ShopHeaderI
     doc.text(b.subtitle, x + 3, boxY + 9.5);
 
     doc.setTextColor(31, 23, 19);
-    doc.text('Name: ___________________', x + 3, boxY + 18);
+    doc.text(b.name ? `Name: ${b.name}` : 'Name: ___________________', x + 3, boxY + 18);
     doc.text('Signature: _______________', x + 3, boxY + 25.5);
     doc.text('Date: ____________________', x + 3, boxY + 33);
   });

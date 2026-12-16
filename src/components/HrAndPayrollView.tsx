@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Check, X, Printer, Upload, FileText, Download, Calendar, Pencil, Trash2, Building2 } from 'lucide-react';
+import { Plus, Check, X, Printer, Upload, FileText, Download, Calendar, Pencil, Trash2, Building2, CreditCard } from 'lucide-react';
 import { apiFetch } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import { formatETB, hasModuleAccess, type AuthUser } from '../types.ts';
 import { extractShopInfo, type ShopHeaderInfo } from '../utils/orderPdf.ts';
 import { downloadPayrollBankPdf } from '../utils/payrollPdf.ts';
+import type { PrintableReportConfig } from '../utils/reportPdf.ts';
+import { ReportPrintModal } from './ReportPrintModal.tsx';
+import { StaffIdGeneratorSection } from './StaffIdGeneratorSection.tsx';
 
 const LEAVE_TYPES = [
   'Annual Leave',
@@ -24,7 +27,7 @@ function calcLeaveDays(start: string, end: string): string {
 }
 
 export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'attendance' | 'leave' | 'payroll'; user: AuthUser }) {
-  const { t } = usePreferences();
+  const { lang, t } = usePreferences();
   const [employees, setEmployees] = useState<any[]>([]);
   const [departments, setDepartments] = useState<any[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
@@ -36,20 +39,36 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
   const [error, setError] = useState('');
   const [okMsg, setOkMsg] = useState('');
 
+  const displayEmpName = (item: any) => (lang === 'am' && item?.full_name_am ? item.full_name_am : item?.full_name || '');
+  const secondaryEmpName = (item: any) => {
+    const primary = displayEmpName(item);
+    const other = lang === 'am' ? item?.full_name : item?.full_name_am;
+    return other && other !== primary ? other : '';
+  };
+  const displayPos = (item: any) => (lang === 'am' && item?.position_am ? item.position_am : item?.position || '');
+  const secondaryPos = (item: any) => {
+    const primary = displayPos(item);
+    const other = lang === 'am' ? item?.position : item?.position_am;
+    return other && other !== primary ? other : '';
+  };
+  const displayDept = (name?: string, nameAm?: string) => (lang === 'am' && nameAm ? nameAm : name || '');
+
   const todayIso = new Date().toISOString().slice(0, 10);
   const emptyEmpForm = () => ({
     fullName: '',
+    fullNameAm: '',
     idNumber: '',
     phone: '',
     email: '',
-    departmentId: '2',
-    branchId: '1',
-    position: 'Artisan Baker',
+    departmentId: departments[0]?.id ? String(departments[0].id) : '1',
+    branchId: branches[0]?.id ? String(branches[0].id) : '1',
+    position: 'Injera Baker',
+    positionAm: '',
     hireDate: todayIso,
     contractType: 'Permanent',
-    basicSalary: '18000',
-    housingAllowance: '2000',
-    transportAllowance: '1200',
+    basicSalary: '7500',
+    housingAllowance: '0',
+    transportAllowance: '0',
     bankName: 'Commercial Bank of Ethiopia',
     bankAccountNumber: '',
     photoUrl: '',
@@ -61,6 +80,7 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
   const [empForm, setEmpForm] = useState(emptyEmpForm);
   const [empSaving, setEmpSaving] = useState(false);
   const [empSearch, setEmpSearch] = useState('');
+  const [empDeptFilter, setEmpDeptFilter] = useState('all');
   const [empLeaveTarget, setEmpLeaveTarget] = useState<any>(null);
   const [empLeaveForm, setEmpLeaveForm] = useState({
     leaveType: 'Annual Leave',
@@ -94,6 +114,9 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
   const [payslipModal, setPayslipModal] = useState<any>(null);
   const [bankSheetModal, setBankSheetModal] = useState<any>(null);
   const [shopInfo, setShopInfo] = useState<ShopHeaderInfo>(() => extractShopInfo({}));
+  const [printReport, setPrintReport] = useState<PrintableReportConfig | null>(null);
+  const [showEmpIdPanel, setShowEmpIdPanel] = useState(false);
+  const [idCardEmpId, setIdCardEmpId] = useState<number | null>(null);
 
   const load = async () => {
     const [d, b, settings] = await Promise.all([
@@ -105,7 +128,14 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
     setBranches(b);
     setShopInfo(extractShopInfo(settings || {}));
     if (hasModuleAccess(user, 'employees', 'view')) {
-      setEmployees(await apiFetch('/api/employees'));
+      const empList = await apiFetch('/api/employees');
+      setEmployees(empList);
+      if (empList.length > 0) {
+        const firstId = String(empList[0].id);
+        setHrForm((prev) => (empList.some((e: any) => String(e.id) === prev.employeeId) ? prev : { ...prev, employeeId: firstId }));
+        setAttForm((prev) => (empList.some((e: any) => String(e.id) === prev.employeeId) ? prev : { ...prev, employeeId: firstId }));
+        setLeaveForm((prev) => (empList.some((e: any) => String(e.id) === prev.employeeId) ? prev : { ...prev, employeeId: firstId }));
+      }
     }
     if (mode === 'hr') setHrRecords(await apiFetch('/api/hr-records'));
     if (mode === 'attendance') setAttendance(await apiFetch(`/api/attendance?date=${attDate}`));
@@ -127,12 +157,14 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
     setEditingEmp(emp);
     setEmpForm({
       fullName: emp.full_name || '',
+      fullNameAm: emp.full_name_am || '',
       idNumber: emp.id_number || '',
       phone: emp.phone || '',
       email: emp.email || '',
-      departmentId: String(emp.department_id || 2),
-      branchId: String(emp.branch_id || 1),
+      departmentId: String(emp.department_id || departments[0]?.id || 1),
+      branchId: String(emp.branch_id || branches[0]?.id || 1),
       position: emp.position || '',
+      positionAm: emp.position_am || '',
       hireDate: emp.hire_date || todayIso,
       contractType: emp.contract_type || 'Permanent',
       basicSalary: String(emp.basic_salary ?? 0),
@@ -334,6 +366,233 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
     } catch (e: any) { setError(e.message); }
   };
 
+  const openStaffRosterReport = (filteredList: any[], basicTotal: number) => {
+    const deptLabel =
+      empDeptFilter === 'all'
+        ? 'All Departments'
+        : departments.find((d) => String(d.id) === empDeptFilter)?.name || 'Filtered Department';
+    const allowTotal = filteredList.reduce(
+      (s, e) => s + Number(e.housing_allowance || 0) + Number(e.transport_allowance || 0),
+      0
+    );
+    setPrintReport({
+      reportKey: 'staff-roster-payroll',
+      title: 'Employee Roster & Compensation Report',
+      subtitle: `${deptLabel} · Bilingual English / Amharic Staff Directory`,
+      defaultOrientation: 'landscape',
+      meta: [
+        { label: 'Department Scope', value: deptLabel },
+        { label: 'Staff Count', value: String(filteredList.length) },
+        { label: 'Search Filter', value: empSearch.trim() || 'None' },
+      ],
+      kpis: [
+        { label: 'Total Employees', value: String(filteredList.length) },
+        { label: 'Departments', value: String(departments.length) },
+        { label: 'Monthly Basic Payroll', value: formatETB(basicTotal), tone: 'positive' },
+        { label: 'Monthly Allowances', value: formatETB(allowTotal), tone: 'accent' },
+      ],
+      sections: [
+        {
+          title: 'Active Employee Directory',
+          columns: [
+            { key: 'code', label: 'Code' },
+            { key: 'name', label: 'Full Name' },
+            { key: 'position', label: 'Position' },
+            { key: 'dept', label: 'Department' },
+            { key: 'bank', label: 'Bank Account' },
+            { key: 'basic', label: 'Basic Salary', align: 'right' },
+            { key: 'leave', label: 'Leave Bal', align: 'right' },
+          ],
+          rows: filteredList.map((e) => ({
+            code: e.emp_code,
+            name: `${displayEmpName(e)}${secondaryEmpName(e) ? ` (${secondaryEmpName(e)})` : ''}`,
+            position: `${displayPos(e)}${secondaryPos(e) ? ` (${secondaryPos(e)})` : ''}`,
+            dept: displayDept(e.department_name, e.department_name_am),
+            bank: e.bank_account_number ? `${e.bank_name || 'CBE'} · ${e.bank_account_number}` : e.bank_name || '—',
+            basic: formatETB(e.basic_salary),
+            leave: `${e.leave_balance}d`,
+          })),
+          totalsRow: {
+            code: 'TOTAL',
+            name: `${filteredList.length} employees`,
+            position: '',
+            dept: '',
+            bank: '',
+            basic: formatETB(basicTotal),
+            leave: '',
+          },
+        },
+      ],
+    });
+  };
+
+  const openHrRecordsReport = () => {
+    setPrintReport({
+      reportKey: 'hr-performance-records',
+      title: 'HR Performance, Training & Compliance Report',
+      subtitle: 'Appraisals, Food-Safety Certifications & HR Records',
+      meta: [{ label: 'Records Logged', value: String(hrRecords.length) }],
+      sections: [
+        {
+          title: 'HR Records Register',
+          columns: [
+            { key: 'date', label: 'Date' },
+            { key: 'emp', label: 'Employee' },
+            { key: 'type', label: 'Record Type' },
+            { key: 'title', label: 'Title' },
+            { key: 'outcome', label: 'Outcome' },
+            { key: 'notes', label: 'Notes' },
+          ],
+          rows: hrRecords.map((r) => ({
+            date: r.record_date,
+            emp: `${displayEmpName(r)} (${r.emp_code})`,
+            type: r.record_type,
+            title: r.title,
+            outcome: r.score_or_outcome || '—',
+            notes: r.notes || '—',
+          })),
+        },
+      ],
+    });
+  };
+
+  const openAttendanceReport = () => {
+    const presentCnt = attendance.filter((a) => a.status === 'Present').length;
+    const lateCnt = attendance.filter((a) => a.status === 'Late').length;
+    const absentCnt = attendance.filter((a) => a.status === 'Absent').length;
+    const totalOt = attendance.reduce((s, a) => s + Number(a.overtime_hours || 0), 0);
+    setPrintReport({
+      reportKey: `attendance-${attDate}`,
+      title: `Daily Staff Attendance & Shift Report (${attDate})`,
+      subtitle: 'Clock-in / Clock-out Times, Late Minutes & Overtime Hours',
+      kpis: [
+        { label: 'Total Logs', value: String(attendance.length) },
+        { label: 'Present', value: String(presentCnt), tone: 'positive' },
+        { label: 'Late / Absent', value: `${lateCnt} / ${absentCnt}`, tone: lateCnt + absentCnt > 0 ? 'negative' : 'default' },
+        { label: 'Total Overtime', value: `${totalOt} hrs`, tone: 'accent' },
+      ],
+      sections: [
+        {
+          title: `Shift Attendance Logs — ${attDate}`,
+          columns: [
+            { key: 'emp', label: 'Employee' },
+            { key: 'dept', label: 'Department / Role' },
+            { key: 'shift', label: 'Shift' },
+            { key: 'clock', label: 'Clock In / Out' },
+            { key: 'ot', label: 'Late / OT', align: 'right' },
+            { key: 'status', label: 'Status' },
+          ],
+          rows: attendance.map((a) => ({
+            emp: `${displayEmpName(a)} (${a.emp_code})`,
+            dept: `${displayPos(a)} · ${displayDept(a.department_name, a.department_name_am)}`,
+            shift: a.shift_name || 'Standard',
+            clock: `${a.clock_in || '—'} / ${a.clock_out || 'Active'}`,
+            ot: `${a.late_minutes || 0}m / ${a.overtime_hours || 0}h`,
+            status: a.status,
+          })),
+        },
+      ],
+    });
+  };
+
+  const openLeaveReport = () => {
+    const approvedDays = leaves.filter((l) => l.status === 'Approved').reduce((s, l) => s + Number(l.days_count || 0), 0);
+    const pendingCnt = leaves.filter((l) => l.status === 'Pending').length;
+    setPrintReport({
+      reportKey: 'leave-requests-report',
+      title: 'Staff Leave Management Report',
+      subtitle: 'Employee Leave Requests, Approvals & Leave Balances',
+      kpis: [
+        { label: 'Total Requests', value: String(leaves.length) },
+        { label: 'Pending Approval', value: String(pendingCnt), tone: pendingCnt > 0 ? 'negative' : 'default' },
+        { label: 'Approved Leave Days', value: `${approvedDays} days`, tone: 'accent' },
+      ],
+      sections: [
+        {
+          title: 'Leave Requests Register',
+          columns: [
+            { key: 'emp', label: 'Employee' },
+            { key: 'type', label: 'Leave Type' },
+            { key: 'dates', label: 'Date Range' },
+            { key: 'days', label: 'Days', align: 'right' },
+            { key: 'reason', label: 'Reason' },
+            { key: 'status', label: 'Status' },
+          ],
+          rows: leaves.map((l) => ({
+            emp: `${displayEmpName(l)} (Bal: ${l.leave_balance}d)`,
+            type: l.leave_type,
+            dates: `${l.start_date} -> ${l.end_date}`,
+            days: l.days_count,
+            reason: l.reason || '—',
+            status: l.status,
+          })),
+        },
+      ],
+    });
+  };
+
+  const openPayrollReport = (pr: any) => {
+    const items = pr.items || [];
+    const totalBasic = items.reduce((s: number, it: any) => s + Number(it.basic_salary || 0), 0);
+    const totalAllow = items.reduce((s: number, it: any) => s + Number(it.allowances || 0) + Number(it.overtime_pay || 0), 0);
+    const totalTax = items.reduce((s: number, it: any) => s + Number(it.tax_deduction || 0), 0);
+    const totalPension = items.reduce((s: number, it: any) => s + Number(it.pension_deduction || 0), 0);
+
+    setPrintReport({
+      reportKey: `payroll-${pr.payroll_no}`,
+      title: `Monthly Payroll & Bank Schedule (${pr.payroll_no})`,
+      subtitle: `Period: ${pr.period_month} · Branch: ${pr.branch_name || 'All Branches'} · Status: ${pr.status}`,
+      defaultOrientation: 'landscape',
+      meta: [
+        { label: 'Payroll Run', value: pr.payroll_no },
+        { label: 'Period', value: pr.period_month },
+        { label: 'Staff Paid', value: String(items.length) },
+        { label: 'Run Status', value: pr.status },
+      ],
+      kpis: [
+        { label: 'Total Gross Pay', value: formatETB(pr.total_gross), tone: 'accent' },
+        { label: 'Income Tax', value: formatETB(totalTax), tone: 'negative' },
+        { label: 'Employee Pension (7%)', value: formatETB(totalPension), tone: 'negative' },
+        { label: 'Total Net Transfer', value: formatETB(pr.total_net), tone: 'positive' },
+      ],
+      sections: [
+        {
+          title: 'Payroll Distribution & Bank Transfer Register',
+          columns: [
+            { key: 'emp', label: 'Employee' },
+            { key: 'dept', label: 'Department / Position' },
+            { key: 'bank', label: 'Bank Account' },
+            { key: 'basic', label: 'Basic', align: 'right' },
+            { key: 'allow', label: 'Allow + OT', align: 'right' },
+            { key: 'tax', label: 'Income Tax', align: 'right' },
+            { key: 'pension', label: 'Pension (7%)', align: 'right' },
+            { key: 'net', label: 'Net Pay (ETB)', align: 'right' },
+          ],
+          rows: items.map((it: any) => ({
+            emp: `${displayEmpName(it)}${secondaryEmpName(it) ? ` · ${secondaryEmpName(it)}` : ''} (${it.emp_code})`,
+            dept: `${displayPos(it)} · ${displayDept(it.department_name, it.department_name_am)}`,
+            bank: it.bank_account_number ? `${it.bank_name || 'CBE'} · ${it.bank_account_number}` : '—',
+            basic: formatETB(it.basic_salary),
+            allow: formatETB(Number(it.allowances || 0) + Number(it.overtime_pay || 0)),
+            tax: formatETB(it.tax_deduction),
+            pension: formatETB(it.pension_deduction),
+            net: formatETB(it.net_salary),
+          })),
+          totalsRow: {
+            emp: `TOTAL (${items.length})`,
+            dept: '',
+            bank: '',
+            basic: formatETB(totalBasic),
+            allow: formatETB(totalAllow),
+            tax: formatETB(totalTax),
+            pension: formatETB(totalPension),
+            net: formatETB(pr.total_net),
+          },
+        },
+      ],
+    });
+  };
+
   return (
     <div className="space-y-4">
       {error && (
@@ -347,20 +606,60 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
         </div>
       )}
 
-      {mode === 'employees' && (
+      {mode === 'employees' && (() => {
+        const filteredEmployees = employees.filter((e) => {
+          if (empDeptFilter !== 'all' && String(e.department_id) !== empDeptFilter) return false;
+          if (!empSearch.trim()) return true;
+          const q = empSearch.trim().toLowerCase();
+          return `${e.emp_code} ${e.id_number || ''} ${e.full_name} ${e.full_name_am || ''} ${e.position} ${e.position_am || ''} ${e.department_name} ${e.department_name_am || ''} ${e.phone} ${e.bank_account_number || ''}`.toLowerCase().includes(q);
+        });
+        const filteredBasicTotal = filteredEmployees.reduce((sum, e) => sum + Number(e.basic_salary || 0), 0);
+        return (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
             <div>
               <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Employee Directory & HR Documents')}</h2>
-              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Staff photos, CV documents, hiring dates, compensation, and per-employee leave requests</p>
+              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+                {t('Total Employees')}: <span className="font-mono-num font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{filteredEmployees.length}</span> · {t('Departments')}: <span className="font-mono-num font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{departments.length}</span> · {t('Monthly Basic Payroll')}: <span className="font-mono-num font-semibold text-[#15803D] dark:text-[#4ADE80]">{formatETB(filteredBasicTotal)}</span>
+              </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={empDeptFilter}
+                onChange={(e) => setEmpDeptFilter(e.target.value)}
+                className="px-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+              >
+                <option value="all">{t('All Departments')} ({employees.length})</option>
+                {departments.map((d) => (
+                  <option key={d.id} value={String(d.id)}>
+                    {displayDept(d.name, d.name_am)}
+                  </option>
+                ))}
+              </select>
               <input
-                placeholder="Search name, code, position..."
+                placeholder={t('Search name, Amharic, code, position...')}
                 value={empSearch}
                 onChange={(e) => setEmpSearch(e.target.value)}
-                className="px-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg w-52 text-[#1F1713] dark:text-[#F5EFE6]"
+                className="px-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg w-56 text-[#1F1713] dark:text-[#F5EFE6]"
               />
+              <button
+                type="button"
+                onClick={() => setShowEmpIdPanel((prev) => !prev)}
+                className={`px-3 py-2 text-xs font-medium border rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  showEmpIdPanel
+                    ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white border-[#4A2C1D] dark:border-[#B47B2B]'
+                    : 'border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6]'
+                }`}
+              >
+                <CreditCard className="w-3.5 h-3.5" /> {t('Staff ID Cards')}
+              </button>
+              <button
+                type="button"
+                onClick={() => openStaffRosterReport(filteredEmployees, filteredBasicTotal)}
+                className="px-3 py-2 text-xs font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Printer className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Print Staff Roster')}
+              </button>
               {hasModuleAccess(user, 'employees', 'create') && (
                 <button
                   type="button"
@@ -372,6 +671,16 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
               )}
             </div>
           </div>
+
+          {showEmpIdPanel && (
+            <StaffIdGeneratorSection
+              employees={employees}
+              departments={departments}
+              branches={branches}
+              shopInfo={shopInfo}
+              initialEmployeeId={idCardEmpId}
+            />
+          )}
 
           <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
             <table className="w-full text-xs">
@@ -389,19 +698,15 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
-                {employees
-                  .filter((e) => {
-                    if (!empSearch.trim()) return true;
-                    const q = empSearch.trim().toLowerCase();
-                    return `${e.emp_code} ${e.id_number || ''} ${e.full_name} ${e.position} ${e.department_name} ${e.phone} ${e.bank_account_number || ''}`.toLowerCase().includes(q);
-                  })
-                  .map((e) => {
+                {filteredEmployees.map((e) => {
                     const initials = String(e.full_name || 'EM')
                       .split(' ')
                       .map((p: string) => p[0])
                       .join('')
                       .slice(0, 2)
                       .toUpperCase();
+                    const secName = secondaryEmpName(e);
+                    const secPos = secondaryPos(e);
                     return (
                       <tr key={e.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
                         <td className="px-4 py-2.5">
@@ -419,7 +724,10 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                               </div>
                             )}
                             <div>
-                              <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{e.full_name}</div>
+                              <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">
+                                {displayEmpName(e)}
+                                {secName && <span className="ml-1.5 text-[11px] font-normal text-[#6B5E53] dark:text-[#B5A89B]">· {secName}</span>}
+                              </div>
                               <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] font-mono-num">
                                 {e.emp_code} · ID: {e.id_number || '—'} · {e.phone}
                               </div>
@@ -427,8 +735,11 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                           </div>
                         </td>
                         <td className="px-4 py-2.5">
-                          <div className="text-[#1F1713] dark:text-[#F5EFE6]">{e.position}</div>
-                          <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{e.department_name}</div>
+                          <div className="text-[#1F1713] dark:text-[#F5EFE6]">
+                            {displayPos(e)}
+                            {secPos && <span className="ml-1.5 text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">({secPos})</span>}
+                          </div>
+                          <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{displayDept(e.department_name, e.department_name_am)}</div>
                         </td>
                         <td className="px-4 py-2.5">
                           <div className="text-[#1F1713] dark:text-[#F5EFE6]">{e.bank_name || '—'}</div>
@@ -461,9 +772,11 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono-num whitespace-nowrap">
                           <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{formatETB(e.basic_salary)}</div>
-                          <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
-                            +{formatETB(Number(e.housing_allowance || 0) + Number(e.transport_allowance || 0))}
-                          </div>
+                          {Number(e.housing_allowance || 0) + Number(e.transport_allowance || 0) > 0 && (
+                            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                              +{formatETB(Number(e.housing_allowance || 0) + Number(e.transport_allowance || 0))}
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono-num whitespace-nowrap text-[#1F1713] dark:text-[#F5EFE6]">
                           <div>{e.leave_balance} days</div>
@@ -473,6 +786,17 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                         </td>
                         <td className="px-4 py-2.5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIdCardEmpId(e.id);
+                                setShowEmpIdPanel(true);
+                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                              }}
+                              className="px-2 py-1 text-[11px] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#4A2C1D] dark:text-[#E5B966] rounded inline-flex items-center gap-1"
+                            >
+                              <CreditCard className="w-3 h-3" /> {t('ID Card')}
+                            </button>
                             {hasModuleAccess(user, 'leave', 'create') && (
                               <button
                                 type="button"
@@ -562,6 +886,15 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                     />
                   </div>
                   <div>
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Amharic Full Name')}</label>
+                    <input
+                      placeholder="ሙሉ ስም በአማርኛ"
+                      value={empForm.fullNameAm}
+                      onChange={(e) => setEmpForm({ ...empForm, fullNameAm: e.target.value })}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+                    />
+                  </div>
+                  <div>
                     <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('ID Number')} (National / Staff ID)</label>
                     <input
                       placeholder="e.g. ETH-ID-104821"
@@ -590,7 +923,7 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                       className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
                     />
                   </div>
-                  <div className="sm:col-span-2">
+                  <div>
                     <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Position / Role')}</label>
                     <input
                       required
@@ -600,13 +933,22 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                       className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
                     />
                   </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Amharic Position')}</label>
+                    <input
+                      placeholder="የሥራ ድርሻ በአማርኛ"
+                      value={empForm.positionAm}
+                      onChange={(e) => setEmpForm({ ...empForm, positionAm: e.target.value })}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+                    />
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Department')}</label>
                     <select value={empForm.departmentId} onChange={(e) => setEmpForm({ ...empForm, departmentId: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                      {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                      {departments.map((d) => <option key={d.id} value={d.id}>{displayDept(d.name, d.name_am)}</option>)}
                     </select>
                   </div>
                   <div>
@@ -828,59 +1170,79 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {mode === 'hr' && (
-        <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Human Resources — Performance, Training & Recruitment')}</h2>
-              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Employee appraisals, food-safety certifications, and disciplinary logs</p>
+        <div className="space-y-4">
+          <StaffIdGeneratorSection
+            employees={employees}
+            departments={departments}
+            branches={branches}
+            shopInfo={shopInfo}
+            initialEmployeeId={idCardEmpId}
+          />
+
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Human Resources — Performance, Training & Recruitment')}</h2>
+                <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Employee appraisals, food-safety certifications, and disciplinary logs</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={openHrRecordsReport}
+                  className="px-3 py-2 text-xs font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg flex items-center gap-1.5"
+                >
+                  <Printer className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Print Preview')}
+                </button>
+                {hasModuleAccess(user, 'hr', 'create') && (
+                  <button onClick={() => setShowHrModal(true)} className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg flex items-center gap-1.5">
+                    <Plus className="w-3.5 h-3.5" /> {t('Add HR Record')}
+                  </button>
+                )}
+              </div>
             </div>
-            {hasModuleAccess(user, 'hr', 'create') && (
-              <button onClick={() => setShowHrModal(true)} className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg flex items-center gap-1.5">
-                <Plus className="w-3.5 h-3.5" /> {t('Add HR Record')}
-              </button>
+            <div className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A] text-xs">
+              {hrRecords.map((r) => (
+                <div key={r.id} className="py-3 flex items-start justify-between gap-4">
+                  <div>
+                    <div className="font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{r.title} · {displayEmpName(r)} ({r.emp_code})</div>
+                    <div className="text-[#6B5E53] dark:text-[#B5A89B] mt-0.5">{r.record_type} · {r.record_date} · {r.notes}</div>
+                  </div>
+                  <span className="font-mono-num font-semibold text-[#4A2C1D] dark:text-[#E5B966] whitespace-nowrap">{r.score_or_outcome}</span>
+                </div>
+              ))}
+            </div>
+            {showHrModal && (
+              <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+                <form onSubmit={createHrRecord} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-md space-y-3">
+                  <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Log HR Record')}</h3>
+                  <select value={hrForm.employeeId} onChange={(e) => setHrForm({ ...hrForm, employeeId: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                    {employees.map((e) => <option key={e.id} value={e.id}>{displayEmpName(e)}{secondaryEmpName(e) ? ` · ${secondaryEmpName(e)}` : ''} ({e.emp_code})</option>)}
+                  </select>
+                  <div className="grid grid-cols-2 gap-2">
+                    <select value={hrForm.recordType} onChange={(e) => setHrForm({ ...hrForm, recordType: e.target.value })} className="px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                      <option>Performance Appraisal</option>
+                      <option>Food Safety Training</option>
+                      <option>Recruitment</option>
+                      <option>Disciplinary</option>
+                      <option>Promotion</option>
+                    </select>
+                    <input type="date" value={hrForm.recordDate} onChange={(e) => setHrForm({ ...hrForm, recordDate: e.target.value })} className="px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                  </div>
+                  <input required placeholder="Record Title (e.g. HACCP Level 2 Certification)" value={hrForm.title} onChange={(e) => setHrForm({ ...hrForm, title: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                  <input placeholder="Score / Outcome (e.g. 94% / Passed)" value={hrForm.scoreOrOutcome} onChange={(e) => setHrForm({ ...hrForm, scoreOrOutcome: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                  <textarea placeholder="Notes & evaluator observations" value={hrForm.notes} onChange={(e) => setHrForm({ ...hrForm, notes: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" rows={2} />
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button type="button" onClick={() => setShowHrModal(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">{t('Cancel')}</button>
+                    <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg">{t('Save Record')}</button>
+                  </div>
+                </form>
+              </div>
             )}
           </div>
-          <div className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A] text-xs">
-            {hrRecords.map((r) => (
-              <div key={r.id} className="py-3 flex items-start justify-between gap-4">
-                <div>
-                  <div className="font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{r.title} · {r.full_name} ({r.emp_code})</div>
-                  <div className="text-[#6B5E53] dark:text-[#B5A89B] mt-0.5">{r.record_type} · {r.record_date} · {r.notes}</div>
-                </div>
-                <span className="font-mono-num font-semibold text-[#4A2C1D] dark:text-[#E5B966] whitespace-nowrap">{r.score_or_outcome}</span>
-              </div>
-            ))}
-          </div>
-          {showHrModal && (
-            <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-              <form onSubmit={createHrRecord} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-md space-y-3">
-                <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Log HR Record')}</h3>
-                <select value={hrForm.employeeId} onChange={(e) => setHrForm({ ...hrForm, employeeId: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                  {employees.map((e) => <option key={e.id} value={e.id}>{e.full_name} ({e.emp_code})</option>)}
-                </select>
-                <div className="grid grid-cols-2 gap-2">
-                  <select value={hrForm.recordType} onChange={(e) => setHrForm({ ...hrForm, recordType: e.target.value })} className="px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                    <option>Performance Appraisal</option>
-                    <option>Food Safety Training</option>
-                    <option>Recruitment</option>
-                    <option>Disciplinary</option>
-                    <option>Promotion</option>
-                  </select>
-                  <input type="date" value={hrForm.recordDate} onChange={(e) => setHrForm({ ...hrForm, recordDate: e.target.value })} className="px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
-                </div>
-                <input required placeholder="Record Title (e.g. HACCP Level 2 Certification)" value={hrForm.title} onChange={(e) => setHrForm({ ...hrForm, title: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
-                <input placeholder="Score / Outcome (e.g. 94% / Passed)" value={hrForm.scoreOrOutcome} onChange={(e) => setHrForm({ ...hrForm, scoreOrOutcome: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
-                <textarea placeholder="Notes & evaluator observations" value={hrForm.notes} onChange={(e) => setHrForm({ ...hrForm, notes: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" rows={2} />
-                <div className="flex justify-end gap-2 pt-2">
-                  <button type="button" onClick={() => setShowHrModal(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">{t('Cancel')}</button>
-                  <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg">{t('Save Record')}</button>
-                </div>
-              </form>
-            </div>
-          )}
         </div>
       )}
 
@@ -891,7 +1253,16 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
               <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Daily Attendance & Shift Logs')}</h2>
               <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Track clock-ins, late arrivals, and bakery overtime hours</p>
             </div>
-            <input type="date" value={attDate} onChange={(e) => setAttDate(e.target.value)} className="px-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+            <div className="flex flex-wrap items-center gap-2">
+              <input type="date" value={attDate} onChange={(e) => setAttDate(e.target.value)} className="px-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+              <button
+                type="button"
+                onClick={openAttendanceReport}
+                className="px-3 py-1.5 text-xs font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg flex items-center gap-1.5"
+              >
+                <Printer className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Print Attendance Report')}
+              </button>
+            </div>
           </div>
 
           {hasModuleAccess(user, 'attendance', 'create') && (
@@ -899,7 +1270,7 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
               <div className="col-span-2 sm:col-span-2">
                 <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Employee')}</label>
                 <select value={attForm.employeeId} onChange={(e) => setAttForm({ ...attForm, employeeId: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                  {employees.map((e) => <option key={e.id} value={e.id}>{e.full_name} ({e.emp_code})</option>)}
+                  {employees.map((e) => <option key={e.id} value={e.id}>{displayEmpName(e)}{secondaryEmpName(e) ? ` · ${secondaryEmpName(e)}` : ''} ({e.emp_code})</option>)}
                 </select>
               </div>
               <div>
@@ -951,7 +1322,14 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
               <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
                 {attendance.map((a) => (
                   <tr key={a.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
-                    <td className="px-4 py-2.5 font-medium text-[#1F1713] dark:text-[#F5EFE6]">{a.full_name} ({a.emp_code})</td>
+                    <td className="px-4 py-2.5">
+                      <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">
+                        {displayEmpName(a)}{secondaryEmpName(a) ? ` · ${secondaryEmpName(a)}` : ''} ({a.emp_code})
+                      </div>
+                      <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                        {displayPos(a)} · {displayDept(a.department_name, a.department_name_am)}
+                      </div>
+                    </td>
                     <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{a.shift_name}</td>
                     <td className="px-4 py-2.5 font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{a.clock_in || '—'} / {a.clock_out || t('Active')}</td>
                     <td className="px-4 py-2.5 text-right font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{a.late_minutes}m / {a.overtime_hours}h</td>
@@ -969,9 +1347,22 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
 
       {mode === 'leave' && (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
+            <div>
+              <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Leave Management')}</h2>
+              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Submit, review, approve, and print staff leave requests and balances</p>
+            </div>
+            <button
+              type="button"
+              onClick={openLeaveReport}
+              className="px-3.5 py-2 text-xs font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg flex items-center gap-1.5"
+            >
+              <Printer className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Print Leave Report')}
+            </button>
+          </div>
           <form onSubmit={submitLeave} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-7 gap-3 items-end">
             <select value={leaveForm.employeeId} onChange={(e) => setLeaveForm({ ...leaveForm, employeeId: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-              {employees.map((e) => <option key={e.id} value={e.id}>{e.full_name}</option>)}
+              {employees.map((e) => <option key={e.id} value={e.id}>{displayEmpName(e)}{secondaryEmpName(e) ? ` · ${secondaryEmpName(e)}` : ''}</option>)}
             </select>
             <select value={leaveForm.leaveType} onChange={(e) => setLeaveForm({ ...leaveForm, leaveType: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
               {LEAVE_TYPES.map((lt) => (
@@ -1017,7 +1408,9 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
               <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
                 {leaves.map((l) => (
                   <tr key={l.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
-                    <td className="px-4 py-2.5 font-medium text-[#1F1713] dark:text-[#F5EFE6]">{l.full_name} (Bal: {l.leave_balance}d)</td>
+                    <td className="px-4 py-2.5 font-medium text-[#1F1713] dark:text-[#F5EFE6]">
+                      {displayEmpName(l)}{secondaryEmpName(l) ? ` · ${secondaryEmpName(l)}` : ''} (Bal: {l.leave_balance}d)
+                    </td>
                     <td className="px-4 py-2.5 text-[#1F1713] dark:text-[#F5EFE6]">{l.leave_type}</td>
                     <td className="px-4 py-2.5 font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{l.start_date} → {l.end_date} ({l.days_count}d)</td>
                     <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{l.reason}</td>
@@ -1069,6 +1462,13 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    onClick={() => openPayrollReport(pr)}
+                    className="px-3 py-1.5 text-xs font-medium bg-[#4A2C1D] hover:bg-[#3A2216] dark:bg-[#2A1D17] dark:hover:bg-[#3A2820] text-white rounded-lg inline-flex items-center gap-1.5"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> {t('Print Report / Select Printer')}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setBankSheetModal(pr)}
                     className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg inline-flex items-center gap-1.5"
                   >
@@ -1107,7 +1507,14 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                     <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
                       {pr.items.map((it: any) => (
                         <tr key={it.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
-                          <td className="px-3 py-2 font-medium text-[#1F1713] dark:text-[#F5EFE6]">{it.full_name} ({it.emp_code})</td>
+                          <td className="px-3 py-2">
+                            <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">
+                              {displayEmpName(it)}{secondaryEmpName(it) ? ` · ${secondaryEmpName(it)}` : ''} ({it.emp_code})
+                            </div>
+                            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                              {displayPos(it)} · {displayDept(it.department_name, it.department_name_am)}
+                            </div>
+                          </td>
                           <td className="px-3 py-2 font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{it.id_number || '—'}</td>
                           <td className="px-3 py-2">
                             <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{it.bank_name || '—'}</div>
@@ -1211,7 +1618,9 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                   {(bankSheetModal.items || []).map((it: any, idx: number) => (
                     <tr key={it.id}>
                       <td className="px-3 py-2 text-center font-mono-num">{idx + 1}</td>
-                      <td className="px-3 py-2 font-medium text-[#1F1713]">{it.full_name}</td>
+                      <td className="px-3 py-2 font-medium text-[#1F1713]">
+                        {displayEmpName(it)}{secondaryEmpName(it) ? ` · ${secondaryEmpName(it)}` : ''}
+                      </td>
                       <td className="px-3 py-2 font-mono-num text-[#6B5E53]">{it.id_number || it.emp_code || '—'}</td>
                       <td className="px-3 py-2">{it.bank_name || '—'}</td>
                       <td className="px-3 py-2 font-mono-num">{it.bank_account_number || '—'}</td>
@@ -1244,7 +1653,7 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                 <div className="bg-[#FAF8F5] border border-[#D6CEC2] rounded-lg p-3 space-y-2">
                   <div className="font-semibold text-[#1F1713]">Owner / Managing Director</div>
                   <div className="text-[11px] text-[#6B5E53]">Authorized For Bank Debit</div>
-                  <div className="pt-2 border-b border-dashed border-[#D6CEC2] text-[11px] text-[#6B5E53]">Name:</div>
+                  <div className="pt-2 border-b border-dashed border-[#D6CEC2] text-[11px] text-[#1F1713]">Name: <span className="font-semibold">Sisay Dejene</span></div>
                   <div className="pt-3 border-b border-dashed border-[#D6CEC2] text-[11px] text-[#6B5E53]">Signature:</div>
                   <div className="pt-2 border-b border-dashed border-[#D6CEC2] text-[11px] text-[#6B5E53]">Date:</div>
                 </div>
@@ -1270,7 +1679,8 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
               <div className="text-xs text-[#6B5E53]">Official Monthly Payslip · {payslipModal.period}</div>
             </div>
             <div className="text-xs space-y-1.5 font-mono-num">
-              <div className="flex justify-between"><span>Employee:</span><span className="font-sans font-semibold">{payslipModal.full_name} ({payslipModal.emp_code})</span></div>
+              <div className="flex justify-between"><span>Employee:</span><span className="font-sans font-semibold">{displayEmpName(payslipModal)}{secondaryEmpName(payslipModal) ? ` · ${secondaryEmpName(payslipModal)}` : ''} ({payslipModal.emp_code})</span></div>
+              <div className="flex justify-between"><span>Department / Position:</span><span className="font-sans">{displayPos(payslipModal)} · {displayDept(payslipModal.department_name, payslipModal.department_name_am)}</span></div>
               <div className="flex justify-between"><span>ID Number:</span><span>{payslipModal.id_number || '—'}</span></div>
               <div className="flex justify-between"><span>Bank Account:</span><span className="font-sans">{payslipModal.bank_name ? `${payslipModal.bank_name} · ` : ''}{payslipModal.bank_account_number || '—'}</span></div>
               <div className="flex justify-between"><span>Basic Salary:</span><span>{formatETB(payslipModal.basic_salary)}</span></div>
@@ -1286,6 +1696,13 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
           </div>
         </div>
       )}
+
+      <ReportPrintModal
+        report={printReport}
+        shop={shopInfo}
+        userName={user.full_name}
+        onClose={() => setPrintReport(null)}
+      />
     </div>
   );
 }

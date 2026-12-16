@@ -1,9 +1,14 @@
 import { Router } from 'express';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import JSZip from 'jszip';
 import { db, BACKUP_DIR, DB_PATH, hashPassword } from './db.ts';
 import { requireAuth, requirePermission, logAudit, postJournalEntry } from './security.ts';
+
+const execFileAsync = promisify(execFile);
 
 export const adminRouter = Router();
 
@@ -24,7 +29,7 @@ adminRouter.get('/departments', requireAuth, (_req, res) => {
 
 adminRouter.get('/employees', requireAuth, requirePermission('employees', 'view'), (_req, res) => {
   res.json(db.prepare(`
-    SELECT e.*, d.name as department_name, b.name as branch_name,
+    SELECT e.*, d.name as department_name, d.name_am as department_name_am, b.name as branch_name,
            (SELECT COUNT(*) FROM leave_requests lr WHERE lr.employee_id = e.id AND lr.status = 'Pending') as pending_leaves
     FROM employees e
     JOIN departments d ON d.id = e.department_id
@@ -34,25 +39,25 @@ adminRouter.get('/employees', requireAuth, requirePermission('employees', 'view'
 });
 
 adminRouter.post('/employees', requireAuth, requirePermission('employees', 'create'), (req, res) => {
-  const { fullName, idNumber, phone, email, address, emergencyContact, departmentId, branchId, position, hireDate, contractType, basicSalary, housingAllowance, transportAllowance, bankName, bankAccountNumber, photoUrl, cvDataUrl, cvFilename } = req.body || {};
+  const { fullName, fullNameAm, idNumber, phone, email, address, emergencyContact, departmentId, branchId, position, positionAm, hireDate, contractType, basicSalary, housingAllowance, transportAllowance, bankName, bankAccountNumber, photoUrl, cvDataUrl, cvFilename } = req.body || {};
   if (!fullName || !phone || !departmentId || !branchId || !position) {
     res.status(400).json({ error: 'Full name, phone, department, branch, and position are required.' });
     return;
   }
   const empCode = `EMP-${String(Math.floor(100 + Math.random() * 899))}`;
   const r = db.prepare(`
-    INSERT INTO employees (emp_code, id_number, full_name, phone, email, address, emergency_contact, department_id, branch_id, position, hire_date, contract_type, basic_salary, housing_allowance, transport_allowance, bank_name, bank_account_number, photo_url, cv_data_url, cv_filename)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO employees (emp_code, id_number, full_name, full_name_am, phone, email, address, emergency_contact, department_id, branch_id, position, position_am, hire_date, contract_type, basic_salary, housing_allowance, transport_allowance, bank_name, bank_account_number, photo_url, cv_data_url, cv_filename)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
-    empCode, idNumber ? String(idNumber).trim() : null, fullName.trim(), phone.trim(), email || null, address || null, emergencyContact || null,
-    Number(departmentId), Number(branchId), position.trim(), hireDate || new Date().toISOString().slice(0, 10),
+    empCode, idNumber ? String(idNumber).trim() : null, fullName.trim(), fullNameAm ? String(fullNameAm).trim() : null, phone.trim(), email || null, address || null, emergencyContact || null,
+    Number(departmentId), Number(branchId), position.trim(), positionAm ? String(positionAm).trim() : null, hireDate || new Date().toISOString().slice(0, 10),
     contractType || 'Permanent', Number(basicSalary || 0), Number(housingAllowance || 0), Number(transportAllowance || 0),
     bankName ? String(bankName).trim() : null, bankAccountNumber ? String(bankAccountNumber).trim() : null,
     photoUrl || null, cvDataUrl || null, cvFilename || null
   );
   logAudit(req.authUser!, 'HR', 'Hired Employee', 'Employee', empCode, `${fullName} - ${position}`);
   res.json(db.prepare(`
-    SELECT e.*, d.name as department_name, b.name as branch_name,
+    SELECT e.*, d.name as department_name, d.name_am as department_name_am, b.name as branch_name,
            (SELECT COUNT(*) FROM leave_requests lr WHERE lr.employee_id = e.id AND lr.status = 'Pending') as pending_leaves
     FROM employees e
     JOIN departments d ON d.id = e.department_id
@@ -68,11 +73,11 @@ adminRouter.put('/employees/:id', requireAuth, requirePermission('employees', 'e
     res.status(404).json({ error: 'Employee not found.' });
     return;
   }
-  const { fullName, idNumber, phone, email, address, emergencyContact, departmentId, branchId, position, hireDate, contractType, basicSalary, housingAllowance, transportAllowance, bankName, bankAccountNumber, photoUrl, cvDataUrl, cvFilename } = req.body || {};
+  const { fullName, fullNameAm, idNumber, phone, email, address, emergencyContact, departmentId, branchId, position, positionAm, hireDate, contractType, basicSalary, housingAllowance, transportAllowance, bankName, bankAccountNumber, photoUrl, cvDataUrl, cvFilename } = req.body || {};
   db.prepare(`
     UPDATE employees SET
-      id_number = ?, full_name = ?, phone = ?, email = ?, address = ?, emergency_contact = ?,
-      department_id = ?, branch_id = ?, position = ?, hire_date = ?, contract_type = ?,
+      id_number = ?, full_name = ?, full_name_am = ?, phone = ?, email = ?, address = ?, emergency_contact = ?,
+      department_id = ?, branch_id = ?, position = ?, position_am = ?, hire_date = ?, contract_type = ?,
       basic_salary = ?, housing_allowance = ?, transport_allowance = ?,
       bank_name = ?, bank_account_number = ?,
       photo_url = ?, cv_data_url = ?, cv_filename = ?
@@ -80,6 +85,7 @@ adminRouter.put('/employees/:id', requireAuth, requirePermission('employees', 'e
   `).run(
     idNumber !== undefined ? (idNumber ? String(idNumber).trim() : null) : existing.id_number,
     fullName ? String(fullName).trim() : existing.full_name,
+    fullNameAm !== undefined ? (fullNameAm ? String(fullNameAm).trim() : null) : existing.full_name_am,
     phone ? String(phone).trim() : existing.phone,
     email !== undefined ? (email || null) : existing.email,
     address !== undefined ? (address || null) : existing.address,
@@ -87,6 +93,7 @@ adminRouter.put('/employees/:id', requireAuth, requirePermission('employees', 'e
     departmentId ? Number(departmentId) : existing.department_id,
     branchId ? Number(branchId) : existing.branch_id,
     position ? String(position).trim() : existing.position,
+    positionAm !== undefined ? (positionAm ? String(positionAm).trim() : null) : existing.position_am,
     hireDate || existing.hire_date,
     contractType || existing.contract_type,
     basicSalary !== undefined ? Number(basicSalary) : existing.basic_salary,
@@ -101,7 +108,7 @@ adminRouter.put('/employees/:id', requireAuth, requirePermission('employees', 'e
   );
   logAudit(req.authUser!, 'HR', 'Updated Employee Profile', 'Employee', existing.emp_code, `${fullName || existing.full_name}`);
   res.json(db.prepare(`
-    SELECT e.*, d.name as department_name, b.name as branch_name,
+    SELECT e.*, d.name as department_name, d.name_am as department_name_am, b.name as branch_name,
            (SELECT COUNT(*) FROM leave_requests lr WHERE lr.employee_id = e.id AND lr.status = 'Pending') as pending_leaves
     FROM employees e
     JOIN departments d ON d.id = e.department_id
@@ -112,7 +119,7 @@ adminRouter.put('/employees/:id', requireAuth, requirePermission('employees', 'e
 
 adminRouter.get('/hr-records', requireAuth, requirePermission('hr', 'view'), (_req, res) => {
   res.json(db.prepare(`
-    SELECT hr.*, e.full_name, e.emp_code
+    SELECT hr.*, e.full_name, e.full_name_am, e.emp_code
     FROM hr_records hr
     JOIN employees e ON e.id = hr.employee_id
     ORDER BY hr.id DESC
@@ -131,7 +138,7 @@ adminRouter.post('/hr-records', requireAuth, requirePermission('hr', 'create'), 
 adminRouter.get('/attendance', requireAuth, (req, res) => {
   const workDate = typeof req.query.date === 'string' && req.query.date ? req.query.date : '2026-12-10';
   res.json(db.prepare(`
-    SELECT a.*, e.full_name, e.emp_code, e.position, d.name as department_name
+    SELECT a.*, e.full_name, e.full_name_am, e.emp_code, e.position, e.position_am, d.name as department_name, d.name_am as department_name_am
     FROM attendance a
     JOIN employees e ON e.id = a.employee_id
     JOIN departments d ON d.id = e.department_id
@@ -159,7 +166,7 @@ adminRouter.post('/attendance', requireAuth, requirePermission('attendance', 'cr
 
 adminRouter.get('/leave-requests', requireAuth, (_req, res) => {
   res.json(db.prepare(`
-    SELECT l.*, e.full_name, e.emp_code, e.leave_balance, d.name as department_name
+    SELECT l.*, e.full_name, e.full_name_am, e.emp_code, e.leave_balance, d.name as department_name, d.name_am as department_name_am
     FROM leave_requests l
     JOIN employees e ON e.id = l.employee_id
     JOIN departments d ON d.id = e.department_id
@@ -179,7 +186,7 @@ adminRouter.post('/leave-requests', requireAuth, requirePermission('leave', 'cre
   `).run(Number(employeeId), leaveType || 'Annual Leave', startDate, endDate, Math.max(1, Number(daysCount || 1)), String(reason).trim());
   logAudit(req.authUser!, 'Leave', 'Submitted Leave Request', 'LeaveRequest', r.lastInsertRowid, `${leaveType || 'Annual Leave'} (${daysCount || 1}d)`);
   res.json(db.prepare(`
-    SELECT l.*, e.full_name, e.emp_code, e.leave_balance, d.name as department_name
+    SELECT l.*, e.full_name, e.full_name_am, e.emp_code, e.leave_balance, d.name as department_name, d.name_am as department_name_am
     FROM leave_requests l
     JOIN employees e ON e.id = l.employee_id
     JOIN departments d ON d.id = e.department_id
@@ -213,11 +220,12 @@ adminRouter.get('/payroll', requireAuth, requirePermission('payroll', 'view'), (
     ORDER BY pr.id DESC
   `).all();
   const itemStmt = db.prepare(`
-    SELECT pi.*, e.full_name, e.emp_code, e.id_number, e.bank_name, e.bank_account_number, e.position, d.name as department_name
+    SELECT pi.*, e.full_name, e.full_name_am, e.emp_code, e.id_number, e.bank_name, e.bank_account_number, e.position, e.position_am, d.name as department_name, d.name_am as department_name_am
     FROM payroll_items pi
     JOIN employees e ON e.id = pi.employee_id
     JOIN departments d ON d.id = e.department_id
     WHERE pi.payroll_id = ?
+    ORDER BY e.id ASC
   `);
   res.json(runs.map((r: any) => ({ ...r, items: itemStmt.all(r.id) })));
 });
@@ -725,18 +733,29 @@ adminRouter.post('/users', requireAuth, requirePermission('users', 'create'), (r
 
 adminRouter.put('/users/:id', requireAuth, requirePermission('users', 'edit'), (req, res) => {
   const id = Number(req.params.id);
-  const { roleId, branchId, isActive, newPassword } = req.body || {};
-  db.prepare(`
-    UPDATE users SET
-      role_id = COALESCE(?, role_id),
-      branch_id = COALESCE(?, branch_id),
-      is_active = COALESCE(?, is_active)
-    WHERE id = ?
-  `).run(roleId ?? null, branchId ?? null, isActive ?? null, id);
+  const { roleId, branchId, isActive, newPassword, email } = req.body || {};
+  const cleanEmail = typeof email === 'string' && email.trim() ? email.trim() : null;
+  if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    res.status(400).json({ error: 'Please provide a valid email address.' });
+    return;
+  }
+  try {
+    db.prepare(`
+      UPDATE users SET
+        email = COALESCE(?, email),
+        role_id = COALESCE(?, role_id),
+        branch_id = COALESCE(?, branch_id),
+        is_active = COALESCE(?, is_active)
+      WHERE id = ?
+    `).run(cleanEmail, roleId ?? null, branchId ?? null, isActive ?? null, id);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message?.includes('UNIQUE') ? 'That email address is already assigned to another staff account.' : err.message });
+    return;
+  }
   if (newPassword && String(newPassword).length >= 6) {
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(newPassword)), id);
   }
-  logAudit(req.authUser!, 'Users', 'Updated User Account', 'User', id);
+  logAudit(req.authUser!, 'Users', 'Updated User Account', 'User', id, cleanEmail ? `Email: ${cleanEmail}` : undefined);
   res.json({ ok: true });
 });
 
@@ -881,6 +900,101 @@ adminRouter.post('/backups/:id/restore', requireAuth, requirePermission('backup_
   res.json({ ok: true, message: `Restore point ${row.filename} verified (${fs.statSync(filePath).size} bytes).` });
 });
 
+adminRouter.get('/cloud-sync/export', requireAuth, (req, res) => {
+  const authUser = req.authUser!;
+  const canSync =
+    authUser.role_slug === 'owner' ||
+    Boolean(authUser.permissions.backup_restore?.view) ||
+    Boolean(authUser.permissions.it_admin?.view);
+  if (!canSync) {
+    res.status(403).json({ error: 'Permission denied: requires backup_restore:view or it_admin:view' });
+    return;
+  }
+
+  const settingRows = db.prepare('SELECT key, value FROM system_settings').all() as { key: string; value: string }[];
+  const settingsMap: Record<string, string> = {};
+  for (const s of settingRows) settingsMap[s.key] = s.value;
+
+  const branchCount = (db.prepare('SELECT COUNT(*) as c FROM branches WHERE is_active = 1').get() as { c: number }).c;
+  const productCount = (db.prepare('SELECT COUNT(*) as c FROM products WHERE is_active = 1').get() as { c: number }).c;
+  const employeeCount = (db.prepare("SELECT COUNT(*) as c FROM employees WHERE status = 'Active'").get() as { c: number }).c;
+  const customerCount = (db.prepare('SELECT COUNT(*) as c FROM customers WHERE is_active = 1').get() as { c: number }).c;
+  const supplierCount = (db.prepare('SELECT COUNT(*) as c FROM suppliers WHERE is_active = 1').get() as { c: number }).c;
+  const permanentExpenseCount = (db.prepare('SELECT COUNT(*) as c FROM permanent_expenses WHERE is_active = 1').get() as { c: number }).c;
+
+  const inventoryValue = (db.prepare('SELECT COALESCE(SUM(qty_on_hand * unit_cost), 0) as total FROM inventory WHERE qty_on_hand > 0').get() as { total: number }).total;
+
+  const catalogRows = db.prepare(`
+    SELECT p.id, p.code, p.barcode, p.name, c.name as category_name, p.product_type, p.unit, p.cost_price, p.selling_price, p.is_active
+    FROM products p
+    LEFT JOIN categories c ON c.id = p.category_id
+    ORDER BY p.id ASC
+    LIMIT 150
+  `).all() as any[];
+
+  const expenseRows = db.prepare(`
+    SELECT pe.id, pe.category, pe.title, b.name as branch_name, pe.default_amount, pe.frequency, pe.is_active
+    FROM permanent_expenses pe
+    LEFT JOIN branches b ON b.id = pe.branch_id
+    ORDER BY pe.id ASC
+    LIMIT 100
+  `).all() as any[];
+
+  const monthlyPermanentExpenses = expenseRows
+    .filter((e) => Boolean(e.is_active))
+    .reduce((sum, e) => {
+      const amt = Number(e.default_amount || 0);
+      if (e.frequency === 'Daily') return sum + amt * 30;
+      if (e.frequency === 'Weekly') return sum + amt * 4;
+      return sum + amt;
+    }, 0);
+
+  logAudit(authUser, 'Backup & Restore', 'Prepared Cloud Sync Snapshot Payload', 'Firestore', 'khaki-collector-5r8gb');
+
+  res.json({
+    company: {
+      name: settingsMap.company_name || 'FIKIR Bakery & Pastry',
+      tin: settingsMap.company_tin || '0000000000',
+      phone: settingsMap.company_phone || '',
+      email: settingsMap.company_email || '',
+      currency: settingsMap.currency || 'ETB',
+    },
+    counts: {
+      branches: branchCount,
+      products: productCount,
+      employees: employeeCount,
+      customers: customerCount,
+      suppliers: supplierCount,
+      permanentExpenses: permanentExpenseCount,
+    },
+    totals: {
+      inventoryValue: Number(Number(inventoryValue || 0).toFixed(2)),
+      monthlyPermanentExpenses: Number(monthlyPermanentExpenses.toFixed(2)),
+    },
+    catalog: catalogRows.map((p) => ({
+      id: Number(p.id),
+      code: String(p.code),
+      barcode: p.barcode ? String(p.barcode) : '',
+      name: String(p.name),
+      categoryName: p.category_name ? String(p.category_name) : '',
+      productType: String(p.product_type || 'Finished Good'),
+      unit: String(p.unit || 'pcs'),
+      costPrice: Number(p.cost_price || 0),
+      sellingPrice: Number(p.selling_price || 0),
+      isActive: Boolean(p.is_active),
+    })),
+    permanentExpenses: expenseRows.map((e) => ({
+      id: Number(e.id),
+      category: String(e.category || 'General'),
+      title: String(e.title),
+      branchName: e.branch_name ? String(e.branch_name) : '',
+      defaultAmount: Number(e.default_amount || 0),
+      frequency: e.frequency === 'Daily' || e.frequency === 'Weekly' ? e.frequency : 'Monthly',
+      isActive: Boolean(e.is_active),
+    })),
+  });
+});
+
 // Stream real ZIP archive of /directadmin_package/
 adminRouter.get('/directadmin/package', requireAuth, async (req, res) => {
   const pkgRoot = path.resolve(process.cwd(), 'directadmin_package');
@@ -914,4 +1028,173 @@ adminRouter.get('/directadmin/package', requireAuth, async (req, res) => {
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', 'attachment; filename="fikir-bakery-erp-directadmin.zip"');
   res.send(buffer);
+});
+
+// ---------------- CONNECTED PRINTER DETECTION & DIRECT SPOOLER PRINTING ----------------
+export interface DetectedOsPrinter {
+  id: string;
+  name: string;
+  status: string;
+  isDefault: boolean;
+  connection: string;
+  source: 'os_spooler';
+}
+
+async function detectHostOsPrinters(): Promise<{ printers: DetectedOsPrinter[]; serverDetectionSupported: boolean; note: string }> {
+  const platform = process.platform;
+  const printers: DetectedOsPrinter[] = [];
+
+  if (platform === 'win32') {
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell',
+        ['-NoProfile', '-Command', 'Get-Printer | Select-Object Name,DriverName,PortName,PrinterStatus,Default | ConvertTo-Json -Compress'],
+        { timeout: 4000 }
+      );
+      const raw = stdout.trim();
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const list = Array.isArray(parsed) ? parsed : [parsed];
+        for (const p of list) {
+          if (!p?.Name) continue;
+          printers.push({
+            id: `os:${String(p.Name)}`,
+            name: String(p.Name),
+            status: String(p.PrinterStatus || 'Ready'),
+            isDefault: Boolean(p.Default),
+            connection: [p.DriverName, p.PortName].filter(Boolean).join(' · ') || 'Windows Spooler',
+            source: 'os_spooler',
+          });
+        }
+      }
+      return {
+        printers,
+        serverDetectionSupported: true,
+        note: printers.length > 0 ? `Detected ${printers.length} printer(s) via Windows Print Spooler.` : 'No host Windows printers found; use Computer Print Spooler to pick printers attached to your PC.',
+      };
+    } catch {
+      return {
+        printers: [],
+        serverDetectionSupported: false,
+        note: 'Host spooler unavailable; use Computer Print Spooler to select any printer connected to your computer.',
+      };
+    }
+  }
+
+  // Linux / macOS CUPS detection via lpstat
+  try {
+    let defaultPrinter = '';
+    try {
+      const { stdout: defOut } = await execFileAsync('lpstat', ['-d'], { timeout: 2500 });
+      const m = defOut.match(/system default destination:\s*(.+)/i);
+      if (m?.[1]) defaultPrinter = m[1].trim();
+    } catch {
+      // no default printer configured
+    }
+
+    const uriMap = new Map<string, string>();
+    try {
+      const { stdout: vOut } = await execFileAsync('lpstat', ['-v'], { timeout: 2500 });
+      for (const line of vOut.split('\n')) {
+        const m = line.match(/^device for ([^:]+):\s*(.+)$/i);
+        if (m) uriMap.set(m[1].trim(), m[2].trim());
+      }
+    } catch {
+      // ignore
+    }
+
+    const { stdout: pOut } = await execFileAsync('lpstat', ['-p'], { timeout: 2500 });
+    for (const line of pOut.split('\n')) {
+      const m = line.match(/^printer\s+(\S+)\s+(.*)$/i);
+      if (!m) continue;
+      const name = m[1].trim();
+      const desc = m[2].trim();
+      const status = desc.toLowerCase().includes('disabled') ? 'Offline / Disabled' : 'Ready';
+      printers.push({
+        id: `os:${name}`,
+        name,
+        status,
+        isDefault: name === defaultPrinter,
+        connection: uriMap.get(name) || 'CUPS Spooler',
+        source: 'os_spooler',
+      });
+    }
+    return {
+      printers,
+      serverDetectionSupported: true,
+      note: printers.length > 0
+        ? `Detected ${printers.length} printer(s) connected to the host system.`
+        : 'No host CUPS printers attached on this server; use Computer Print Spooler to choose from printers connected to your computer.',
+    };
+  } catch {
+    return {
+      printers: [],
+      serverDetectionSupported: false,
+      note: 'Server print spooler not present in this environment; use Computer Print Spooler or USB Printer pairing to print to any printer connected to your computer.',
+    };
+  }
+}
+
+adminRouter.get('/printers', requireAuth, async (_req, res) => {
+  const result = await detectHostOsPrinters();
+  res.json({
+    platform: process.platform,
+    ...result,
+  });
+});
+
+adminRouter.post('/printers/print', requireAuth, async (req, res) => {
+  const { printerName, title, pdfBase64, copies } = req.body || {};
+  const targetName = typeof printerName === 'string' ? printerName.trim() : '';
+  const copyCount = Math.min(20, Math.max(1, Number(copies || 1)));
+
+  if (!targetName) {
+    res.status(400).json({ error: 'Printer name is required.' });
+    return;
+  }
+  if (typeof pdfBase64 !== 'string' || pdfBase64.length < 20 || pdfBase64.length > 15_000_000) {
+    res.status(400).json({ error: 'Valid PDF document payload is required for direct spooler printing.' });
+    return;
+  }
+
+  const detected = await detectHostOsPrinters();
+  const matched = detected.printers.find((p) => p.name === targetName);
+  if (!matched) {
+    res.status(404).json({ error: `Printer "${targetName}" is not currently connected on the host spooler.` });
+    return;
+  }
+
+  const pdfBuffer = Buffer.from(pdfBase64, 'base64');
+  if (pdfBuffer.subarray(0, 4).toString('utf8') !== '%PDF') {
+    res.status(400).json({ error: 'Invalid PDF stream.' });
+    return;
+  }
+
+  const tmpPath = path.join(os.tmpdir(), `fikir-print-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`);
+  try {
+    fs.writeFileSync(tmpPath, pdfBuffer);
+    if (process.platform === 'win32') {
+      await execFileAsync(
+        'powershell',
+        ['-NoProfile', '-Command', `Start-Process -FilePath '${tmpPath.replace(/'/g, "''")}' -Verb PrintTo -ArgumentList '${matched.name.replace(/'/g, "''")}' -WindowStyle Hidden`],
+        { timeout: 10000 }
+      );
+    } else {
+      await execFileAsync(
+        'lp',
+        ['-d', matched.name, '-n', String(copyCount), '-t', String(title || 'FIKIR ERP Report').slice(0, 80), tmpPath],
+        { timeout: 10000 }
+      );
+    }
+    logAudit(req.authUser!, 'Reports', 'Printed Report to OS Printer', 'Printer', matched.name, `${title || 'Report'} (${copyCount} copies)`);
+    res.json({ ok: true, printerName: matched.name, copies: copyCount });
+  } catch (err: any) {
+    res.status(500).json({ error: `Spooler print failed: ${err?.message || 'Unknown error'}` });
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup error
+    }
+  }
 });

@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Check, ArrowRightLeft, PackageCheck, Trash2, FileText, Download, ClipboardCheck } from 'lucide-react';
+import { Plus, Check, ArrowRightLeft, PackageCheck, Trash2, FileText, Download, ClipboardCheck, Printer } from 'lucide-react';
 import { apiFetch } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import { formatETB, hasModuleAccess, type AuthUser, type PageId } from '../types.ts';
 import { downloadOrderPdf, extractShopInfo, type OrderPdfDocument } from '../utils/orderPdf.ts';
+import type { PrintableReportConfig } from '../utils/reportPdf.ts';
 import { OrderDocumentModal } from './OrderDocumentModal.tsx';
+import { ReportPrintModal } from './ReportPrintModal.tsx';
 
 type Mode =
   | 'inventory'
@@ -42,13 +44,14 @@ export function InventoryAndPurchasingView({
   const [error, setError] = useState('');
   const [okMsg, setOkMsg] = useState('');
   const [pdfModalDoc, setPdfModalDoc] = useState<OrderPdfDocument | null>(null);
+  const [printReport, setPrintReport] = useState<PrintableReportConfig | null>(null);
 
   // Form states
   const [whFilter, setWhFilter] = useState('all');
   const [showWhModal, setShowWhModal] = useState(false);
   const [whForm, setWhForm] = useState({ branchId: '1', code: '', name: '', type: 'Retail & Finished' });
-  const [trForm, setTrForm] = useState({ fromWarehouseId: '1', toWarehouseId: '3', productId: '1', batchNumber: 'B-CRO-1210', qty: '5', notes: '' });
-  const [adjForm, setAdjForm] = useState({ warehouseId: '1', productId: '1', batchNumber: 'B-CRO-1210', reason: 'Spoilage / Stale', qtyChange: '-2', notes: '' });
+  const [trForm, setTrForm] = useState({ fromWarehouseId: '1', toWarehouseId: '3', productId: '1', batchNumber: 'ITM-001-01', qty: '5', notes: '' });
+  const [adjForm, setAdjForm] = useState({ warehouseId: '1', productId: '1', batchNumber: 'ITM-001-01', reason: 'Spoilage / Stale', qtyChange: '-2', notes: '' });
 
   // Purchase Order Form
   const [poForm, setPoForm] = useState({
@@ -59,7 +62,7 @@ export function InventoryAndPurchasingView({
     notes: '',
   });
   const [poItems, setPoItems] = useState<{ productId: string; qtyOrdered: string; unitCost: string; taxRate: string }[]>([
-    { productId: '9', qtyOrdered: '100', unitCost: '78', taxRate: '15' },
+    { productId: '1', qtyOrdered: '100', unitCost: '82', taxRate: '15' },
   ]);
 
   // Receiving Order (GRN from PO + Direct Receiving Order)
@@ -82,7 +85,7 @@ export function InventoryAndPurchasingView({
     generateBarcodes: true,
   });
   const [directGrnItems, setDirectGrnItems] = useState<{ productId: string; qtyReceived: string; unitCost: string; taxRate: string }[]>([
-    { productId: '9', qtyReceived: '50', unitCost: '78', taxRate: '15' },
+    { productId: '1', qtyReceived: '50', unitCost: '82', taxRate: '15' },
   ]);
 
   // Stock Issuing Order (SIV) Form
@@ -95,7 +98,7 @@ export function InventoryAndPurchasingView({
     notes: '',
   });
   const [issItems, setIssItems] = useState<{ productId: string; batchNumber: string; qty: string }[]>([
-    { productId: '9', batchNumber: '', qty: '10' },
+    { productId: '1', batchNumber: '', qty: '10' },
   ]);
 
   const [supForm, setSupForm] = useState({ name: '', contactPerson: '', phone: '', email: '', paymentTerms: 'Net 30' });
@@ -112,6 +115,17 @@ export function InventoryAndPurchasingView({
     setProducts(prods);
     setBranches(brs);
     setSettings(cfg || {});
+
+    const firstProd = (prods as any[]).find((p) => p.product_type === 'Raw Material') || (prods as any[])[0];
+    if (firstProd) {
+      const fId = String(firstProd.id);
+      const validSet = new Set((prods as any[]).map((p) => String(p.id)));
+      setTrForm((prev) => (validSet.has(prev.productId) ? prev : { ...prev, productId: fId }));
+      setAdjForm((prev) => (validSet.has(prev.productId) ? prev : { ...prev, productId: fId }));
+      setPoItems((prev) => prev.map((it) => (validSet.has(it.productId) ? it : { ...it, productId: fId, unitCost: String(firstProd.cost_price || 0) })));
+      setDirectGrnItems((prev) => prev.map((it) => (validSet.has(it.productId) ? it : { ...it, productId: fId, unitCost: String(firstProd.cost_price || 0) })));
+      setIssItems((prev) => prev.map((it) => (validSet.has(it.productId) ? it : { ...it, productId: fId })));
+    }
 
     if (mode === 'inventory') {
       const [inv, mov] = await Promise.all([apiFetch(`/api/inventory?warehouseId=${whFilter}`), apiFetch('/api/inventory/movements')]);
@@ -619,10 +633,85 @@ export function InventoryAndPurchasingView({
                 <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Inventory Batches & Expiry Control (FIFO)')}</h2>
                 <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">{t('Live batch quantities, expiry dates, and weighted valuation across warehouses')}</p>
               </div>
-              <select value={whFilter} onChange={(e) => setWhFilter(e.target.value)} className="px-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                <option value="all">{t('All Warehouses')}</option>
-                {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-              </select>
+              <div className="flex flex-wrap items-center gap-2">
+                <select value={whFilter} onChange={(e) => setWhFilter(e.target.value)} className="px-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                  <option value="all">{t('All Warehouses')}</option>
+                  {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const whName = whFilter === 'all' ? 'All Warehouses' : warehouses.find((w) => String(w.id) === String(whFilter))?.name || 'Warehouse';
+                    const totalVal = inventory.reduce((s, it) => s + Number(it.qty_on_hand || 0) * Number(it.unit_cost || 0), 0);
+                    const totalQty = inventory.reduce((s, it) => s + Number(it.qty_on_hand || 0), 0);
+                    setPrintReport({
+                      reportKey: 'inventory-fifo-valuation',
+                      title: 'Inventory Batches & FIFO Valuation Report',
+                      subtitle: `Warehouse Scope: ${whName}`,
+                      defaultOrientation: 'landscape',
+                      meta: [
+                        { label: 'Warehouse', value: whName },
+                        { label: 'Batch Lots', value: String(inventory.length) },
+                      ],
+                      kpis: [
+                        { label: 'Batch Lots', value: String(inventory.length) },
+                        { label: 'Total Quantity', value: totalQty.toLocaleString('en-US', { maximumFractionDigits: 2 }) },
+                        { label: 'Total Inventory Valuation', value: formatETB(totalVal), tone: 'accent' },
+                      ],
+                      sections: [
+                        {
+                          title: 'Live FIFO Stock Batches',
+                          columns: [
+                            { key: 'product', label: 'Product' },
+                            { key: 'wh', label: 'Warehouse' },
+                            { key: 'batch', label: 'Batch #' },
+                            { key: 'expiry', label: 'Expiry Date' },
+                            { key: 'qty', label: 'Qty On Hand', align: 'right' },
+                            { key: 'cost', label: 'Unit Cost', align: 'right' },
+                            { key: 'val', label: 'Valuation (ETB)', align: 'right' },
+                          ],
+                          rows: inventory.map((i) => ({
+                            product: `${t(i.product_name)} (${i.product_code})`,
+                            wh: i.warehouse_name,
+                            batch: i.batch_number,
+                            expiry: i.expiry_date || 'Non-perishable',
+                            qty: `${i.qty_on_hand} ${i.unit}`,
+                            cost: formatETB(i.unit_cost),
+                            val: formatETB(Number(i.qty_on_hand || 0) * Number(i.unit_cost || 0)),
+                          })),
+                          totalsRow: {
+                            product: `TOTAL (${inventory.length} lots)`,
+                            wh: '',
+                            batch: '',
+                            expiry: '',
+                            qty: totalQty.toLocaleString('en-US', { maximumFractionDigits: 2 }),
+                            cost: '',
+                            val: formatETB(totalVal),
+                          },
+                        },
+                        {
+                          title: 'Recent Stock Movement Ledger',
+                          columns: [
+                            { key: 'product', label: 'Product' },
+                            { key: 'type', label: 'Movement Type' },
+                            { key: 'ref', label: 'Reference' },
+                            { key: 'change', label: 'Qty Change', align: 'right' },
+                          ],
+                          rows: movements.slice(0, 20).map((m) => ({
+                            product: t(m.product_name),
+                            type: m.movement_type,
+                            ref: m.reference_id,
+                            change: `${m.qty_change >= 0 ? `+${m.qty_change}` : m.qty_change} ${m.unit}`,
+                          })),
+                        },
+                      ],
+                    });
+                  }}
+                  className="px-3.5 py-1.5 text-xs font-medium bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg inline-flex items-center gap-1.5"
+                >
+                  <Printer className="w-3.5 h-3.5" /> {t('Print Stock Report')}
+                </button>
+              </div>
             </div>
             <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
               <table className="w-full text-xs">
@@ -641,7 +730,7 @@ export function InventoryAndPurchasingView({
                   {inventory.map((i) => (
                     <tr key={i.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
                       <td className="px-4 py-2.5 font-medium text-[#1F1713] dark:text-[#F5EFE6]">
-                        {i.product_name} <span className="text-[#6B5E53] dark:text-[#B5A89B] font-mono-num">({i.product_code})</span>
+                        {t(i.product_name)} <span className="text-[#6B5E53] dark:text-[#B5A89B] font-mono-num">({i.product_code})</span>
                       </td>
                       <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{i.warehouse_name}</td>
                       <td className="px-4 py-2.5 font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{i.batch_number}</td>
@@ -662,7 +751,7 @@ export function InventoryAndPurchasingView({
                 {movements.slice(0, 15).map((m) => (
                   <div key={m.id} className="py-2 flex items-center justify-between gap-2">
                     <div>
-                      <span className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{m.product_name}</span> · <span className="text-[#6B5E53] dark:text-[#B5A89B]">{m.movement_type} ({m.reference_id})</span>
+                      <span className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{t(m.product_name)}</span> · <span className="text-[#6B5E53] dark:text-[#B5A89B]">{m.movement_type} ({m.reference_id})</span>
                     </div>
                     <span className={`font-mono-num font-semibold ${m.qty_change >= 0 ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#B91C1C] dark:text-[#F87171]'}`}>
                       {m.qty_change >= 0 ? `+${m.qty_change}` : m.qty_change} {m.unit}
@@ -692,7 +781,7 @@ export function InventoryAndPurchasingView({
               <div>
                 <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Product')}</label>
                 <select value={trForm.productId} onChange={(e) => setTrForm({ ...trForm, productId: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                  {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  {products.map((p) => <option key={p.id} value={p.id}>{t(p.name)}</option>)}
                 </select>
               </div>
               <div>
@@ -724,7 +813,7 @@ export function InventoryAndPurchasingView({
                     <tr key={tr.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
                       <td className="px-4 py-2.5 font-mono-num font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{tr.transfer_no}</td>
                       <td className="px-4 py-2.5 text-[#1F1713] dark:text-[#F5EFE6]">{tr.from_warehouse} → {tr.to_warehouse}</td>
-                      <td className="px-4 py-2.5 text-[#1F1713] dark:text-[#F5EFE6]">{tr.product_name} ({tr.batch_number})</td>
+                      <td className="px-4 py-2.5 text-[#1F1713] dark:text-[#F5EFE6]">{t(tr.product_name)} ({tr.batch_number})</td>
                       <td className="px-4 py-2.5 text-right font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{tr.qty} {tr.unit}</td>
                       <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{tr.status}</td>
                       <td className="px-4 py-2.5 text-right">
@@ -747,7 +836,7 @@ export function InventoryAndPurchasingView({
                 {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
               </select>
               <select value={adjForm.productId} onChange={(e) => setAdjForm({ ...adjForm, productId: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                {products.map((p) => <option key={p.id} value={p.id}>{t(p.name)}</option>)}
               </select>
               <input placeholder={t('Batch')} value={adjForm.batchNumber} onChange={(e) => setAdjForm({ ...adjForm, batchNumber: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
               <select value={adjForm.reason} onChange={(e) => setAdjForm({ ...adjForm, reason: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
@@ -774,7 +863,7 @@ export function InventoryAndPurchasingView({
                   {adjustments.map((a) => (
                     <tr key={a.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
                       <td className="px-4 py-2.5 font-mono-num font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{a.adjustment_no}</td>
-                      <td className="px-4 py-2.5 text-[#1F1713] dark:text-[#F5EFE6]">{a.warehouse_name} · {a.product_name}</td>
+                      <td className="px-4 py-2.5 text-[#1F1713] dark:text-[#F5EFE6]">{a.warehouse_name} · {t(a.product_name)}</td>
                       <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{a.reason}</td>
                       <td className="px-4 py-2.5 text-right font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{a.qty_change} {a.unit}</td>
                       <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{a.status}</td>
@@ -849,7 +938,7 @@ export function InventoryAndPurchasingView({
                         }}
                         className="col-span-5 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
                       >
-                        {products.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.unit})</option>)}
+                        {products.map((p) => <option key={p.id} value={p.id}>{t(p.name)} ({p.unit})</option>)}
                       </select>
                       <input type="number" step="0.1" min="0.1" placeholder={t('Qty')} value={line.qtyOrdered} onChange={(e) => updatePoLine(idx, { qtyOrdered: e.target.value })} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
                       <input type="number" step="0.01" placeholder={t('Unit Cost')} value={line.unitCost} onChange={(e) => updatePoLine(idx, { unitCost: e.target.value })} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
@@ -957,7 +1046,7 @@ export function InventoryAndPurchasingView({
                             }}
                             className="col-span-5 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
                           >
-                            {products.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.unit})</option>)}
+                            {products.map((p) => <option key={p.id} value={p.id}>{t(p.name)} ({p.unit})</option>)}
                           </select>
                           <input type="number" step="0.1" min="0.1" placeholder={t('Qty')} value={line.qtyReceived} onChange={(e) => setDirectGrnItems(directGrnItems.map((x, i) => i === idx ? { ...x, qtyReceived: e.target.value } : x))} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
                           <input type="number" step="0.01" placeholder={t('Unit Cost')} value={line.unitCost} onChange={(e) => setDirectGrnItems(directGrnItems.map((x, i) => i === idx ? { ...x, unitCost: e.target.value } : x))} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
@@ -1005,7 +1094,7 @@ export function InventoryAndPurchasingView({
                         <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{po.supplier_name}</div>
                         {(po.items || []).length > 0 && (
                           <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
-                            {po.items.map((it: any) => `${it.product_name} × ${it.qty_ordered} ${it.unit}`).join(', ')}
+                            {po.items.map((it: any) => `${t(it.product_name)} × ${it.qty_ordered} ${it.unit}`).join(', ')}
                           </div>
                         )}
                       </td>
@@ -1069,7 +1158,7 @@ export function InventoryAndPurchasingView({
                         <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{g.supplier_name} <span className="text-[#6B5E53] dark:text-[#B5A89B] font-mono-num">({g.po_number})</span></div>
                         {(g.items || []).length > 0 && (
                           <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
-                            {g.items.map((it: any) => `${it.product_name} × ${it.qty_received || it.qty_ordered} ${it.unit}`).join(', ')}
+                            {g.items.map((it: any) => `${t(it.product_name)} × ${it.qty_received || it.qty_ordered} ${it.unit}`).join(', ')}
                           </div>
                         )}
                       </td>
@@ -1195,7 +1284,7 @@ export function InventoryAndPurchasingView({
                         >
                           {products.map((p) => (
                             <option key={p.id} value={p.id}>
-                              {p.name} ({p.unit}) — Avail: {getAvailableStockForWh(issForm.warehouseId, String(p.id))}
+                              {t(p.name)} ({p.unit}) — Avail: {getAvailableStockForWh(issForm.warehouseId, String(p.id))}
                             </option>
                           ))}
                         </select>
@@ -1259,7 +1348,7 @@ export function InventoryAndPurchasingView({
                         <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{iss.department_name} · <span className="text-[#6B5E53] dark:text-[#B5A89B]">{iss.recipient_name}</span></div>
                         {(iss.items || []).length > 0 && (
                           <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
-                            {iss.items.map((it: any) => `${it.product_name} × ${it.qty} ${it.unit}`).join(', ')}
+                            {iss.items.map((it: any) => `${t(it.product_name)} × ${it.qty} ${it.unit}`).join(', ')}
                           </div>
                         )}
                       </td>
@@ -1306,14 +1395,79 @@ export function InventoryAndPurchasingView({
 
         {mode === 'suppliers' && (
           <div className="space-y-5">
-            <div className="flex items-center justify-between bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
               <div>
                 <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Suppliers & Accounts Payable')}</h2>
                 <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Flour mills, dairy producers, patisserie importers, and invoice settlements</p>
               </div>
-              <button onClick={() => setShowSupModal(true)} className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg flex items-center gap-1.5">
-                <Plus className="w-3.5 h-3.5" /> {t('Add Supplier')}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const totalPayable = suppliers.reduce((s, sp) => s + Number(sp.balance || 0), 0);
+                    const openInvBal = invoices.reduce((s, inv) => s + Math.max(0, Number(inv.total_amount || 0) - Number(inv.paid_amount || 0)), 0);
+                    setPrintReport({
+                      reportKey: 'suppliers-payables-report',
+                      title: 'Suppliers & Accounts Payable Report',
+                      subtitle: 'Vendor Balances & Open Supplier Invoices',
+                      kpis: [
+                        { label: 'Active Suppliers', value: String(suppliers.length) },
+                        { label: 'Total Payable Balance', value: formatETB(totalPayable), tone: 'negative' },
+                        { label: 'Open Invoice Balance', value: formatETB(openInvBal), tone: 'accent' },
+                      ],
+                      sections: [
+                        {
+                          title: 'Suppliers Directory & Balances',
+                          columns: [
+                            { key: 'code', label: 'Code' },
+                            { key: 'name', label: 'Supplier Name' },
+                            { key: 'contact', label: 'Contact' },
+                            { key: 'terms', label: 'Terms' },
+                            { key: 'bal', label: 'Payable Balance', align: 'right' },
+                          ],
+                          rows: suppliers.map((s) => ({
+                            code: s.code,
+                            name: s.name,
+                            contact: `${s.contact_person || ''} ${s.phone || ''}`.trim() || '—',
+                            terms: s.payment_terms || 'Net 30',
+                            bal: formatETB(s.balance),
+                          })),
+                          totalsRow: {
+                            code: 'TOTAL',
+                            name: `${suppliers.length} suppliers`,
+                            contact: '',
+                            terms: '',
+                            bal: formatETB(totalPayable),
+                          },
+                        },
+                        {
+                          title: 'Open Supplier Invoices',
+                          columns: [
+                            { key: 'no', label: 'Invoice #' },
+                            { key: 'sup', label: 'Supplier' },
+                            { key: 'due', label: 'Due Date' },
+                            { key: 'tot', label: 'Total', align: 'right' },
+                            { key: 'bal', label: 'Balance', align: 'right' },
+                          ],
+                          rows: invoices.map((inv) => ({
+                            no: inv.invoice_no,
+                            sup: inv.supplier_name,
+                            due: inv.due_date,
+                            tot: formatETB(inv.total_amount),
+                            bal: formatETB(Number(inv.total_amount || 0) - Number(inv.paid_amount || 0)),
+                          })),
+                        },
+                      ],
+                    });
+                  }}
+                  className="px-3 py-2 text-xs font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg flex items-center gap-1.5"
+                >
+                  <Printer className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Print Preview')}
+                </button>
+                <button onClick={() => setShowSupModal(true)} className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg flex items-center gap-1.5">
+                  <Plus className="w-3.5 h-3.5" /> {t('Add Supplier')}
+                </button>
+              </div>
             </div>
             <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
               <table className="w-full text-xs">
@@ -1409,6 +1563,13 @@ export function InventoryAndPurchasingView({
           onClose={() => setPdfModalDoc(null)}
         />
       )}
+
+      <ReportPrintModal
+        report={printReport}
+        shop={shopInfo}
+        userName={user.full_name}
+        onClose={() => setPrintReport(null)}
+      />
     </>
   );
 }

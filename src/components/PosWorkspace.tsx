@@ -1,9 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Search, ScanBarcode, Trash2, Plus, Minus, CreditCard, X, ReceiptText } from 'lucide-react';
+import { Search, ScanBarcode, Trash2, Plus, Minus, CreditCard, X, ReceiptText, FileSpreadsheet, UserCheck, Camera } from 'lucide-react';
 import { apiFetch } from '../api.ts';
-import { usePreferences } from '../i18n.tsx';
+import { getAmharicName, usePreferences } from '../i18n.tsx';
 import { formatETB, type AuthUser } from '../types.ts';
+import { extractShopInfo, type ShopHeaderInfo } from '../utils/orderPdf.ts';
+import type { PrintableReportConfig } from '../utils/reportPdf.ts';
 import { ReceiptBillSlip, normalizeTransactionToSlip, type BillSlipData } from './ReceiptBillSlip.tsx';
+import { PosReportsModal } from './PosReportsModal.tsx';
+import { ReportPrintModal } from './ReportPrintModal.tsx';
+import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
 
 interface PosWorkspaceProps {
   user: AuthUser;
@@ -22,7 +27,7 @@ interface CartItem {
 }
 
 export function PosWorkspace({ user }: PosWorkspaceProps) {
-  const { t } = usePreferences();
+  const { t, lang } = usePreferences();
   const [branchId, setBranchId] = useState(user.branch_id);
   const [branches, setBranches] = useState<any[]>([]);
   const [catalog, setCatalog] = useState<any[]>([]);
@@ -48,21 +53,43 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
   const [slipMode, setSlipMode] = useState<'draft' | 'receipt'>('receipt');
   const [shiftModal, setShiftModal] = useState<'open' | 'close' | null>(null);
   const [shiftCash, setShiftCash] = useState('5000');
+  const [shiftStaffId, setShiftStaffId] = useState<string>(String(user.id));
+  const [shiftCashierEmpId, setShiftCashierEmpId] = useState<string>('');
+  const [cashierEmployees, setCashierEmployees] = useState<any[]>([]);
+  const [selectedCashierEmpId, setSelectedCashierEmpId] = useState<string>('');
+  const [openShifts, setOpenShifts] = useState<any[]>([]);
+  const [staffList, setStaffList] = useState<any[]>([]);
+  const [reportsOpen, setReportsOpen] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [printReport, setPrintReport] = useState<PrintableReportConfig | null>(null);
+  const [shopInfo, setShopInfo] = useState<ShopHeaderInfo>(() => extractShopInfo({}));
   const [weightPrompt, setWeightPrompt] = useState<any>(null);
   const [weightVal, setWeightVal] = useState('1.0');
 
   const barcodeRef = useRef<HTMLInputElement | null>(null);
 
-  const loadCatalog = async (bId: number, preserveSelectedReceipt = false) => {
+  const loadCatalog = async (bId: number, preserveSelectedReceipt = false, empIdOverride?: string) => {
+    const targetEmpId = empIdOverride !== undefined ? empIdOverride : selectedCashierEmpId;
+    const empQs = targetEmpId ? `&cashierEmployeeId=${encodeURIComponent(targetEmpId)}` : '';
     const [res, salesList] = await Promise.all([
-      apiFetch(`/api/pos/catalog?branchId=${bId}`),
+      apiFetch(`/api/pos/catalog?branchId=${bId}${empQs}`),
       apiFetch(`/api/sales?branchId=${bId}`).catch(() => []),
     ]);
+    const cashiersList: any[] = res.cashierEmployees || [];
     setCatalog(res.products || []);
     setCategories(res.categories || []);
     setCustomers(res.customers || []);
+    setCashierEmployees(cashiersList);
     setActiveShift(res.activeShift || null);
+    setOpenShifts(res.openShifts || []);
+    setStaffList(res.staffList || []);
     setWarehouseId(res.warehouseId || 1);
+
+    if (!targetEmpId && cashiersList.length > 0) {
+      const firstId = String(cashiersList[0].id);
+      setSelectedCashierEmpId(firstId);
+      setShiftCashierEmpId(firstId);
+    }
 
     const normalized = (Array.isArray(salesList) ? salesList : [])
       .slice(0, 20)
@@ -75,6 +102,9 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
 
   useEffect(() => {
     apiFetch('/api/branches').then(setBranches).catch(() => {});
+    apiFetch('/api/settings')
+      .then((s) => setShopInfo(extractShopInfo(s)))
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -122,17 +152,37 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
     setMessage(null);
   };
 
-  const handleBarcodeSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const val = barcodeInput.trim();
-    if (!val) return;
+  const processBarcodeValue = (rawVal: string): { ok: boolean; product?: any; message: string } => {
+    const val = rawVal.trim();
+    if (!val) {
+      return { ok: false, message: 'No barcode entered.' };
+    }
     const found = catalog.find(
       (p) => p.barcode.toLowerCase() === val.toLowerCase() || p.code.toLowerCase() === val.toLowerCase()
     );
     if (!found) {
-      setMessage({ type: 'err', text: `No saleable product matched barcode "${val}".` });
-    } else {
-      addToCart(found, 1);
+      const msg = `No saleable product matched barcode "${val}".`;
+      setMessage({ type: 'err', text: msg });
+      return { ok: false, message: msg };
+    }
+    if (found.branch_stock <= 0) {
+      const msg = `${found.name} is out of stock at this branch.`;
+      setMessage({ type: 'err', text: msg });
+      return { ok: false, product: found, message: msg };
+    }
+    addToCart(found, 1);
+    return { ok: true, product: found, message: `Added ${found.name} (${found.selling_price.toLocaleString()} ETB) to order.` };
+  };
+
+  const handleBarcodeSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const val = barcodeInput.trim();
+    if (!val) {
+      setScannerOpen(true);
+      return;
+    }
+    const res = processBarcodeValue(val);
+    if (res.ok) {
       setBarcodeInput('');
     }
   };
@@ -142,9 +192,13 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
   const grandTotal = Math.max(0, subtotal - discountAmount + taxTotal);
 
   const activeBranchName =
-    branches.find((b) => b.id === branchId)?.name || user.branch_name || 'Gambella';
+    branches.find((b) => b.id === branchId)?.name || user.branch_name || 'FBP Gonder Sefer';
   const activeCustomerName =
     customers.find((c) => c.id === customerId)?.name || 'Walk-in Guest';
+  const selectedCashierEmp =
+    cashierEmployees.find((e) => String(e.id) === selectedCashierEmpId) || null;
+  const activeCashierDisplayName =
+    selectedCashierEmp?.full_name || activeShift?.cashier_name || user.full_name;
 
   const handleCheckout = async () => {
     if (cart.length === 0) return;
@@ -156,6 +210,7 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
           branchId,
           warehouseId,
           customerId,
+          cashierEmployeeId: selectedCashierEmpId ? Number(selectedCashierEmpId) : null,
           items: cart.map((i) => ({ productId: i.productId, qty: i.qty })),
           discountAmount,
           paymentMethod,
@@ -167,7 +222,7 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
         { ...res.transaction, items: res.items },
         {
           branchName: activeBranchName,
-          cashierName: user.full_name,
+          cashierName: res.transaction?.cashier_name || activeCashierDisplayName,
           customerName: activeCustomerName,
         }
       );
@@ -191,18 +246,26 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
     e.preventDefault();
     try {
       if (shiftModal === 'open') {
+        const chosenEmpId = shiftCashierEmpId || selectedCashierEmpId;
         await apiFetch('/api/pos/shifts/open', {
           method: 'POST',
-          body: JSON.stringify({ branchId, openingCash: Number(shiftCash) }),
+          body: JSON.stringify({
+            branchId,
+            openingCash: Number(shiftCash),
+            cashierId: user.role_slug === 'pos_cashier' ? user.id : Number(shiftStaffId || user.id),
+            cashierEmployeeId: chosenEmpId ? Number(chosenEmpId) : null,
+          }),
         });
+        if (chosenEmpId) setSelectedCashierEmpId(chosenEmpId);
+        await loadCatalog(branchId, true, chosenEmpId);
       } else if (shiftModal === 'close' && activeShift) {
         await apiFetch(`/api/pos/shifts/${activeShift.id}/close`, {
           method: 'POST',
           body: JSON.stringify({ countedCash: Number(shiftCash) }),
         });
+        await loadCatalog(branchId, true);
       }
       setShiftModal(null);
-      await loadCatalog(branchId, true);
     } catch (err: any) {
       setMessage({ type: 'err', text: err.message });
     }
@@ -211,7 +274,8 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
   const filtered = catalog.filter((p) => {
     const matchCat = selectedCat === 'all' || p.category_id === selectedCat;
     const q = search.trim().toLowerCase();
-    const matchQ = !q || p.name.toLowerCase().includes(q) || p.code.toLowerCase().includes(q) || p.barcode.toLowerCase().includes(q);
+    const amName = (getAmharicName(p.name) || '').toLowerCase();
+    const matchQ = !q || p.name.toLowerCase().includes(q) || amName.includes(q) || p.code.toLowerCase().includes(q) || p.barcode.toLowerCase().includes(q);
     return matchCat && matchQ;
   });
 
@@ -221,7 +285,7 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
           receiptNo: 'DRAFT-PREVIEW',
           status: 'Draft',
           branchName: activeBranchName,
-          cashierName: user.full_name,
+          cashierName: activeCashierDisplayName,
           customerName: activeCustomerName,
           timestamp: new Date().toLocaleString(),
           paymentMethod,
@@ -254,20 +318,56 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
     <div className="space-y-4">
       {/* Top Shift & Scanner Strip */}
       <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 no-print">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <select
+            aria-label="Select Branch"
             value={branchId}
             onChange={(e) => setBranchId(Number(e.target.value))}
-            className="px-3 py-2 text-xs font-medium bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+            className="px-3 py-2 text-xs font-semibold bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
           >
             {branches.map((b) => (
               <option key={b.id} value={b.id}>{b.name}</option>
             ))}
           </select>
+
+          <div className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+            <UserCheck className="w-3.5 h-3.5 text-[#B47B2B] shrink-0" />
+            <span className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] font-medium">{t('Cashier')}:</span>
+            <select
+              aria-label="Select Cashier Name"
+              value={selectedCashierEmpId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setSelectedCashierEmpId(nextId);
+                setShiftCashierEmpId(nextId);
+                loadCatalog(branchId, true, nextId).catch((err) => setMessage({ type: 'err', text: err.message }));
+              }}
+              className="bg-transparent text-xs font-semibold text-[#1F1713] dark:text-[#F5EFE6] focus:outline-none"
+            >
+              {cashierEmployees.length === 0 ? (
+                <option value="">{user.full_name}</option>
+              ) : (
+                cashierEmployees.map((emp) => (
+                  <option key={emp.id} value={String(emp.id)}>
+                    {lang === 'am' && emp.full_name_am ? emp.full_name_am : emp.full_name}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
           {activeShift ? (
-            <div className="flex items-center gap-3 text-xs">
-              <span className="text-[#15803D] dark:text-[#4ADE80] font-semibold">{t('Shift Open')} · {activeShift.shift_no}</span>
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
+              <span className="text-[#15803D] dark:text-[#4ADE80] font-semibold">
+                {t('Shift Open')} · {activeShift.shift_no}
+                {activeShift.cashier_name ? ` (${activeShift.cashier_name})` : ''}
+              </span>
               <span className="text-[#6B5E53] dark:text-[#B5A89B] font-mono-num">{formatETB(activeShift.expected_cash)}</span>
+              {openShifts.length > 1 && (
+                <span className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                  · {openShifts.length} {t('Active Staff Shifts')}
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => { setShiftCash(String(activeShift.expected_cash)); setShiftModal('close'); }}
@@ -275,19 +375,44 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
               >
                 {t('Close & Reconcile Shift')}
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShiftCash('5000');
+                  setShiftStaffId(String(user.id));
+                  setShiftCashierEmpId(selectedCashierEmpId || (cashierEmployees[0] ? String(cashierEmployees[0].id) : ''));
+                  setShiftModal('open');
+                }}
+                className="px-2.5 py-1.5 border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg font-medium text-[#6B5E53] dark:text-[#B5A89B]"
+              >
+                + {t('Open Staff Shift')}
+              </button>
             </div>
           ) : (
             <button
               type="button"
-              onClick={() => { setShiftCash('5000'); setShiftModal('open'); }}
+              onClick={() => {
+                setShiftCash('5000');
+                setShiftStaffId(String(user.id));
+                setShiftCashierEmpId(selectedCashierEmpId || (cashierEmployees[0] ? String(cashierEmployees[0].id) : ''));
+                setShiftModal('open');
+              }}
               className="px-3 py-1.5 bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg text-xs font-medium"
             >
               {t('Open Cashier Shift')}
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setReportsOpen(true)}
+            className="px-3 py-1.5 bg-[#FAF8F5] dark:bg-[#241C17] border border-[#B47B2B]/60 hover:border-[#B47B2B] text-[#4A2C1D] dark:text-[#E5B966] rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-[#B47B2B]" />
+            <span>{t('Daily Sales / X & Z Reports')}</span>
+          </button>
         </div>
 
-        <form onSubmit={handleBarcodeSubmit} className="flex items-center gap-2">
+        <form onSubmit={handleBarcodeSubmit} className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <ScanBarcode className="w-4 h-4 text-[#B47B2B] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -296,11 +421,23 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
               value={barcodeInput}
               onChange={(e) => setBarcodeInput(e.target.value)}
               placeholder={t('Scan EAN-13 / Code-128 & press Enter')}
-              className="pl-9 pr-3 py-2 w-64 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg focus:outline-none focus:border-[#B47B2B] font-mono-num"
+              className="pl-9 pr-3 py-2 w-60 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg focus:outline-none focus:border-[#B47B2B] font-mono-num"
             />
           </div>
-          <button type="submit" className="px-3 py-2 text-xs font-medium bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg">
+          <button
+            type="submit"
+            title={t('Add typed barcode or open 1D Barcode Scanner')}
+            className="px-3 py-2 text-xs font-medium bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg"
+          >
             {t('Add')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setScannerOpen(true)}
+            className="px-3 py-2 text-xs font-semibold bg-[#4A2C1D] dark:bg-[#B47B2B] hover:bg-[#382115] dark:hover:bg-[#9C6820] text-white rounded-lg inline-flex items-center gap-1.5 transition-colors"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            <span>{t('1D Barcode Scanner')}</span>
           </button>
         </form>
       </div>
@@ -344,7 +481,7 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
                       : 'bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] text-[#1F1713] dark:text-[#F5EFE6]'
                   }`}
                 >
-                  {c.name}
+                  {t(c.name)}
                 </button>
               ))}
             </div>
@@ -378,13 +515,13 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
                     />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center text-xs text-[#6B5E53] dark:text-[#B5A89B] font-medium px-3 text-center">
-                      {p.category_name}
+                      {t(p.category_name)}
                     </div>
                   )}
                 </div>
                 <div className="p-3 flex-1 flex flex-col justify-between">
                   <div>
-                    <div className="text-xs font-semibold text-[#1F1713] dark:text-[#F5EFE6] line-clamp-2">{p.name}</div>
+                    <div className="text-xs font-semibold text-[#1F1713] dark:text-[#F5EFE6] line-clamp-2">{t(p.name)}</div>
                     <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5 font-mono-num">
                       {p.code} · {p.branch_stock} {p.unit}
                     </div>
@@ -445,7 +582,7 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
                 cart.map((item) => (
                   <div key={item.productId} className="py-2 flex items-center justify-between gap-2">
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold text-[#1F1713] dark:text-[#F5EFE6] truncate">{item.name}</div>
+                      <div className="text-xs font-semibold text-[#1F1713] dark:text-[#F5EFE6] truncate">{t(item.name)}</div>
                       <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] font-mono-num">
                         {item.unitPrice.toLocaleString()} ETB × {item.qty} {item.unit}
                       </div>
@@ -700,6 +837,42 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
             <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
               {shiftModal === 'open' ? t('Open Cashier Shift') : t('Close & Reconcile Shift')}
             </h3>
+            {shiftModal === 'open' && cashierEmployees.length > 0 && (
+              <div>
+                <label className="block text-xs text-[#6B5E53] dark:text-[#B5A89B] mb-1">
+                  {t('Cashier Name (Employee List)')}
+                </label>
+                <select
+                  value={shiftCashierEmpId}
+                  onChange={(e) => setShiftCashierEmpId(e.target.value)}
+                  className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-xs bg-[#FAF8F5] dark:bg-[#241C17]"
+                >
+                  {cashierEmployees.map((emp) => (
+                    <option key={emp.id} value={String(emp.id)}>
+                      {lang === 'am' && emp.full_name_am ? emp.full_name_am : emp.full_name} ({emp.emp_code} · {t(emp.position)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {shiftModal === 'open' && cashierEmployees.length === 0 && user.role_slug !== 'pos_cashier' && staffList.length > 0 && (
+              <div>
+                <label className="block text-xs text-[#6B5E53] dark:text-[#B5A89B] mb-1">
+                  {t('Assign Staff / Salesperson')}
+                </label>
+                <select
+                  value={shiftStaffId}
+                  onChange={(e) => setShiftStaffId(e.target.value)}
+                  className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-xs bg-[#FAF8F5] dark:bg-[#241C17]"
+                >
+                  {staffList.map((st) => (
+                    <option key={st.id} value={String(st.id)}>
+                      {st.full_name} ({st.role_name})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div>
               <label className="block text-xs text-[#6B5E53] dark:text-[#B5A89B] mb-1">
                 {shiftModal === 'open' ? 'Opening Cash Drawer Float (ETB)' : 'Counted Cash in Drawer (ETB)'}
@@ -719,6 +892,37 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
           </form>
         </div>
       )}
+
+      {/* POS Daily Sales Report, X-Report & Z-Report Modal */}
+      <PosReportsModal
+        open={reportsOpen}
+        onClose={() => setReportsOpen(false)}
+        branchId={branchId}
+        branchName={activeBranchName}
+        user={user}
+        shop={shopInfo}
+        activeShift={activeShift}
+        onShiftChanged={() => {
+          loadCatalog(branchId, true).catch(() => {});
+        }}
+        onPrintReport={(report) => setPrintReport(report)}
+      />
+
+      {/* Live Print Preview & Connected Printer Selector Modal */}
+      <ReportPrintModal
+        report={printReport}
+        shop={shopInfo}
+        userName={user.full_name}
+        onClose={() => setPrintReport(null)}
+      />
+
+      {/* 1D Barcode Scanner Modal */}
+      <BarcodeScannerModal
+        open={scannerOpen}
+        products={catalog}
+        onClose={() => setScannerOpen(false)}
+        onDetected={(code) => processBarcodeValue(code)}
+      />
     </div>
   );
 }

@@ -12,18 +12,22 @@ import {
   Filler,
 } from 'chart.js';
 import { Line, Doughnut } from 'react-chartjs-2';
-import { AlertTriangle, Calendar, ArrowUpRight } from 'lucide-react';
+import { AlertTriangle, Calendar, ArrowUpRight, Printer } from 'lucide-react';
 import { apiFetch } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import { formatETB, type PageId } from '../types.ts';
+import { extractShopInfo, type ShopHeaderInfo } from '../utils/orderPdf.ts';
+import type { PrintableReportConfig } from '../utils/reportPdf.ts';
+import { ReportPrintModal } from './ReportPrintModal.tsx';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, ArcElement, Tooltip, Legend, Filler);
 
 interface DashboardViewProps {
   onNavigate: (page: PageId) => void;
+  userName?: string;
 }
 
-export function DashboardView({ onNavigate }: DashboardViewProps) {
+export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
   const { theme, t } = usePreferences();
   const isDark = theme === 'dark';
 
@@ -33,9 +37,12 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
   const [branches, setBranches] = useState<any[]>([]);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [shopInfo, setShopInfo] = useState<ShopHeaderInfo>(() => extractShopInfo({}));
+  const [printReport, setPrintReport] = useState<PrintableReportConfig | null>(null);
 
   useEffect(() => {
     apiFetch('/api/branches').then(setBranches).catch(() => {});
+    apiFetch('/api/settings').then((cfg) => setShopInfo(extractShopInfo(cfg || {}))).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -73,7 +80,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
   };
 
   const invChartData = {
-    labels: (data?.inventoryMovementChart || []).slice(0, 6).map((c: any) => c.category),
+    labels: (data?.inventoryMovementChart || []).slice(0, 6).map((c: any) => t(c.category)),
     datasets: [
       {
         data: (data?.inventoryMovementChart || []).slice(0, 6).map((c: any) => c.value),
@@ -112,6 +119,94 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
             <span>-</span>
             <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="bg-transparent text-xs focus:outline-none dark:text-[#F5EFE6]" />
           </div>
+          <button
+            type="button"
+            disabled={!data}
+            onClick={() => {
+              const branchLabel =
+                branchId === 'all'
+                  ? 'All Branches (Consolidated)'
+                  : branches.find((b) => String(b.id) === String(branchId))?.name || `Branch ${branchId}`;
+              setPrintReport({
+                reportKey: 'executive-operations-summary',
+                title: 'Executive Operations Summary Report',
+                subtitle: `${branchLabel} · Period: ${dateFrom} to ${dateTo}`,
+                defaultOrientation: 'portrait',
+                meta: [
+                  { label: 'Branch Scope', value: branchLabel },
+                  { label: 'Date Range', value: `${dateFrom} to ${dateTo}` },
+                ],
+                kpis: [
+                  { label: "Today's Total Sales", value: formatETB(k.todaySales), tone: 'positive' },
+                  { label: 'Daily Kitchen Expense', value: formatETB(k.todayKitchenExpense), tone: 'accent' },
+                  { label: 'Net Profit', value: formatETB(k.netProfit), tone: Number(k.netProfit || 0) >= 0 ? 'positive' : 'negative' },
+                  { label: 'Cash & Bank', value: formatETB(k.cashBankBalance), tone: 'accent' },
+                ],
+                sections: [
+                  {
+                    title: 'Financial & Operational KPIs',
+                    columns: [
+                      { key: 'metric', label: 'Indicator' },
+                      { key: 'detail', label: 'Details' },
+                      { key: 'amount', label: 'Value (ETB)', align: 'right' },
+                    ],
+                    rows: [
+                      { metric: "Today's Total Sales", detail: `${k.todayTransactions || 0} receipts`, amount: formatETB(k.todaySales) },
+                      { metric: 'Period Kitchen Expense', detail: `${k.todayKitchenEntries || 0} today logs`, amount: formatETB(k.periodKitchenExpense) },
+                      { metric: 'Monthly Sales', detail: 'Incl. VAT & corporate', amount: formatETB(k.monthSales) },
+                      { metric: 'Gross Profit', detail: 'Net sales minus COGS', amount: formatETB(k.grossProfit) },
+                      { metric: 'Net Profit', detail: `After ${formatETB(k.totalExpenses)} expenses`, amount: formatETB(k.netProfit) },
+                      { metric: 'Cash & Bank Balances', detail: 'Cash, CBE, Dashen & Telebirr', amount: formatETB(k.cashBankBalance) },
+                      { metric: 'Current Inventory Valuation', detail: 'FIFO warehouse valuation', amount: formatETB(k.inventoryValue) },
+                      { metric: 'Receivables / Payables', detail: `Payable: ${formatETB(k.supplierBalances)}`, amount: formatETB(k.customerBalances) },
+                    ],
+                  },
+                  {
+                    title: 'Daily Sales Performance Trend',
+                    columns: [
+                      { key: 'day', label: 'Date' },
+                      { key: 'revenue', label: 'Daily Revenue (ETB)', align: 'right' },
+                    ],
+                    rows: (data?.salesChart || []).map((r: any) => ({
+                      day: r.day,
+                      revenue: formatETB(r.revenue),
+                    })),
+                  },
+                  {
+                    title: 'Top Selling Products',
+                    columns: [
+                      { key: 'name', label: 'Product' },
+                      { key: 'qty', label: 'Units Sold', align: 'right' },
+                      { key: 'rev', label: 'Revenue (ETB)', align: 'right' },
+                    ],
+                    rows: (data?.bestSellers || []).map((b: any) => ({
+                      name: t(b.name),
+                      qty: b.total_qty,
+                      rev: formatETB(b.total_revenue),
+                    })),
+                  },
+                  {
+                    title: 'Daily Kitchen Material Consumption',
+                    columns: [
+                      { key: 'date', label: 'Date / Log #' },
+                      { key: 'section', label: 'Section & Staff' },
+                      { key: 'items', label: 'Materials Used' },
+                      { key: 'cost', label: 'Expense (ETB)', align: 'right' },
+                    ],
+                    rows: (data?.dailyKitchenConsumptions || []).map((kc: any) => ({
+                      date: `${kc.consumption_date} (${kc.consumption_no})`,
+                      section: `${kc.kitchen_section} · ${kc.recorded_by_name}`,
+                      items: kc.items_summary || `${kc.item_count} items`,
+                      cost: formatETB(kc.total_cost),
+                    })),
+                  },
+                ],
+              });
+            }}
+            className="px-3.5 py-1.5 text-xs font-medium bg-[#4A2C1D] hover:bg-[#3A2216] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg inline-flex items-center gap-1.5 disabled:opacity-50"
+          >
+            <Printer className="w-3.5 h-3.5" /> {t('Print Executive Summary')}
+          </button>
         </div>
       </div>
 
@@ -223,7 +318,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
             {(data?.expiringProducts || []).slice(0, 3).map((ex: any) => (
               <div key={`exp-${ex.id}`} className="py-2.5 flex items-center justify-between gap-2">
                 <div>
-                  <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{ex.name}</div>
+                  <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{t(ex.name)}</div>
                   <div className="text-[#B91C1C] dark:text-[#F87171]">Expires {ex.expiry_date} · Batch {ex.batch_number}</div>
                 </div>
                 <span className="font-mono-num font-semibold text-[#1F1713] dark:text-[#F5EFE6] whitespace-nowrap">{ex.qty_on_hand} {ex.unit}</span>
@@ -232,7 +327,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
             {(data?.lowStockAlerts || []).slice(0, 3).map((ls: any) => (
               <div key={`ls-${ls.id}`} className="py-2.5 flex items-center justify-between gap-2">
                 <div>
-                  <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{ls.name}</div>
+                  <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{t(ls.name)}</div>
                   <div className="text-[#B45309] dark:text-[#FBBF24]">Low stock · Reorder at {ls.reorder_level} {ls.unit}</div>
                 </div>
                 <span className="font-mono-num font-semibold text-[#B45309] dark:text-[#FBBF24] whitespace-nowrap">{ls.qty_on_hand} {ls.unit}</span>
@@ -251,7 +346,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
             {(data?.bestSellers || []).slice(0, 4).map((b: any) => (
               <div key={b.id} className="py-2.5 flex items-center justify-between gap-2">
                 <div>
-                  <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{b.name}</div>
+                  <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{t(b.name)}</div>
                   <div className="text-[#6B5E53] dark:text-[#B5A89B]">{b.total_qty} units sold</div>
                 </div>
                 <span className="font-mono-num font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{formatETB(b.total_revenue)}</span>
@@ -261,7 +356,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
               <div className="text-[11px] font-semibold text-[#6B5E53] dark:text-[#B5A89B] mb-1.5">{t("Today's Bake Schedule")}</div>
               {(data?.dailyProduction || []).slice(0, 3).map((p: any) => (
                 <div key={p.order_no} className="flex items-center justify-between py-1">
-                  <span className="text-[#1F1713] dark:text-[#F5EFE6] truncate">{p.product_name}</span>
+                  <span className="text-[#1F1713] dark:text-[#F5EFE6] truncate">{t(p.product_name)}</span>
                   <span className="font-mono-num text-[#4A2C1D] dark:text-[#E5B966] whitespace-nowrap">{p.actual_qty || p.planned_qty} pcs · {p.status}</span>
                 </div>
               ))}
@@ -381,7 +476,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
                 return (
                   <div key={`${mat.id}-${mat.unit}`} className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-[#1F1713] dark:text-[#F5EFE6] truncate">{mat.product_name}</span>
+                      <span className="font-medium text-[#1F1713] dark:text-[#F5EFE6] truncate">{t(mat.product_name)}</span>
                       <span className="font-mono-num font-semibold text-[#4A2C1D] dark:text-[#E5B966] whitespace-nowrap">{formatETB(mat.total_cost)}</span>
                     </div>
                     <div className="flex items-center justify-between text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
@@ -398,6 +493,12 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
           )}
         </div>
       </div>
+      <ReportPrintModal
+        report={printReport}
+        shop={shopInfo}
+        userName={userName}
+        onClose={() => setPrintReport(null)}
+      />
     </div>
   );
 }

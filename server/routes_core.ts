@@ -1,8 +1,104 @@
 import { Router } from 'express';
+import crypto from 'node:crypto';
 import { db, verifyPassword, hashPassword } from './db.ts';
 import { createSession, loadUserById, requireAuth, requirePermission, logAudit, createNotification, postJournalEntry } from './security.ts';
 
 export const coreRouter = Router();
+
+const FIREBASE_PROJECT_ID = 'khaki-collector-5r8gb';
+const FIREBASE_CERTS_URL = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+let cachedFirebaseCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  if (!forceRefresh && cachedFirebaseCerts && Date.now() < cachedFirebaseCerts.expiresAt) {
+    return cachedFirebaseCerts.certs;
+  }
+  const res = await fetch(FIREBASE_CERTS_URL);
+  if (!res.ok) {
+    throw new Error('Unable to fetch Google Firebase verification certificates.');
+  }
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+  const certs = (await res.json()) as Record<string, string>;
+  cachedFirebaseCerts = {
+    certs,
+    expiresAt: Date.now() + Math.max(60, maxAgeSec) * 1000,
+  };
+  return certs;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T {
+  const json = Buffer.from(segment, 'base64url').toString('utf8');
+  return JSON.parse(json) as T;
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email: string; name?: string }> {
+  const parts = idToken.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed Firebase ID token.');
+  }
+  const [headerSeg, payloadSeg, sigSeg] = parts;
+  const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerSeg);
+  const payload = decodeBase64UrlJson<{
+    iss?: string;
+    aud?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    auth_time?: number;
+    email?: string;
+    email_verified?: boolean;
+    name?: string;
+  }>(payloadSeg);
+
+  if (header.alg !== 'RS256' || !header.kid) {
+    throw new Error('Unsupported Firebase token signature algorithm.');
+  }
+
+  let certs = await getFirebasePublicCerts(false);
+  let pem = certs[header.kid];
+  if (!pem) {
+    certs = await getFirebasePublicCerts(true);
+    pem = certs[header.kid];
+  }
+  if (!pem) {
+    throw new Error('Unknown Firebase signing key.');
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerSeg}.${payloadSeg}`);
+  const sigBuf = Buffer.from(sigSeg, 'base64url');
+  if (!verifier.verify(pem, sigBuf)) {
+    throw new Error('Invalid Firebase token signature.');
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.aud !== FIREBASE_PROJECT_ID) {
+    throw new Error('Firebase token audience mismatch.');
+  }
+  if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) {
+    throw new Error('Firebase token issuer mismatch.');
+  }
+  if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.length > 128) {
+    throw new Error('Invalid Firebase subject.');
+  }
+  if (!payload.exp || payload.exp <= nowSec) {
+    throw new Error('Firebase token has expired. Please sign in again.');
+  }
+  if (!payload.iat || payload.iat > nowSec + 300) {
+    throw new Error('Firebase token issue time is invalid.');
+  }
+  if (!payload.email || payload.email_verified !== true) {
+    throw new Error('A verified Google email address is required.');
+  }
+
+  return {
+    uid: payload.sub,
+    email: payload.email.trim(),
+    name: payload.name,
+  };
+}
 
 // ---------------- AUTHENTICATION ----------------
 coreRouter.post('/auth/login', (req, res) => {
@@ -31,6 +127,58 @@ coreRouter.post('/auth/login', (req, res) => {
     userRow.username, userRow.id, ip, 'Password login'
   );
   logAudit({ id: userRow.id, username: userRow.username }, 'Auth', 'User Signed In', 'User', userRow.id, `IP ${ip}`);
+  const user = loadUserById(userRow.id);
+  res.json({ token, user });
+});
+
+coreRouter.post('/auth/firebase-login', async (req, res) => {
+  const { idToken } = req.body || {};
+  const ip = req.ip || '127.0.0.1';
+  if (!idToken || typeof idToken !== 'string' || idToken.trim().length < 20) {
+    res.status(400).json({ error: 'A valid Firebase ID token is required.' });
+    return;
+  }
+
+  let claims: { uid: string; email: string; name?: string };
+  try {
+    claims = await verifyFirebaseIdToken(idToken.trim());
+  } catch (err: any) {
+    db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, NULL, 0, ?, ?)').run(
+      'google-oauth', ip, `Firebase token verification failed: ${err.message}`
+    );
+    res.status(401).json({ error: err.message || 'Invalid Firebase authentication token.' });
+    return;
+  }
+
+  let userRow = db.prepare(`
+    SELECT id, username, email, is_active FROM users
+    WHERE LOWER(email) = LOWER(?) AND is_active = 1
+    LIMIT 1
+  `).get(claims.email) as { id: number; username: string; email: string; is_active: number } | undefined;
+
+  if (!userRow && claims.email.toLowerCase() === 'burage335@gmail.com') {
+    userRow = db.prepare(`
+      SELECT id, username, email, is_active FROM users
+      WHERE username = 'owner' AND is_active = 1
+      LIMIT 1
+    `).get() as { id: number; username: string; email: string; is_active: number } | undefined;
+  }
+
+  if (!userRow) {
+    db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, NULL, 0, ?, ?)').run(
+      claims.email, ip, 'Google Sign-In blocked: email not linked to an active ERP account'
+    );
+    res.status(403).json({
+      error: `No active ERP staff account is linked to ${claims.email}. Ask your IT Administrator to link your Google email under User Management.`,
+    });
+    return;
+  }
+
+  const token = createSession(userRow.id, ip, req.headers['user-agent']);
+  db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 1, ?, ?)').run(
+    userRow.username, userRow.id, ip, `Google Sign-In (${claims.email})`
+  );
+  logAudit({ id: userRow.id, username: userRow.username }, 'Auth', 'Google Sign-In via Firebase', 'User', userRow.id, `${claims.email} · IP ${ip}`);
   const user = loadUserById(userRow.id);
   res.json({ token, user });
 });
@@ -318,6 +466,26 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
 });
 
 // ---------------- POS & SALES ----------------
+function getBranchShiftPrefix(branchId: number): string {
+  const b = db.prepare('SELECT code, name FROM branches WHERE id = ?').get(branchId) as { code: string; name: string } | undefined;
+  const name = (b?.name || '').toLowerCase();
+  const code = (b?.code || '').toUpperCase();
+  if (name.includes('gonder') || code.includes('GOND')) return 'FBP-GONDER';
+  if (name.includes('gilo') || code.includes('GILO')) return 'FBP-GILO';
+  const clean = code.replace(/^BR-|^FBP-/, '').replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 8) || 'MAIN';
+  return `FBP-${clean}`;
+}
+
+function getCashierEmployees(branchId: number) {
+  return db.prepare(`
+    SELECT e.id, e.emp_code, e.full_name, e.full_name_am, e.position, e.position_am, e.branch_id
+    FROM employees e
+    WHERE e.status = 'Active'
+      AND (LOWER(e.position) LIKE '%cashier%' OR COALESCE(e.position_am, '') LIKE '%ካሸር%')
+    ORDER BY CASE WHEN e.branch_id = ? THEN 0 ELSE 1 END, e.full_name ASC
+  `).all(branchId) as any[];
+}
+
 coreRouter.get('/pos/catalog', requireAuth, requirePermission('pos', 'view'), (req, res) => {
   const branchId = Number(req.query.branchId || req.authUser!.branch_id);
   const warehouse = db.prepare("SELECT id FROM warehouses WHERE branch_id = ? AND type LIKE '%Retail%' LIMIT 1").get(branchId) as { id: number } | undefined;
@@ -334,38 +502,125 @@ coreRouter.get('/pos/catalog', requireAuth, requirePermission('pos', 'view'), (r
 
   const categories = db.prepare("SELECT * FROM categories WHERE type = 'Finished Good' ORDER BY id ASC").all();
   const customers = db.prepare('SELECT * FROM customers WHERE is_active = 1 ORDER BY id ASC').all();
-  const activeShift = db.prepare("SELECT * FROM pos_shifts WHERE branch_id = ? AND status = 'Open' ORDER BY id DESC LIMIT 1").get(branchId);
+  const requestedEmpId = req.query.cashierEmployeeId ? Number(req.query.cashierEmployeeId) : null;
+  const cashierEmployees = getCashierEmployees(branchId);
 
-  res.json({ warehouseId: whId, products, categories, customers, activeShift });
+  const openShifts = db.prepare(`
+    SELECT s.*, COALESCE(e.full_name, u.full_name) as cashier_name, e.full_name_am as cashier_name_am
+    FROM pos_shifts s
+    JOIN users u ON u.id = s.cashier_id
+    LEFT JOIN employees e ON e.id = s.cashier_employee_id
+    WHERE s.branch_id = ? AND s.status = 'Open'
+    ORDER BY s.id DESC
+  `).all(branchId) as any[];
+
+  let activeShift: any = null;
+  if (requestedEmpId) {
+    activeShift =
+      openShifts.find((s) => Number(s.cashier_employee_id) === requestedEmpId) ||
+      null;
+  } else {
+    activeShift =
+      openShifts.find((s) => Number(s.cashier_id) === req.authUser!.id) ||
+      openShifts[0] ||
+      null;
+  }
+
+  const staffList = db.prepare(`
+    SELECT u.id, u.full_name, u.username, r.slug as role_slug, r.name as role_name, u.branch_id
+    FROM users u
+    JOIN roles r ON r.id = u.role_id
+    WHERE u.is_active = 1
+      AND (u.branch_id = ? OR r.slug IN ('pos_cashier', 'supervisor', 'general_manager', 'owner'))
+    ORDER BY u.full_name ASC
+  `).all(branchId);
+
+  res.json({ warehouseId: whId, products, categories, customers, activeShift, openShifts, staffList, cashierEmployees });
 });
 
 coreRouter.get('/pos/shifts', requireAuth, requirePermission('pos', 'view'), (req, res) => {
+  const user = req.authUser!;
+  const branchId = req.query.branchId && req.query.branchId !== 'all' ? Number(req.query.branchId) : null;
+  const date = typeof req.query.date === 'string' && req.query.date ? req.query.date : null;
+
+  const conds: string[] = ['1=1'];
+  const args: any[] = [];
+  if (user.role_slug === 'pos_cashier') {
+    conds.push('s.cashier_id = ?');
+    args.push(user.id);
+  }
+  if (branchId) {
+    conds.push('s.branch_id = ?');
+    args.push(branchId);
+  }
+  if (date) {
+    conds.push("(substr(s.opened_at, 1, 10) = ? OR substr(COALESCE(s.closed_at, ''), 1, 10) = ? OR s.status = 'Open')");
+    args.push(date, date);
+  }
+
   const shifts = db.prepare(`
-    SELECT s.*, b.name as branch_name, u.full_name as cashier_name
+    SELECT s.*, b.name as branch_name,
+           COALESCE(e.full_name, u.full_name) as cashier_name,
+           u.username as cashier_username,
+           (SELECT COUNT(*) FROM pos_transactions t WHERE t.shift_id = s.id AND t.status = 'Completed') as tx_count,
+           (SELECT COALESCE(SUM(t.total_amount), 0) FROM pos_transactions t WHERE t.shift_id = s.id AND t.status = 'Completed') as sales_total
     FROM pos_shifts s
     JOIN branches b ON b.id = s.branch_id
     JOIN users u ON u.id = s.cashier_id
-    ORDER BY s.id DESC LIMIT 30
-  `).all();
+    LEFT JOIN employees e ON e.id = s.cashier_employee_id
+    WHERE ${conds.join(' AND ')}
+    ORDER BY s.id DESC LIMIT 40
+  `).all(...args);
   res.json(shifts);
 });
 
 coreRouter.post('/pos/shifts/open', requireAuth, requirePermission('pos', 'create'), (req, res) => {
-  const { branchId, openingCash, notes } = req.body || {};
+  const { branchId, openingCash, notes, cashierId, cashierEmployeeId } = req.body || {};
   const bId = Number(branchId || req.authUser!.branch_id);
-  const existing = db.prepare("SELECT id FROM pos_shifts WHERE branch_id = ? AND status = 'Open'").get(bId);
+  const targetCashierId =
+    req.authUser!.role_slug === 'pos_cashier' || !cashierId
+      ? req.authUser!.id
+      : Number(cashierId);
+  const targetEmpId = cashierEmployeeId ? Number(cashierEmployeeId) : null;
+
+  const existing = targetEmpId
+    ? (db.prepare("SELECT id, shift_no FROM pos_shifts WHERE branch_id = ? AND cashier_employee_id = ? AND status = 'Open'").get(bId, targetEmpId) as any)
+    : (db.prepare("SELECT id, shift_no FROM pos_shifts WHERE branch_id = ? AND cashier_id = ? AND cashier_employee_id IS NULL AND status = 'Open'").get(bId, targetCashierId) as any);
+
   if (existing) {
-    res.status(400).json({ error: 'An open POS shift already exists for this branch.' });
+    res.status(400).json({ error: `An open POS shift (${existing.shift_no}) already exists for this cashier at this branch.` });
     return;
   }
-  const shiftNo = `SHF-${Date.now().toString().slice(-6)}`;
+
+  const empRow = targetEmpId
+    ? (db.prepare('SELECT id, full_name FROM employees WHERE id = ?').get(targetEmpId) as { id: number; full_name: string } | undefined)
+    : undefined;
+
+  const prefix = getBranchShiftPrefix(bId);
+  const shiftNo = `${prefix}-${Date.now().toString().slice(-5)}`;
   const cash = Number(openingCash || 0);
   const r = db.prepare(`
-    INSERT INTO pos_shifts (shift_no, branch_id, cashier_id, opening_cash, expected_cash, status, notes)
-    VALUES (?, ?, ?, ?, ?, 'Open', ?)
-  `).run(shiftNo, bId, req.authUser!.id, cash, cash, notes || '');
-  logAudit(req.authUser!, 'POS', 'Opened POS Shift', 'POSShift', shiftNo, `Opening cash: ${cash} ETB`);
-  res.json(db.prepare('SELECT * FROM pos_shifts WHERE id = ?').get(Number(r.lastInsertRowid)));
+    INSERT INTO pos_shifts (shift_no, branch_id, cashier_id, cashier_employee_id, opening_cash, expected_cash, status, notes)
+    VALUES (?, ?, ?, ?, ?, ?, 'Open', ?)
+  `).run(shiftNo, bId, targetCashierId, targetEmpId, cash, cash, notes || '');
+
+  logAudit(
+    req.authUser!,
+    'POS',
+    'Opened POS Shift',
+    'POSShift',
+    shiftNo,
+    `Cashier: ${empRow?.full_name || req.authUser!.full_name} · Opening cash: ${cash} ETB`
+  );
+  res.json(
+    db.prepare(`
+      SELECT s.*, COALESCE(e.full_name, u.full_name) as cashier_name
+      FROM pos_shifts s
+      JOIN users u ON u.id = s.cashier_id
+      LEFT JOIN employees e ON e.id = s.cashier_employee_id
+      WHERE s.id = ?
+    `).get(Number(r.lastInsertRowid))
+  );
 });
 
 coreRouter.post('/pos/shifts/:id/close', requireAuth, requirePermission('pos', 'edit'), (req, res) => {
@@ -376,6 +631,10 @@ coreRouter.post('/pos/shifts/:id/close', requireAuth, requirePermission('pos', '
     res.status(400).json({ error: 'Shift not found or already closed.' });
     return;
   }
+  if (req.authUser!.role_slug === 'pos_cashier' && shift.cashier_id !== req.authUser!.id && !shift.cashier_employee_id) {
+    res.status(403).json({ error: 'Cashiers can only close their own assigned shift.' });
+    return;
+  }
   const counted = Number(countedCash ?? shift.expected_cash);
   const variance = Number((counted - shift.expected_cash).toFixed(2));
   db.prepare(`
@@ -383,17 +642,621 @@ coreRouter.post('/pos/shifts/:id/close', requireAuth, requirePermission('pos', '
     WHERE id = ?
   `).run(counted, variance, notes ?? null, shiftId);
   logAudit(req.authUser!, 'POS', 'Closed POS Shift', 'POSShift', shift.shift_no, `Expected: ${shift.expected_cash}, Counted: ${counted}, Variance: ${variance}`);
-  res.json(db.prepare('SELECT * FROM pos_shifts WHERE id = ?').get(shiftId));
+  res.json(
+    db.prepare(`
+      SELECT s.*, COALESCE(e.full_name, u.full_name) as cashier_name
+      FROM pos_shifts s
+      JOIN users u ON u.id = s.cashier_id
+      LEFT JOIN employees e ON e.id = s.cashier_employee_id
+      WHERE s.id = ?
+    `).get(shiftId)
+  );
+});
+
+function extractCashPortion(paymentMethod: string, totalAmount: number, paymentDetails: string | null): { cash: number; digital: number } {
+  if (paymentMethod === 'Cash') return { cash: totalAmount, digital: 0 };
+  if (paymentMethod === 'Split') {
+    try {
+      const parsed = paymentDetails ? JSON.parse(paymentDetails) : {};
+      if (typeof parsed?.cash === 'number' && !Number.isNaN(parsed.cash)) {
+        const cashVal = Math.max(0, Math.min(totalAmount, Number(parsed.cash)));
+        return { cash: cashVal, digital: Number((totalAmount - cashVal).toFixed(2)) };
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+    return { cash: 0, digital: totalAmount };
+  }
+  return { cash: 0, digital: totalAmount };
+}
+
+function parseCashierFilter(raw?: unknown): { empId: number | null; userId: number | null } {
+  const s = typeof raw === 'string' ? raw.trim() : raw ? String(raw) : '';
+  if (!s || s === 'all') return { empId: null, userId: null };
+  if (s.startsWith('emp:')) {
+    const id = Number(s.slice(4));
+    return { empId: Number.isFinite(id) && id > 0 ? id : null, userId: null };
+  }
+  if (s.startsWith('user:')) {
+    const id = Number(s.slice(5));
+    return { empId: null, userId: Number.isFinite(id) && id > 0 ? id : null };
+  }
+  const id = Number(s);
+  return { empId: null, userId: Number.isFinite(id) && id > 0 ? id : null };
+}
+
+function buildPosReportData(params: {
+  branchId: number;
+  date: string;
+  cashierId: number | null;
+  cashierEmployeeId?: number | null;
+  shiftId: number | null;
+}) {
+  let { branchId, date, cashierId, shiftId } = params;
+  let cashierEmployeeId = params.cashierEmployeeId ?? null;
+
+  const selectedShift = shiftId
+    ? (db.prepare(`
+        SELECT s.*, b.name as branch_name,
+               COALESCE(ce.full_name, u.full_name) as cashier_name,
+               u.username
+        FROM pos_shifts s
+        JOIN branches b ON b.id = s.branch_id
+        JOIN users u ON u.id = s.cashier_id
+        LEFT JOIN employees ce ON ce.id = s.cashier_employee_id
+        WHERE s.id = ?
+      `).get(shiftId) as any)
+    : null;
+
+  if (selectedShift) {
+    branchId = selectedShift.branch_id;
+    cashierId = selectedShift.cashier_id;
+    cashierEmployeeId = selectedShift.cashier_employee_id ?? null;
+    if (!date) date = String(selectedShift.opened_at).slice(0, 10);
+  }
+  if (!date) date = new Date().toISOString().slice(0, 10);
+
+  const branch = db.prepare('SELECT id, code, name, address, phone FROM branches WHERE id = ?').get(branchId) as any;
+
+  const cashierEmps = getCashierEmployees(branchId).map((e) => ({
+    key: `emp:${e.id}`,
+    id: e.id,
+    employee_id: e.id,
+    full_name: `${e.full_name} (Cashier)`,
+    raw_name: e.full_name,
+    role_name: e.position,
+    is_employee: true,
+  }));
+
+  const userStaffRows = db.prepare(`
+    SELECT DISTINCT u.id, u.full_name, u.username, r.name as role_name, r.slug as role_slug
+    FROM users u
+    JOIN roles r ON r.id = u.role_id
+    WHERE u.is_active = 1
+      AND (
+        u.branch_id = ?
+        OR r.slug IN ('pos_cashier', 'supervisor', 'general_manager')
+        OR u.id IN (SELECT cashier_id FROM pos_transactions WHERE branch_id = ?)
+        OR u.id IN (SELECT cashier_id FROM pos_shifts WHERE branch_id = ?)
+      )
+    ORDER BY u.full_name ASC
+  `).all(branchId, branchId, branchId).map((u: any) => ({
+    key: `user:${u.id}`,
+    id: u.id,
+    employee_id: null,
+    full_name: u.full_name,
+    raw_name: u.full_name,
+    role_name: u.role_name,
+    is_employee: false,
+  }));
+
+  const staffRows = [...cashierEmps, ...userStaffRows];
+
+  const availableDates = db.prepare(`
+    SELECT DISTINCT d FROM (
+      SELECT substr(created_at, 1, 10) as d FROM pos_transactions WHERE branch_id = ?
+      UNION
+      SELECT substr(opened_at, 1, 10) as d FROM pos_shifts WHERE branch_id = ?
+    )
+    WHERE d IS NOT NULL AND d != ''
+    ORDER BY d DESC
+    LIMIT 14
+  `).all(branchId, branchId).map((r: any) => String(r.d));
+
+  let transactions: any[] = [];
+  if (selectedShift) {
+    transactions = db.prepare(`
+      SELECT t.*, COALESCE(ce.full_name, u.full_name) as cashier_name, u.username as cashier_username,
+             COALESCE(c.name, 'Walk-in Guest') as customer_name,
+             s.shift_no
+      FROM pos_transactions t
+      JOIN users u ON u.id = t.cashier_id
+      LEFT JOIN employees ce ON ce.id = t.cashier_employee_id
+      LEFT JOIN customers c ON c.id = t.customer_id
+      LEFT JOIN pos_shifts s ON s.id = t.shift_id
+      WHERE t.shift_id = ?
+      ORDER BY t.created_at ASC, t.id ASC
+    `).all(selectedShift.id) as any[];
+  } else {
+    const conds = ['t.branch_id = ?', 'substr(t.created_at, 1, 10) = ?'];
+    const args: any[] = [branchId, date];
+    if (cashierEmployeeId) {
+      conds.push('t.cashier_employee_id = ?');
+      args.push(cashierEmployeeId);
+    } else if (cashierId) {
+      conds.push('t.cashier_id = ?');
+      args.push(cashierId);
+    }
+    transactions = db.prepare(`
+      SELECT t.*, COALESCE(ce.full_name, u.full_name) as cashier_name, u.username as cashier_username,
+             COALESCE(c.name, 'Walk-in Guest') as customer_name,
+             s.shift_no
+      FROM pos_transactions t
+      JOIN users u ON u.id = t.cashier_id
+      LEFT JOIN employees ce ON ce.id = t.cashier_employee_id
+      LEFT JOIN customers c ON c.id = t.customer_id
+      LEFT JOIN pos_shifts s ON s.id = t.shift_id
+      WHERE ${conds.join(' AND ')}
+      ORDER BY t.created_at ASC, t.id ASC
+    `).all(...args) as any[];
+  }
+
+  let shifts: any[] = [];
+  if (selectedShift) {
+    shifts = [selectedShift];
+  } else {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const shiftConds = [
+      's.branch_id = ?',
+      date === todayStr
+        ? "(substr(s.opened_at, 1, 10) = ? OR substr(COALESCE(s.closed_at, ''), 1, 10) = ? OR s.status = 'Open')"
+        : "(substr(s.opened_at, 1, 10) = ? OR substr(COALESCE(s.closed_at, ''), 1, 10) = ?)",
+    ];
+    const shiftArgs: any[] = [branchId, date, date];
+    if (cashierEmployeeId) {
+      shiftConds.push('s.cashier_employee_id = ?');
+      shiftArgs.push(cashierEmployeeId);
+    } else if (cashierId) {
+      shiftConds.push('s.cashier_id = ?');
+      shiftArgs.push(cashierId);
+    }
+    shifts = db.prepare(`
+      SELECT s.*, COALESCE(ce.full_name, u.full_name) as cashier_name, u.username
+      FROM pos_shifts s
+      JOIN users u ON u.id = s.cashier_id
+      LEFT JOIN employees ce ON ce.id = s.cashier_employee_id
+      WHERE ${shiftConds.join(' AND ')}
+      ORDER BY s.id ASC
+    `).all(...shiftArgs) as any[];
+  }
+
+  let completedCount = 0;
+  let returnedCount = 0;
+  let grossSubtotal = 0;
+  let discountTotal = 0;
+  let taxTotal = 0;
+  let netSalesTotal = 0;
+  let returnsTotal = 0;
+  let cashSales = 0;
+
+  const paymentMap = new Map<string, { method: string; count: number; total: number }>();
+  const staffMap = new Map<string, any>();
+
+  const ensureStaffEntry = (key: string, numericId: number, empId: number | null, name: string, username: string) => {
+    if (!staffMap.has(key)) {
+      staffMap.set(key, {
+        cashier_key: key,
+        cashier_id: numericId,
+        cashier_employee_id: empId,
+        cashier_name: name,
+        username: username || '',
+        shift_nos: [] as string[],
+        shift_statuses: [] as string[],
+        completed_count: 0,
+        returned_count: 0,
+        subtotal: 0,
+        discount_total: 0,
+        tax_total: 0,
+        net_sales: 0,
+        returns_total: 0,
+        cash_total: 0,
+        card_total: 0,
+        telebirr_total: 0,
+        bank_total: 0,
+        credit_total: 0,
+        split_digital_total: 0,
+        opening_cash: 0,
+        expected_cash: 0,
+        counted_cash: null as number | null,
+        variance: null as number | null,
+      });
+    }
+    return staffMap.get(key);
+  };
+
+  for (const sh of shifts) {
+    const key = sh.cashier_employee_id ? `emp:${sh.cashier_employee_id}` : `user:${sh.cashier_id}`;
+    const entry = ensureStaffEntry(key, sh.cashier_id, sh.cashier_employee_id ?? null, sh.cashier_name, sh.username || '');
+    entry.shift_nos.push(sh.shift_no);
+    entry.shift_statuses.push(sh.status);
+    entry.opening_cash += Number(sh.opening_cash || 0);
+    if (sh.counted_cash !== null && sh.counted_cash !== undefined) {
+      entry.counted_cash = Number(((entry.counted_cash || 0) + Number(sh.counted_cash)).toFixed(2));
+    }
+  }
+
+  for (const tx of transactions) {
+    const key = tx.cashier_employee_id ? `emp:${tx.cashier_employee_id}` : `user:${tx.cashier_id}`;
+    const entry = ensureStaffEntry(key, tx.cashier_id, tx.cashier_employee_id ?? null, tx.cashier_name, tx.cashier_username || '');
+    if (tx.status === 'Returned') {
+      returnedCount += 1;
+      returnsTotal += Number(tx.total_amount || 0);
+      entry.returned_count += 1;
+      entry.returns_total += Number(tx.total_amount || 0);
+      continue;
+    }
+
+    const sub = Number(tx.subtotal || 0);
+    const disc = Number(tx.discount_amount || 0);
+    const tax = Number(tx.tax_amount || 0);
+    const tot = Number(tx.total_amount || 0);
+    const { cash, digital } = extractCashPortion(tx.payment_method, tot, tx.payment_details);
+
+    completedCount += 1;
+    grossSubtotal += sub;
+    discountTotal += disc;
+    taxTotal += tax;
+    netSalesTotal += tot;
+    cashSales += cash;
+
+    entry.completed_count += 1;
+    entry.subtotal += sub;
+    entry.discount_total += disc;
+    entry.tax_total += tax;
+    entry.net_sales += tot;
+    entry.cash_total += cash;
+
+    if (tx.payment_method === 'Card') entry.card_total += tot;
+    else if (tx.payment_method === 'Mobile (Telebirr)') entry.telebirr_total += tot;
+    else if (tx.payment_method === 'Bank Transfer') entry.bank_total += tot;
+    else if (tx.payment_method === 'Credit') entry.credit_total += tot;
+    else if (tx.payment_method === 'Split') entry.split_digital_total += digital;
+
+    const addTender = (methodLabel: string, amt: number) => {
+      if (amt <= 0 && tx.payment_method !== methodLabel) return;
+      const cur = paymentMap.get(methodLabel) || { method: methodLabel, count: 0, total: 0 };
+      cur.count += 1;
+      cur.total += amt;
+      paymentMap.set(methodLabel, cur);
+    };
+
+    if (tx.payment_method === 'Split') {
+      if (cash > 0) addTender('Cash (from Split)', cash);
+      addTender('Digital / Card (from Split)', digital);
+    } else {
+      addTender(tx.payment_method, tot);
+    }
+  }
+
+  let openingFloat = 0;
+  let countedCashSum: number | null = null;
+  let anyCounted = false;
+
+  for (const sh of shifts) {
+    openingFloat += Number(sh.opening_cash || 0);
+    if (sh.counted_cash !== null && sh.counted_cash !== undefined) {
+      anyCounted = true;
+      countedCashSum = Number(((countedCashSum || 0) + Number(sh.counted_cash)).toFixed(2));
+    }
+  }
+
+  const bySalesperson = Array.from(staffMap.values()).map((sp) => {
+    const expCash = Number((sp.opening_cash + sp.cash_total).toFixed(2));
+    const variance = sp.counted_cash !== null ? Number((sp.counted_cash - expCash).toFixed(2)) : null;
+    return {
+      ...sp,
+      shift_no: sp.shift_nos.join(', ') || '-',
+      shift_status: sp.shift_statuses.includes('Open')
+        ? 'Open'
+        : sp.shift_statuses.length > 0
+          ? 'Closed'
+          : 'Unassigned',
+      subtotal: Number(sp.subtotal.toFixed(2)),
+      discount_total: Number(sp.discount_total.toFixed(2)),
+      tax_total: Number(sp.tax_total.toFixed(2)),
+      net_sales: Number(sp.net_sales.toFixed(2)),
+      returns_total: Number(sp.returns_total.toFixed(2)),
+      cash_total: Number(sp.cash_total.toFixed(2)),
+      card_total: Number(sp.card_total.toFixed(2)),
+      telebirr_total: Number(sp.telebirr_total.toFixed(2)),
+      bank_total: Number(sp.bank_total.toFixed(2)),
+      credit_total: Number(sp.credit_total.toFixed(2)),
+      split_digital_total: Number(sp.split_digital_total.toFixed(2)),
+      opening_cash: Number(sp.opening_cash.toFixed(2)),
+      expected_cash: expCash,
+      counted_cash: sp.counted_cash,
+      variance,
+    };
+  });
+
+  const expectedCashInDrawer = Number((openingFloat + cashSales).toFixed(2));
+  const variance = anyCounted && countedCashSum !== null ? Number((countedCashSum - expectedCashInDrawer).toFixed(2)) : null;
+
+  const completedTxIds = transactions.filter((t) => t.status === 'Completed').map((t) => t.id);
+  let itemSummary: any[] = [];
+  if (completedTxIds.length > 0) {
+    const placeholders = completedTxIds.map(() => '?').join(',');
+    itemSummary = db.prepare(`
+      SELECT p.id as product_id, p.code, p.name, p.unit,
+             SUM(i.qty) as qty_sold,
+             ROUND(SUM(i.tax_amount), 2) as tax_amount,
+             ROUND(SUM(i.line_total), 2) as line_total
+      FROM pos_transaction_items i
+      JOIN products p ON p.id = i.product_id
+      WHERE i.transaction_id IN (${placeholders})
+      GROUP BY p.id, p.code, p.name, p.unit
+      ORDER BY line_total DESC
+    `).all(...completedTxIds) as any[];
+  }
+
+  const zHistory = db.prepare(`
+    SELECT z.*, b.name as branch_name, u.full_name as generated_by_name,
+           COALESCE(ce.full_name, c.full_name) as cashier_name, s.shift_no
+    FROM pos_z_reports z
+    JOIN branches b ON b.id = z.branch_id
+    JOIN users u ON u.id = z.generated_by
+    LEFT JOIN users c ON c.id = z.cashier_id
+    LEFT JOIN employees ce ON ce.id = z.cashier_employee_id
+    LEFT JOIN pos_shifts s ON s.id = z.shift_id
+    WHERE z.branch_id = ?
+    ORDER BY z.id DESC
+    LIMIT 25
+  `).all(branchId) as any[];
+
+  return {
+    branch,
+    date,
+    cashierId,
+    cashierEmployeeId,
+    shiftId: selectedShift ? selectedShift.id : null,
+    selectedShift,
+    availableDates,
+    staffList: staffRows,
+    cashierEmployees: cashierEmps,
+    shifts,
+    totals: {
+      completedCount,
+      returnedCount,
+      grossSubtotal: Number(grossSubtotal.toFixed(2)),
+      discountTotal: Number(discountTotal.toFixed(2)),
+      taxTotal: Number(taxTotal.toFixed(2)),
+      netSalesTotal: Number(netSalesTotal.toFixed(2)),
+      returnsTotal: Number(returnsTotal.toFixed(2)),
+      openingFloat: Number(openingFloat.toFixed(2)),
+      cashSales: Number(cashSales.toFixed(2)),
+      nonCashSales: Number((netSalesTotal - cashSales).toFixed(2)),
+      expectedCashInDrawer,
+      countedCash: countedCashSum,
+      variance,
+    },
+    paymentBreakdown: Array.from(paymentMap.values()).map((p) => ({ ...p, total: Number(p.total.toFixed(2)) })),
+    bySalesperson,
+    itemSummary,
+    transactions,
+    zHistory,
+  };
+}
+
+coreRouter.get('/pos/reports/summary', requireAuth, requirePermission('pos', 'view'), (req, res) => {
+  const user = req.authUser!;
+  const branchId = Number(req.query.branchId || user.branch_id);
+  const date = typeof req.query.date === 'string' && req.query.date ? req.query.date : new Date().toISOString().slice(0, 10);
+  const parsedCashier = parseCashierFilter(req.query.cashierId);
+  let cashierId = parsedCashier.userId;
+  let cashierEmployeeId = parsedCashier.empId;
+  const rawShift = req.query.shiftId;
+  const shiftId = rawShift && rawShift !== 'all' ? Number(rawShift) : null;
+
+  if (user.role_slug === 'pos_cashier' && !cashierEmployeeId) {
+    cashierId = user.id;
+  }
+  if (shiftId) {
+    const sh = db.prepare('SELECT cashier_id, cashier_employee_id FROM pos_shifts WHERE id = ?').get(shiftId) as { cashier_id: number; cashier_employee_id: number | null } | undefined;
+    if (sh && user.role_slug === 'pos_cashier' && sh.cashier_id !== user.id && !sh.cashier_employee_id) {
+      res.status(403).json({ error: 'Cashiers can only view reports for their own assigned shifts.' });
+      return;
+    }
+  }
+
+  const summary = buildPosReportData({ branchId, date, cashierId, cashierEmployeeId, shiftId });
+  res.json(summary);
+});
+
+coreRouter.post('/pos/reports/x-report/log', requireAuth, requirePermission('pos', 'view'), (req, res) => {
+  const user = req.authUser!;
+  const { branchId, date, cashierId, shiftId, netSales, expectedCash } = req.body || {};
+  const bId = Number(branchId || user.branch_id);
+  const targetLabel = shiftId ? `Shift #${shiftId}` : cashierId && cashierId !== 'all' ? `Staff ${cashierId}` : `Branch #${bId}`;
+  logAudit(
+    user,
+    'POS',
+    'Generated POS X-Report',
+    'POSReport',
+    `X-${date || new Date().toISOString().slice(0, 10)}`,
+    `${targetLabel} · Net Sales: ${Number(netSales || 0).toFixed(2)} ETB · Expected Drawer: ${Number(expectedCash || 0).toFixed(2)} ETB (Non-resetting)`
+  );
+  res.json({ ok: true, generatedAt: new Date().toISOString() });
+});
+
+coreRouter.post('/pos/reports/z-report', requireAuth, requirePermission('pos', 'create'), (req, res) => {
+  const user = req.authUser!;
+  const { scope, branchId, shiftId, cashierId, cashierEmployeeId, date, countedCash, notes, closeOpenShifts } = req.body || {};
+  const scopeType = scope === 'shift' ? 'End of Shift' : 'End of Day';
+  const bId = Number(branchId || user.branch_id);
+  const reportDate = typeof date === 'string' && date ? date : new Date().toISOString().slice(0, 10);
+
+  if (scopeType === 'End of Day' && user.role_slug === 'pos_cashier') {
+    res.status(403).json({ error: 'End-of-Day branch Z-Reports require a Supervisor, Manager, Accountant, or Owner. Use End-of-Shift Z-Report for your shift.' });
+    return;
+  }
+
+  db.exec('BEGIN');
+  try {
+    const parsedCashier = parseCashierFilter(cashierId);
+    let targetShiftId: number | null = shiftId && shiftId !== 'all' ? Number(shiftId) : null;
+    let targetCashierId: number | null = parsedCashier.userId;
+    let targetEmpId: number | null = cashierEmployeeId ? Number(cashierEmployeeId) : parsedCashier.empId;
+
+    if (scopeType === 'End of Shift') {
+      if (!targetShiftId) {
+        const openRow = targetEmpId
+          ? (db.prepare("SELECT id FROM pos_shifts WHERE branch_id = ? AND cashier_employee_id = ? AND status = 'Open' ORDER BY id DESC LIMIT 1").get(bId, targetEmpId) as { id: number } | undefined)
+          : (db.prepare("SELECT id FROM pos_shifts WHERE branch_id = ? AND cashier_id = ? AND status = 'Open' ORDER BY id DESC LIMIT 1").get(bId, targetCashierId || user.id) as { id: number } | undefined);
+        if (!openRow) {
+          throw new Error('Select a staff shift (or open a shift first) to generate an End-of-Shift Z-Report.');
+        }
+        targetShiftId = openRow.id;
+      }
+      const sh = db.prepare('SELECT * FROM pos_shifts WHERE id = ?').get(targetShiftId) as any;
+      if (!sh) throw new Error('Target shift not found.');
+      if (user.role_slug === 'pos_cashier' && sh.cashier_id !== user.id && !sh.cashier_employee_id) {
+        throw new Error('Cashiers can only generate End-of-Shift Z-Reports for their own shift.');
+      }
+      targetCashierId = sh.cashier_id;
+      targetEmpId = sh.cashier_employee_id ?? null;
+
+      if (sh.status === 'Open') {
+        const counted = countedCash !== undefined && countedCash !== null && countedCash !== ''
+          ? Number(countedCash)
+          : Number(sh.expected_cash);
+        const variance = Number((counted - Number(sh.expected_cash)).toFixed(2));
+        db.prepare(`
+          UPDATE pos_shifts
+          SET status = 'Closed', closed_at = datetime('now'), counted_cash = ?, variance = ?, notes = COALESCE(?, notes)
+          WHERE id = ?
+        `).run(counted, variance, notes || null, sh.id);
+      }
+    } else {
+      if (closeOpenShifts !== false) {
+        const openDayShifts = db.prepare(`
+          SELECT * FROM pos_shifts
+          WHERE branch_id = ? AND status = 'Open'
+            AND (substr(opened_at, 1, 10) = ? OR ? = date('now'))
+        `).all(bId, reportDate, reportDate) as any[];
+
+        if (openDayShifts.length === 1 && countedCash !== undefined && countedCash !== null && countedCash !== '') {
+          const only = openDayShifts[0];
+          const c = Number(countedCash);
+          const v = Number((c - Number(only.expected_cash)).toFixed(2));
+          db.prepare("UPDATE pos_shifts SET status = 'Closed', closed_at = datetime('now'), counted_cash = ?, variance = ? WHERE id = ?").run(c, v, only.id);
+        } else {
+          for (const sh of openDayShifts) {
+            const exp = Number(sh.expected_cash || 0);
+            db.prepare("UPDATE pos_shifts SET status = 'Closed', closed_at = datetime('now'), counted_cash = ?, variance = 0 WHERE id = ?").run(exp, sh.id);
+          }
+        }
+      }
+    }
+
+    const summary = buildPosReportData({
+      branchId: bId,
+      date: reportDate,
+      cashierId: targetCashierId,
+      cashierEmployeeId: targetEmpId,
+      shiftId: targetShiftId,
+    });
+
+    const compactDate = reportDate.replace(/-/g, '');
+    const seqRow = db.prepare('SELECT COUNT(*) as c FROM pos_z_reports WHERE report_date = ?').get(reportDate) as { c: number };
+    const zNo = `Z-${compactDate}-${String((seqRow?.c || 0) + 1).padStart(3, '0')}`;
+
+    const finalCounted =
+      countedCash !== undefined && countedCash !== null && countedCash !== ''
+        ? Number(countedCash)
+        : Number(summary.totals.countedCash ?? summary.totals.expectedCashInDrawer);
+    const finalVariance = Number((finalCounted - summary.totals.expectedCashInDrawer).toFixed(2));
+
+    const ins = db.prepare(`
+      INSERT INTO pos_z_reports (
+        z_report_no, scope_type, branch_id, shift_id, cashier_id, cashier_employee_id, report_date,
+        opening_cash, expected_cash, counted_cash, variance,
+        gross_sales, discounts, tax_amount, net_sales, returns_total, transaction_count,
+        summary_json, notes, generated_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      zNo,
+      scopeType,
+      bId,
+      targetShiftId,
+      targetCashierId,
+      targetEmpId,
+      reportDate,
+      summary.totals.openingFloat,
+      summary.totals.expectedCashInDrawer,
+      finalCounted,
+      finalVariance,
+      summary.totals.grossSubtotal,
+      summary.totals.discountTotal,
+      summary.totals.taxTotal,
+      summary.totals.netSalesTotal,
+      summary.totals.returnsTotal,
+      summary.totals.completedCount,
+      JSON.stringify({
+        totals: { ...summary.totals, countedCash: finalCounted, variance: finalVariance },
+        paymentBreakdown: summary.paymentBreakdown,
+        bySalesperson: summary.bySalesperson,
+        itemSummary: summary.itemSummary,
+      }),
+      notes || null,
+      user.id
+    );
+
+    logAudit(
+      user,
+      'POS',
+      `Generated ${scopeType} Z-Report`,
+      'POSZReport',
+      zNo,
+      `Branch #${bId} · Date: ${reportDate} · Net Sales: ${summary.totals.netSalesTotal} ETB · Counted: ${finalCounted} ETB · Variance: ${finalVariance} ETB`
+    );
+
+    const zReport = db.prepare(`
+      SELECT z.*, b.name as branch_name, u.full_name as generated_by_name,
+             COALESCE(ce.full_name, c.full_name) as cashier_name, s.shift_no
+      FROM pos_z_reports z
+      JOIN branches b ON b.id = z.branch_id
+      JOIN users u ON u.id = z.generated_by
+      LEFT JOIN users c ON c.id = z.cashier_id
+      LEFT JOIN employees ce ON ce.id = z.cashier_employee_id
+      LEFT JOIN pos_shifts s ON s.id = z.shift_id
+      WHERE z.id = ?
+    `).get(Number(ins.lastInsertRowid));
+
+    db.exec('COMMIT');
+
+    const refreshed = buildPosReportData({
+      branchId: bId,
+      date: reportDate,
+      cashierId: targetCashierId,
+      cashierEmployeeId: targetEmpId,
+      shiftId: targetShiftId,
+    });
+    res.json({ zReport, summary: refreshed });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message || 'Failed to generate Z-Report.' });
+  }
 });
 
 coreRouter.post('/pos/checkout', requireAuth, requirePermission('pos', 'create'), (req, res) => {
-  const { branchId, warehouseId, customerId, items, discountAmount, paymentMethod, splitDetails, authCode } = req.body || {};
+  const { branchId, warehouseId, customerId, cashierEmployeeId, items, discountAmount, paymentMethod, splitDetails, authCode } = req.body || {};
   if (!Array.isArray(items) || items.length === 0) {
     res.status(400).json({ error: 'Cart is empty.' });
     return;
   }
   const bId = Number(branchId || req.authUser!.branch_id);
   const whId = Number(warehouseId || 1);
+  const empId = cashierEmployeeId ? Number(cashierEmployeeId) : null;
   const discount = Math.max(0, Number(discountAmount || 0));
   if (discount > 500 && !['owner', 'general_manager', 'supervisor'].includes(req.authUser!.role_slug) && authCode !== 'FIKIR-AUTH') {
     res.status(403).json({ error: 'Discounts above 500 ETB require Manager authorization code (FIKIR-AUTH).' });
@@ -456,7 +1319,13 @@ coreRouter.post('/pos/checkout', requireAuth, requirePermission('pos', 'create')
 
     const totalAmount = Number(Math.max(0, subtotal - discount + totalTax).toFixed(2));
     const receiptNo = `RCP-${Date.now().toString().slice(-7)}`;
-    const activeShift = db.prepare("SELECT id FROM pos_shifts WHERE branch_id = ? AND status = 'Open' ORDER BY id DESC LIMIT 1").get(bId) as { id: number } | undefined;
+    const activeShift = (
+      (empId
+        ? db.prepare("SELECT id FROM pos_shifts WHERE branch_id = ? AND cashier_employee_id = ? AND status = 'Open' ORDER BY id DESC LIMIT 1").get(bId, empId)
+        : null) ||
+      db.prepare("SELECT id FROM pos_shifts WHERE branch_id = ? AND cashier_id = ? AND status = 'Open' ORDER BY id DESC LIMIT 1").get(bId, req.authUser!.id) ||
+      db.prepare("SELECT id FROM pos_shifts WHERE branch_id = ? AND status = 'Open' ORDER BY id DESC LIMIT 1").get(bId)
+    ) as { id: number } | undefined;
 
     if (paymentMethod === 'Credit' && (!customerId || Number(customerId) === 1)) {
       throw new Error('Credit sales require selecting a registered corporate or VIP customer.');
@@ -474,10 +1343,10 @@ coreRouter.post('/pos/checkout', requireAuth, requirePermission('pos', 'create')
     }
 
     const txRes = db.prepare(`
-      INSERT INTO pos_transactions (receipt_no, branch_id, warehouse_id, shift_id, cashier_id, customer_id, subtotal, discount_amount, tax_amount, total_amount, payment_method, payment_details, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed')
+      INSERT INTO pos_transactions (receipt_no, branch_id, warehouse_id, shift_id, cashier_id, cashier_employee_id, customer_id, subtotal, discount_amount, tax_amount, total_amount, payment_method, payment_details, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed')
     `).run(
-      receiptNo, bId, whId, activeShift?.id ?? null, req.authUser!.id, customerId ? Number(customerId) : 1,
+      receiptNo, bId, whId, activeShift?.id ?? null, req.authUser!.id, empId, customerId ? Number(customerId) : 1,
       Number(subtotal.toFixed(2)), discount, Number(totalTax.toFixed(2)), totalAmount, paymentMethod, JSON.stringify(splitDetails || { method: paymentMethod })
     );
     const txId = Number(txRes.lastInsertRowid);
@@ -534,8 +1403,16 @@ coreRouter.post('/pos/checkout', requireAuth, requirePermission('pos', 'create')
     logAudit(req.authUser!, 'POS', 'Completed Sale', 'POSTransaction', receiptNo, `Total: ${totalAmount} ETB (${paymentMethod})`);
     db.exec('COMMIT');
 
+    const savedTx = db.prepare(`
+      SELECT t.*, COALESCE(ce.full_name, u.full_name) as cashier_name
+      FROM pos_transactions t
+      JOIN users u ON u.id = t.cashier_id
+      LEFT JOIN employees ce ON ce.id = t.cashier_employee_id
+      WHERE t.id = ?
+    `).get(txId);
+
     res.json({
-      transaction: db.prepare('SELECT * FROM pos_transactions WHERE id = ?').get(txId),
+      transaction: savedTx,
       items: preparedItems,
     });
   } catch (err: any) {
@@ -555,10 +1432,11 @@ coreRouter.get('/sales', requireAuth, requirePermission('sales', 'view'), (req, 
   if (branchFilter) args.push(branchFilter);
 
   const sales = db.prepare(`
-    SELECT t.*, b.name as branch_name, u.full_name as cashier_name, COALESCE(c.name, 'Walk-in Guest') as customer_name
+    SELECT t.*, b.name as branch_name, COALESCE(ce.full_name, u.full_name) as cashier_name, COALESCE(c.name, 'Walk-in Guest') as customer_name
     FROM pos_transactions t
     JOIN branches b ON b.id = t.branch_id
     JOIN users u ON u.id = t.cashier_id
+    LEFT JOIN employees ce ON ce.id = t.cashier_employee_id
     LEFT JOIN customers c ON c.id = t.customer_id
     WHERE 1=1 ${whereCashier} ${whereBranch}
     ORDER BY t.id DESC LIMIT 100

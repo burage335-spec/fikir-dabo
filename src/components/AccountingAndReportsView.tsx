@@ -3,6 +3,9 @@ import { Download, Printer, Check, Plus, CalendarClock, Trash2, Edit3, Play } fr
 import { apiFetch } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import { exportRowsToCSV, formatETB, hasModuleAccess, type AuthUser } from '../types.ts';
+import { extractShopInfo, type ShopHeaderInfo } from '../utils/orderPdf.ts';
+import type { PrintableReportConfig } from '../utils/reportPdf.ts';
+import { ReportPrintModal } from './ReportPrintModal.tsx';
 
 const PERMANENT_EXPENSE_CATEGORIES = [
   'Staff Meal',
@@ -40,6 +43,8 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
   const [reportType, setReportType] = useState('sales_by_product');
   const [reportRows, setReportRows] = useState<any[]>([]);
   const [reportBranch, setReportBranch] = useState('all');
+  const [shopInfo, setShopInfo] = useState<ShopHeaderInfo>(() => extractShopInfo({}));
+  const [printReport, setPrintReport] = useState<PrintableReportConfig | null>(null);
   const [error, setError] = useState('');
   const [okMsg, setOkMsg] = useState('');
 
@@ -73,7 +78,12 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
   const [accForm, setAccForm] = useState({ code: '', name: '', accountType: 'Expense', normalBalance: 'Debit' });
 
   const load = async () => {
-    setBranches(await apiFetch('/api/branches'));
+    const [brs, cfg] = await Promise.all([
+      apiFetch('/api/branches'),
+      apiFetch('/api/settings').catch(() => ({})),
+    ]);
+    setBranches(brs);
+    setShopInfo(extractShopInfo(cfg || {}));
     if (mode === 'accounting') {
       const [accs, jes] = await Promise.all([apiFetch('/api/accounting/accounts'), apiFetch('/api/accounting/journal-entries')]);
       setAccounts(accs);
@@ -255,6 +265,328 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
     return (ex.expense_type || 'One-Off') === expTypeFilter;
   });
 
+  const REPORT_TITLES: Record<string, string> = {
+    sales_by_product: 'Sales & Profitability by Product',
+    sales_by_branch: 'Sales by Branch',
+    sales_by_cashier: 'Sales by Cashier',
+    inventory_valuation: 'Inventory Valuation & Expiry',
+    production_cost: 'Production Cost & Wastage',
+    supplier_performance: 'Supplier Spend & Performance',
+  };
+
+  const openAccountingPrintReport = () => {
+    setPrintReport({
+      reportKey: 'general-ledger-coa',
+      title: 'Chart of Accounts & General Ledger Report',
+      subtitle: 'Real-time Ethiopian Birr (ETB) GL Balances & Journal Audit Trail',
+      meta: [
+        { label: 'GL Accounts', value: String(accounts.length) },
+        { label: 'Journal Entries', value: String(journals.length) },
+      ],
+      sections: [
+        {
+          title: 'Chart of Accounts',
+          columns: [
+            { key: 'code', label: 'Code' },
+            { key: 'name', label: 'Account Name' },
+            { key: 'type', label: 'Type' },
+            { key: 'normal', label: 'Normal Balance' },
+            { key: 'balance', label: 'Balance (ETB)', align: 'right' },
+          ],
+          rows: accounts.map((a) => ({
+            code: a.code,
+            name: a.name,
+            type: a.account_type,
+            normal: a.normal_balance,
+            balance: formatETB(a.balance),
+          })),
+        },
+        {
+          title: 'Recent General Ledger Journal Entries',
+          columns: [
+            { key: 'ref', label: 'Ref #' },
+            { key: 'date', label: 'Date' },
+            { key: 'source', label: 'Source' },
+            { key: 'desc', label: 'Description' },
+            { key: 'lines', label: 'Posting Lines' },
+          ],
+          rows: journals.slice(0, 40).map((j) => ({
+            ref: j.ref_no,
+            date: j.entry_date,
+            source: j.source_module,
+            desc: j.description,
+            lines: (j.lines || [])
+              .map((l: any) => `${l.account_code} ${l.debit > 0 ? `DR ${formatETB(l.debit)}` : `CR ${formatETB(l.credit)}`}`)
+              .join(' | '),
+          })),
+        },
+      ],
+    });
+  };
+
+  const openExpensesPrintReport = () => {
+    const ledgerTotal = filteredExpenses.reduce((s, ex) => s + Number(ex.amount || 0), 0);
+    setPrintReport({
+      reportKey: 'expenses-ledger-report',
+      title: 'Permanent & Operating Expenses Report',
+      subtitle: 'Recurring Permanent Expense Schedule & Posted Expense Ledger',
+      meta: [
+        { label: 'Ledger Filter', value: expTypeFilter },
+        { label: 'Active Schedules', value: String(activePermanentList.length) },
+      ],
+      kpis: [
+        { label: 'Active Schedules', value: String(activePermanentList.length) },
+        { label: 'Est. Monthly Permanent', value: formatETB(estimatedMonthlyPermanent), tone: 'accent' },
+        { label: 'Filtered Entries', value: String(filteredExpenses.length) },
+        { label: 'Filtered Ledger Total', value: formatETB(ledgerTotal), tone: 'negative' },
+      ],
+      sections: [
+        {
+          title: 'Permanent Expenses Schedule',
+          columns: [
+            { key: 'category', label: 'Category' },
+            { key: 'title', label: 'Schedule Title' },
+            { key: 'branch', label: 'Branch' },
+            { key: 'cycle', label: 'Cycle' },
+            { key: 'status', label: 'Status' },
+            { key: 'amount', label: 'Amount (ETB)', align: 'right' },
+          ],
+          rows: permanentExpenses.map((pe) => ({
+            category: t(pe.category),
+            title: pe.title,
+            branch: pe.branch_name,
+            cycle: `${pe.frequency} (Day ${pe.due_day || 1})`,
+            status: pe.is_active ? 'Active' : 'Paused',
+            amount: formatETB(pe.default_amount),
+          })),
+        },
+        {
+          title: `Expense Ledger (${expTypeFilter})`,
+          columns: [
+            { key: 'no', label: 'Expense #' },
+            { key: 'date', label: 'Date' },
+            { key: 'branch', label: 'Branch' },
+            { key: 'type', label: 'Type' },
+            { key: 'desc', label: 'Category & Description' },
+            { key: 'status', label: 'Status' },
+            { key: 'amount', label: 'Amount (ETB)', align: 'right' },
+          ],
+          rows: filteredExpenses.map((ex) => ({
+            no: ex.expense_no,
+            date: ex.expense_date,
+            branch: ex.branch_name,
+            type: ex.expense_type || 'One-Off',
+            desc: `${t(ex.category)} — ${ex.description}`,
+            status: ex.status,
+            amount: formatETB(ex.amount),
+          })),
+          totalsRow: {
+            no: 'TOTAL',
+            date: '',
+            branch: '',
+            type: '',
+            desc: `${filteredExpenses.length} entries`,
+            status: '',
+            amount: formatETB(ledgerTotal),
+          },
+        },
+      ],
+    });
+  };
+
+  const openFinancialStatementsReport = (focus: 'all' | 'pl' | 'bs') => {
+    if (!statements) return;
+    const revRows = (statements.profitAndLoss.revenue || []).map((r: any) => ({
+      code: r.code,
+      name: r.name,
+      amount: formatETB(r.normal_balance === 'Credit' ? r.balance : -r.balance),
+    }));
+    const expRows = (statements.profitAndLoss.expenses || []).map((e: any) => ({
+      code: e.code,
+      name: e.name,
+      amount: formatETB(e.balance),
+    }));
+    const totalRev = (statements.profitAndLoss.revenue || []).reduce(
+      (s: number, r: any) => s + Number(r.normal_balance === 'Credit' ? r.balance : -r.balance),
+      0
+    );
+    const totalExp = (statements.profitAndLoss.expenses || []).reduce((s: number, e: any) => s + Number(e.balance || 0), 0);
+
+    const sections: PrintableReportConfig['sections'] = [];
+    if (focus === 'all' || focus === 'pl') {
+      sections.push(
+        {
+          title: 'Profit & Loss — Revenue',
+          columns: [
+            { key: 'code', label: 'Account Code' },
+            { key: 'name', label: 'Revenue Account' },
+            { key: 'amount', label: 'Balance (ETB)', align: 'right' },
+          ],
+          rows: revRows,
+          totalsRow: { code: '', name: 'Total Revenue', amount: formatETB(totalRev) },
+        },
+        {
+          title: 'Profit & Loss — COGS & Operating Expenses',
+          columns: [
+            { key: 'code', label: 'Account Code' },
+            { key: 'name', label: 'Expense Account' },
+            { key: 'amount', label: 'Balance (ETB)', align: 'right' },
+          ],
+          rows: expRows,
+          totalsRow: {
+            code: '',
+            name: `Total Expenses (Net Profit: ${formatETB(statements.profitAndLoss.netProfit)})`,
+            amount: formatETB(totalExp),
+          },
+        }
+      );
+    }
+    if (focus === 'all' || focus === 'bs') {
+      sections.push(
+        {
+          title: 'Balance Sheet — Assets',
+          columns: [
+            { key: 'code', label: 'Account Code' },
+            { key: 'name', label: 'Asset Account' },
+            { key: 'amount', label: 'Balance (ETB)', align: 'right' },
+          ],
+          rows: (statements.balanceSheet.assets || []).map((a: any) => ({
+            code: a.code,
+            name: a.name,
+            amount: formatETB(a.balance),
+          })),
+          totalsRow: { code: '', name: 'Total Assets', amount: formatETB(statements.balanceSheet.totalAssets) },
+        },
+        {
+          title: 'Balance Sheet — Liabilities & Equity',
+          columns: [
+            { key: 'code', label: 'Account Code' },
+            { key: 'name', label: 'Liability / Equity Account' },
+            { key: 'amount', label: 'Balance (ETB)', align: 'right' },
+          ],
+          rows: (statements.balanceSheet.liabilities || []).map((l: any) => ({
+            code: l.code,
+            name: l.name,
+            amount: formatETB(l.balance),
+          })),
+          totalsRow: {
+            code: '',
+            name: 'Total Equity + Retained Net Profit',
+            amount: formatETB(statements.balanceSheet.totalEquity),
+          },
+        }
+      );
+    }
+
+    setPrintReport({
+      reportKey: `financial-statements-${focus}`,
+      title:
+        focus === 'pl'
+          ? 'Profit & Loss Statement (ETB)'
+          : focus === 'bs'
+          ? 'Balance Sheet & Cash Flow Statement (ETB)'
+          : 'Financial Statements (Profit & Loss, Balance Sheet & Cash Flow)',
+      subtitle: 'Ethiopian Birr (ETB) Double-Entry General Ledger Statements',
+      kpis: [
+        { label: 'Total Revenue', value: formatETB(totalRev), tone: 'positive' },
+        { label: 'Total Expenses', value: formatETB(totalExp), tone: 'negative' },
+        {
+          label: 'Net Profit',
+          value: formatETB(statements.profitAndLoss.netProfit),
+          tone: statements.profitAndLoss.netProfit >= 0 ? 'positive' : 'negative',
+        },
+        { label: 'Liquid Cash & Bank', value: formatETB(statements.cashFlow.cashAndBankTotal), tone: 'accent' },
+      ],
+      sections,
+    });
+  };
+
+  const openBusinessReportPrint = () => {
+    const keys = reportRows.length > 0 ? Object.keys(reportRows[0]) : [];
+    const branchLabel =
+      reportBranch === 'all'
+        ? 'All Branches'
+        : branches.find((b) => String(b.id) === String(reportBranch))?.name || `Branch ${reportBranch}`;
+    const reportLabel = REPORT_TITLES[reportType] || reportType.replace(/_/g, ' ');
+
+    const isNumericKey = (k: string) =>
+      reportRows.some((r) => typeof r[k] === 'number') ||
+      /total|amount|revenue|cost|profit|value|qty|count|tax|vat|spend|wastage|stock|balance/i.test(k);
+
+    const isCurrencyKey = (k: string) =>
+      /revenue|cost|profit|value|amount|tax|vat|spend|total_sales|gross|net|balance|expense/i.test(k) &&
+      !/pct|percent|rate|qty|count|transactions|orders|po_count/i.test(k);
+
+    const columns = keys.map((k) => ({
+      key: k,
+      label: k.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+      align: (isNumericKey(k) ? 'right' : 'left') as 'left' | 'right',
+    }));
+
+    const rows = reportRows.map((r) => {
+      const formatted: Record<string, string | number> = {};
+      for (const k of keys) {
+        const val = r[k];
+        if (val === null || val === undefined || val === '') {
+          formatted[k] = '—';
+        } else if (typeof val === 'number') {
+          if (isCurrencyKey(k)) {
+            formatted[k] = formatETB(val);
+          } else if (!Number.isInteger(val)) {
+            formatted[k] = val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          } else {
+            formatted[k] = val.toLocaleString('en-US');
+          }
+        } else {
+          formatted[k] = String(val);
+        }
+      }
+      return formatted;
+    });
+
+    const totalsRow: Record<string, string | number> = {};
+    if (keys.length > 0 && reportRows.length > 0) {
+      keys.forEach((k, idx) => {
+        if (idx === 0) {
+          totalsRow[k] = `TOTAL (${reportRows.length})`;
+        } else if (
+          /^(revenue|total_revenue|total_sales|total_tax|total_cost|gross_profit|profit|valuation|total_value|total_spend|outstanding_payable|actual_qty|wastage_qty|qty_sold|transactions|orders|po_count)$/i.test(
+            k
+          )
+        ) {
+          const sum = reportRows.reduce((s, r) => s + Number(r[k] || 0), 0);
+          totalsRow[k] = isCurrencyKey(k)
+            ? formatETB(sum)
+            : Number.isInteger(sum)
+            ? sum.toLocaleString('en-US')
+            : sum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        } else {
+          totalsRow[k] = '';
+        }
+      });
+    }
+
+    setPrintReport({
+      reportKey: `business-${reportType}`,
+      title: reportLabel,
+      subtitle: `Operational Intelligence Report · ${branchLabel}`,
+      defaultOrientation: keys.length >= 6 ? 'landscape' : 'portrait',
+      meta: [
+        { label: 'Report Type', value: reportLabel },
+        { label: 'Branch Scope', value: branchLabel },
+        { label: 'Records', value: String(reportRows.length) },
+      ],
+      sections: [
+        {
+          title: reportLabel,
+          columns,
+          rows,
+          totalsRow: reportRows.length > 0 ? totalsRow : undefined,
+        },
+      ],
+    });
+  };
+
   return (
     <div className="space-y-4">
       {error && <div className="p-3 bg-[#FEF2F2] dark:bg-[#2B1414] border border-[#FECACA] dark:border-[#7F1D1D] rounded-lg text-xs text-[#B91C1C] dark:text-[#FCA5A5]">{error}</div>}
@@ -267,11 +599,20 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
               <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Chart of Accounts & Double-Entry General Ledger')}</h2>
               <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Real-time ETB account balances synchronized from POS, Purchasing, Production, Payroll, and Expenses</p>
             </div>
-            {hasModuleAccess(user, 'accounting', 'create') && (
-              <button onClick={() => setShowAccountModal(true)} className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center gap-1.5">
-                <Plus className="w-3.5 h-3.5" /> {t('Add GL Account')}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={openAccountingPrintReport}
+                className="px-3.5 py-2 text-xs font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg flex items-center gap-1.5"
+              >
+                <Printer className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Print Ledger Report')}
               </button>
-            )}
+              {hasModuleAccess(user, 'accounting', 'create') && (
+                <button onClick={() => setShowAccountModal(true)} className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center gap-1.5">
+                  <Plus className="w-3.5 h-3.5" /> {t('Add GL Account')}
+                </button>
+              )}
+            </div>
           </div>
 
           <form onSubmit={postManualJournal} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
@@ -390,15 +731,24 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
                   </p>
                 </div>
               </div>
-              {hasModuleAccess(user, 'expenses', 'create') && (
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={openNewPermModal}
-                  className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center gap-1.5 hover:bg-[#3A2216] dark:hover:bg-[#9C6820]"
+                  onClick={openExpensesPrintReport}
+                  className="px-3 py-2 text-xs font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] bg-white dark:bg-[#1B1512] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg flex items-center gap-1.5"
                 >
-                  <Plus className="w-3.5 h-3.5" /> {t('Add Permanent Expense')}
+                  <Printer className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Print Expense Report')}
                 </button>
-              )}
+                {hasModuleAccess(user, 'expenses', 'create') && (
+                  <button
+                    type="button"
+                    onClick={openNewPermModal}
+                    className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center gap-1.5 hover:bg-[#3A2216] dark:hover:bg-[#9C6820]"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> {t('Add Permanent Expense')}
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="overflow-x-auto">
@@ -753,19 +1103,32 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
 
       {mode === 'financial_reports' && statements && (
         <div className="space-y-5">
-          <div className="flex items-center justify-between bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 no-print">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 no-print">
             <div>
               <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Financial Statements (ETB)')}</h2>
               <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Live Profit &amp; Loss, Balance Sheet, and Cash Flow Statement</p>
             </div>
-            <button onClick={() => window.print()} className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center gap-1.5">
-              <Printer className="w-3.5 h-3.5" /> {t('Export / Print PDF')}
+            <button
+              type="button"
+              onClick={() => openFinancialStatementsReport('all')}
+              className="px-3.5 py-2 text-xs font-medium bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center gap-1.5"
+            >
+              <Printer className="w-3.5 h-3.5" /> {t('Print Preview & Select Printer')}
             </button>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-3 text-xs">
-              <h3 className="text-sm font-semibold border-b border-[#E8E2D9] dark:border-[#332720] pb-2">{t('Profit & Loss Statement')}</h3>
+              <div className="flex items-center justify-between border-b border-[#E8E2D9] dark:border-[#332720] pb-2">
+                <h3 className="text-sm font-semibold">{t('Profit & Loss Statement')}</h3>
+                <button
+                  type="button"
+                  onClick={() => openFinancialStatementsReport('pl')}
+                  className="px-2.5 py-1 text-[11px] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-md inline-flex items-center gap-1 text-[#4A2C1D] dark:text-[#E5B966]"
+                >
+                  <Printer className="w-3 h-3" /> {t('Print Preview')}
+                </button>
+              </div>
               <div className="font-semibold text-[#4A2C1D] dark:text-[#E5B966]">{t('Revenue')}</div>
               {statements.profitAndLoss.revenue.map((r: any) => (
                 <div key={r.code} className="flex justify-between"><span>{r.name}</span><span className="font-mono-num">{formatETB(r.normal_balance === 'Credit' ? r.balance : -r.balance)}</span></div>
@@ -783,7 +1146,16 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
             </div>
 
             <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-3 text-xs">
-              <h3 className="text-sm font-semibold border-b border-[#E8E2D9] dark:border-[#332720] pb-2">{t('Balance Sheet & Cash Flow')}</h3>
+              <div className="flex items-center justify-between border-b border-[#E8E2D9] dark:border-[#332720] pb-2">
+                <h3 className="text-sm font-semibold">{t('Balance Sheet & Cash Flow')}</h3>
+                <button
+                  type="button"
+                  onClick={() => openFinancialStatementsReport('bs')}
+                  className="px-2.5 py-1 text-[11px] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-md inline-flex items-center gap-1 text-[#4A2C1D] dark:text-[#E5B966]"
+                >
+                  <Printer className="w-3 h-3" /> {t('Print Preview')}
+                </button>
+              </div>
               <div className="font-semibold text-[#4A2C1D] dark:text-[#E5B966]">{t('Assets')} ({formatETB(statements.balanceSheet.totalAssets)})</div>
               {statements.balanceSheet.assets.map((a: any) => (
                 <div key={a.code} className="flex justify-between"><span>{a.name}</span><span className="font-mono-num">{formatETB(a.balance)}</span></div>
@@ -826,8 +1198,13 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
               <button onClick={() => exportRowsToCSV(`fikir-${reportType}.csv`, reportRows)} className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg flex items-center gap-1.5">
                 <Download className="w-3.5 h-3.5" /> {t('CSV / Excel')}
               </button>
-              <button onClick={() => window.print()} className="px-3 py-1.5 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center gap-1.5">
-                <Printer className="w-3.5 h-3.5" /> {t('Print / PDF')}
+              <button
+                type="button"
+                onClick={openBusinessReportPrint}
+                disabled={reportRows.length === 0}
+                className="px-3.5 py-2 text-xs font-medium bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Printer className="w-3.5 h-3.5" /> {t('Print Preview & Select Printer')}
               </button>
             </div>
           </div>
@@ -860,6 +1237,13 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
           </div>
         </div>
       )}
+
+      <ReportPrintModal
+        report={printReport}
+        shop={shopInfo}
+        userName={user.full_name}
+        onClose={() => setPrintReport(null)}
+      />
     </div>
   );
 }

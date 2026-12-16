@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" width="400" height="300">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FDF1EC"/>
+      <stop offset="100%" stop-color="#F4DCD2"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="45%" r="55%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="8" stdDeviation="7" flood-color="#3A2012" flood-opacity="0.18"/>
+    </filter>
+  </defs>
+  <rect width="400" height="300" fill="url(#bg)"/>
+  <rect width="400" height="300" fill="url(#glow)"/>
+  <ellipse cx="200" cy="225" rx="138" ry="24" fill="#3A2012" opacity="0.10"/>
+  <ellipse cx="200" cy="216" rx="126" ry="22" fill="#FFFDF9" stroke="#E7DEC8" stroke-width="2"/>
+  <ellipse cx="200" cy="214" rx="102" ry="15" fill="none" stroke="#F0E7D8" stroke-width="1.5"/>
+  <g filter="url(#shadow)">
+      <ellipse cx="200" cy="172" rx="86" ry="48" fill="#D99A52"/>
+      <ellipse cx="200" cy="160" rx="84" ry="44" fill="#FAD2CC"/>
+      <path d="M126 168 Q145 190 165 174 Q188 192 210 176 Q235 194 256 174 Q272 184 282 164" fill="#FAD2CC"/>
+      <ellipse cx="200" cy="160" rx="26" ry="13" fill="#F8E5D8"/>
+      <ellipse cx="200" cy="164" rx="22" ry="9" fill="#D99A52"/>
+      <rect x="152" y="134" width="12" height="4" rx="2" fill="#E55353" transform="rotate(20 152 134)"/>
+      <rect x="225" y="132" width="12" height="4" rx="2" fill="#F5B041" transform="rotate(-25 225 132)"/>
+      <rect x="250" y="152" width="12" height="4" rx="2" fill="#5DADE2" transform="rotate(15 250 152)"/>
+      <rect x="138" y="158" width="12" height="4" rx="2" fill="#58D68D" transform="rotate(-12 138 158)"/>
+      <rect x="190" y="128" width="12" height="4" rx="2" fill="#FFFFFF" transform="rotate(8 190 128)"/>
+    </g>
+  <rect x="14" y="14" width="72" height="22" rx="6" fill="#4A2C1D" opacity="0.88"/>
+  <text x="50" y="28.5" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="10.5" font-weight="700" fill="#FAF8F5">FBP-009</text>
+  <rect x="270" y="14" width="116" height="22" rx="6" fill="#C86D51" opacity="0.15" stroke="#C86D51" stroke-opacity="0.35"/>
+  <text x="328" y="28.5" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="600" fill="#4A2C1D">FIKIR BAKERY</text>
+  <text x="200" y="266" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#3A2012">Doughnut</text>
+  <text x="200" y="284" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="500" fill="#6B5E53">ዶናት · Pastries</text>
+</svg>

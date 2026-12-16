@@ -1,0 +1,134 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized Firebase administrator record granting elevated Firestore workspace access.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["owner", "it_admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "ErpWorkspaceSummary": {
+      "title": "ErpWorkspaceSummary",
+      "description": "Consolidated FIKIR Bakery & Pastry ERP workspace state and counts synced from the local server.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyName": { "type": "string", "maxLength": 160 },
+        "companyTin": { "type": "string", "maxLength": 64 },
+        "companyPhone": { "type": "string", "maxLength": 64 },
+        "companyEmail": { "type": "string", "maxLength": 160 },
+        "currency": { "type": "string", "maxLength": 16 },
+        "branchCount": { "type": "number" },
+        "productCount": { "type": "number" },
+        "employeeCount": { "type": "number" },
+        "totalInventoryValue": { "type": "number" },
+        "totalMonthlyExpenses": { "type": "number" },
+        "syncedByEmail": { "type": "string", "maxLength": 200 },
+        "syncedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "companyName",
+        "companyTin",
+        "currency",
+        "branchCount",
+        "productCount",
+        "employeeCount",
+        "syncedByEmail",
+        "syncedAt"
+      ]
+    },
+    "ErpCloudSnapshot": {
+      "title": "ErpCloudSnapshot",
+      "description": "Point-in-time cloud backup snapshot summary and structured settings/counts for recovery.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "snapshotName": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "companyName": { "type": "string", "maxLength": 160 },
+        "branchCount": { "type": "number" },
+        "productCount": { "type": "number" },
+        "employeeCount": { "type": "number" },
+        "customerCount": { "type": "number" },
+        "supplierCount": { "type": "number" },
+        "permanentExpenseCount": { "type": "number" },
+        "totalInventoryValue": { "type": "number" },
+        "createdByEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "snapshotName",
+        "companyName",
+        "branchCount",
+        "productCount",
+        "employeeCount",
+        "createdByEmail",
+        "createdAt"
+      ]
+    },
+    "ErpCatalogItem": {
+      "title": "ErpCatalogItem",
+      "description": "Synced bakery product or material catalog record stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 64 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 200 },
+        "categoryName": { "type": "string", "maxLength": 120 },
+        "productType": { "type": "string", "maxLength": 64 },
+        "unit": { "type": "string", "maxLength": 32 },
+        "costPrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "code", "name", "productType", "unit", "costPrice", "sellingPrice", "isActive", "updatedAt"]
+    },
+    "ErpPermanentExpense": {
+      "title": "ErpPermanentExpense",
+      "description": "Synced standing bakery operating expense schedule (staff meal, fuel, utilities, rent, payroll).",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "maxLength": 100 },
+        "title": { "type": "string", "maxLength": 200 },
+        "branchName": { "type": "string", "maxLength": 120 },
+        "defaultAmount": { "type": "number" },
+        "frequency": { "type": "string", "enum": ["Daily", "Weekly", "Monthly"] },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "category", "title", "defaultAmount", "frequency", "isActive", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin role directory keyed by Firebase UID."
+    },
+    "/erpWorkspaces/{uid}": {
+      "schema": { "$ref": "#/entities/ErpWorkspaceSummary" },
+      "description": "Consolidated ERP workspace summary synced by an authenticated ERP administrator."
+    },
+    "/erpWorkspaces/{uid}/snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/ErpCloudSnapshot" },
+      "description": "Point-in-time ERP backup snapshots stored under the authenticated workspace."
+    },
+    "/erpWorkspaces/{uid}/catalog/{itemId}": {
+      "schema": { "$ref": "#/entities/ErpCatalogItem" },
+      "description": "Synced catalog products and raw materials for cloud backup & cross-device lookup."
+    },
+    "/erpWorkspaces/{uid}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ErpPermanentExpense" },
+      "description": "Synced permanent operating expense schedules (staff meal, fuel, electricity, water, rent, payroll)."
+    }
+  }
+}

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, setAuthToken } from './api.ts';
+import { signOutFirebase } from './firebaseSync.ts';
 import { usePreferences } from './i18n.tsx';
 import { hasModuleAccess, NAV_GROUPS, type AuthUser, type PageId } from './types.ts';
 import { LoginScreen } from './components/LoginScreen.tsx';
@@ -86,6 +87,7 @@ export default function App() {
     } catch {
       // ignore
     }
+    await signOutFirebase().catch(() => {});
     setMobileMenuOpen(false);
     setAuthToken(null);
     setUser(null);
@@ -154,7 +156,7 @@ export default function App() {
   const renderPage = () => {
     switch (activePage) {
       case 'dashboard':
-        return <DashboardView onNavigate={setActivePage} />;
+        return <DashboardView onNavigate={setActivePage} userName={user.full_name} />;
       case 'pos':
         return <PosWorkspace user={user} />;
       case 'sales':
@@ -199,7 +201,7 @@ export default function App() {
       case 'audit_logs':
         return <AdminAndSystemView mode={activePage} user={user} onNotificationsChanged={refreshNotifications} />;
       default:
-        return <DashboardView onNavigate={setActivePage} />;
+        return <DashboardView onNavigate={setActivePage} userName={user.full_name} />;
     }
   };
 

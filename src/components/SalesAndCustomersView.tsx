@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { RotateCcw, Plus, Download, Wallet, QrCode, X } from 'lucide-react';
+import { RotateCcw, Plus, Download, Wallet, QrCode, X, Printer } from 'lucide-react';
 import { apiFetch } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import { exportRowsToCSV, formatETB, hasModuleAccess, type AuthUser } from '../types.ts';
+import { extractShopInfo, type ShopHeaderInfo } from '../utils/orderPdf.ts';
+import type { PrintableReportConfig } from '../utils/reportPdf.ts';
 import { ReceiptBillSlip, normalizeTransactionToSlip, type BillSlipData } from './ReceiptBillSlip.tsx';
+import { ReportPrintModal } from './ReportPrintModal.tsx';
 
 export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'customers'; user: AuthUser }) {
   const { t } = usePreferences();
@@ -16,12 +19,19 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
   const [payModal, setPayModal] = useState<any>(null);
   const [payAmount, setPayAmount] = useState('');
   const [slipModal, setSlipModal] = useState<BillSlipData | null>(null);
+  const [shopInfo, setShopInfo] = useState<ShopHeaderInfo>(() => extractShopInfo({}));
+  const [printReport, setPrintReport] = useState<PrintableReportConfig | null>(null);
 
   const load = async () => {
+    const cfgPromise = apiFetch('/api/settings').catch(() => ({}));
     if (mode === 'sales') {
-      setSales(await apiFetch('/api/sales'));
+      const [sList, cfg] = await Promise.all([apiFetch('/api/sales'), cfgPromise]);
+      setSales(sList);
+      setShopInfo(extractShopInfo(cfg || {}));
     } else {
-      setCustomers(await apiFetch('/api/customers'));
+      const [cList, cfg] = await Promise.all([apiFetch('/api/customers'), cfgPromise]);
+      setCustomers(cList);
+      setShopInfo(extractShopInfo(cfg || {}));
     }
   };
 
@@ -99,6 +109,69 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
               className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg flex items-center gap-1.5 hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6]"
             >
               <Download className="w-3.5 h-3.5" /> {t('Export CSV')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const completed = filtered.filter((s) => s.status === 'Completed');
+                const completedTotal = completed.reduce((sum, s) => sum + Number(s.total_amount || 0), 0);
+                const vatTotal = completed.reduce((sum, s) => sum + Number(s.tax_amount || 0), 0);
+                const returnedCount = filtered.length - completed.length;
+                setPrintReport({
+                  reportKey: 'sales-transactions-report',
+                  title: 'Sales Transactions & Returns Report',
+                  subtitle: search ? `Filtered by "${search}"` : 'POS Receipts, Payment Methods & VAT Summary',
+                  defaultOrientation: 'landscape',
+                  meta: [
+                    { label: 'Total Receipts', value: String(filtered.length) },
+                    { label: 'Search Filter', value: search || 'All' },
+                  ],
+                  kpis: [
+                    { label: 'Total Receipts', value: String(filtered.length) },
+                    { label: 'Completed Sales', value: formatETB(completedTotal), tone: 'positive' },
+                    { label: 'VAT Collected', value: formatETB(vatTotal), tone: 'accent' },
+                    { label: 'Returns', value: String(returnedCount), tone: returnedCount > 0 ? 'negative' : 'default' },
+                  ],
+                  sections: [
+                    {
+                      title: 'Sales Transactions Register',
+                      columns: [
+                        { key: 'receipt', label: 'Receipt #' },
+                        { key: 'date', label: 'Date & Time' },
+                        { key: 'branch', label: 'Branch / Cashier' },
+                        { key: 'customer', label: 'Customer' },
+                        { key: 'method', label: 'Payment' },
+                        { key: 'vat', label: 'VAT (ETB)', align: 'right' },
+                        { key: 'total', label: 'Total (ETB)', align: 'right' },
+                        { key: 'status', label: 'Status' },
+                      ],
+                      rows: filtered.map((s) => ({
+                        receipt: s.receipt_no,
+                        date: s.created_at,
+                        branch: `${s.branch_name.split(' ')[0]} · ${s.cashier_name}`,
+                        customer: s.customer_name,
+                        method: s.payment_method,
+                        vat: formatETB(s.tax_amount),
+                        total: formatETB(s.total_amount),
+                        status: s.status,
+                      })),
+                      totalsRow: {
+                        receipt: `TOTAL (${filtered.length})`,
+                        date: '',
+                        branch: '',
+                        customer: '',
+                        method: '',
+                        vat: formatETB(vatTotal),
+                        total: formatETB(completedTotal),
+                        status: '',
+                      },
+                    },
+                  ],
+                });
+              }}
+              className="px-3.5 py-1.5 text-xs font-medium bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center gap-1.5"
+            >
+              <Printer className="w-3.5 h-3.5" /> {t('Print Sales Report')}
             </button>
           </div>
         </div>
@@ -180,6 +253,13 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
             </div>
           </div>
         )}
+
+        <ReportPrintModal
+          report={printReport}
+          shop={shopInfo}
+          userName={user.full_name}
+          onClose={() => setPrintReport(null)}
+        />
       </div>
     );
   }
@@ -194,15 +274,69 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
             {t('Corporate hotel accounts, VIP retail loyalty points, credit limits, and collections')}
           </p>
         </div>
-        {hasModuleAccess(user, 'customers', 'create') && (
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setShowNewCust(true)}
-            className="px-3.5 py-2 text-xs font-medium bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg flex items-center gap-1.5"
+            onClick={() => {
+              const totalLimit = customers.reduce((s, c) => s + Number(c.credit_limit || 0), 0);
+              const totalBal = customers.reduce((s, c) => s + Number(c.balance || 0), 0);
+              setPrintReport({
+                reportKey: 'customers-receivables-report',
+                title: 'Customers & Accounts Receivable Report',
+                subtitle: 'Corporate & Retail Accounts, Credit Limits & Outstanding Balances',
+                kpis: [
+                  { label: 'Total Accounts', value: String(customers.length) },
+                  { label: 'Total Credit Limit', value: formatETB(totalLimit), tone: 'accent' },
+                  { label: 'Outstanding Receivables', value: formatETB(totalBal), tone: totalBal > 0 ? 'negative' : 'positive' },
+                ],
+                sections: [
+                  {
+                    title: 'Customer Accounts & Receivable Balances',
+                    columns: [
+                      { key: 'code', label: 'Code' },
+                      { key: 'name', label: 'Customer Name' },
+                      { key: 'type', label: 'Type' },
+                      { key: 'phone', label: 'Phone' },
+                      { key: 'limit', label: 'Credit Limit', align: 'right' },
+                      { key: 'balance', label: 'Outstanding Balance', align: 'right' },
+                      { key: 'pts', label: 'Loyalty Pts', align: 'right' },
+                    ],
+                    rows: customers.map((c) => ({
+                      code: c.code,
+                      name: c.name,
+                      type: c.customer_type,
+                      phone: c.phone || '—',
+                      limit: formatETB(c.credit_limit),
+                      balance: formatETB(c.balance),
+                      pts: c.loyalty_points ?? 0,
+                    })),
+                    totalsRow: {
+                      code: 'TOTAL',
+                      name: `${customers.length} customers`,
+                      type: '',
+                      phone: '',
+                      limit: formatETB(totalLimit),
+                      balance: formatETB(totalBal),
+                      pts: '',
+                    },
+                  },
+                ],
+              });
+            }}
+            className="px-3 py-2 text-xs font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg flex items-center gap-1.5"
           >
-            <Plus className="w-3.5 h-3.5" /> {t('Add Customer')}
+            <Printer className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Print Receivables Report')}
           </button>
-        )}
+          {hasModuleAccess(user, 'customers', 'create') && (
+            <button
+              type="button"
+              onClick={() => setShowNewCust(true)}
+              className="px-3.5 py-2 text-xs font-medium bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg flex items-center gap-1.5"
+            >
+              <Plus className="w-3.5 h-3.5" /> {t('Add Customer')}
+            </button>
+          )}
+        </div>
       </div>
       {error && (
         <div className="p-3 bg-[#FEF2F2] dark:bg-[#2B1414] border border-[#FECACA] dark:border-[#7F1D1D] rounded-lg text-xs text-[#B91C1C] dark:text-[#FCA5A5]">
@@ -286,6 +420,12 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
           </form>
         </div>
       )}
+      <ReportPrintModal
+        report={printReport}
+        shop={shopInfo}
+        userName={user.full_name}
+        onClose={() => setPrintReport(null)}
+      />
     </div>
   );
 }

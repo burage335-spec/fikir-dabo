@@ -58,6 +58,7 @@ export function initDatabase() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       code TEXT NOT NULL UNIQUE,
       name TEXT NOT NULL,
+      name_am TEXT,
       supervisor_name TEXT
     );
 
@@ -425,6 +426,7 @@ export function initDatabase() {
       shift_no TEXT NOT NULL UNIQUE,
       branch_id INTEGER NOT NULL REFERENCES branches(id),
       cashier_id INTEGER NOT NULL REFERENCES users(id),
+      cashier_employee_id INTEGER REFERENCES employees(id),
       opened_at TEXT NOT NULL DEFAULT (datetime('now')),
       closed_at TEXT,
       opening_cash REAL NOT NULL DEFAULT 0,
@@ -442,6 +444,7 @@ export function initDatabase() {
       warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),
       shift_id INTEGER REFERENCES pos_shifts(id),
       cashier_id INTEGER NOT NULL REFERENCES users(id),
+      cashier_employee_id INTEGER REFERENCES employees(id),
       customer_id INTEGER REFERENCES customers(id),
       subtotal REAL NOT NULL,
       discount_amount REAL NOT NULL DEFAULT 0,
@@ -531,6 +534,7 @@ export function initDatabase() {
       emp_code TEXT NOT NULL UNIQUE,
       id_number TEXT,
       full_name TEXT NOT NULL,
+      full_name_am TEXT,
       phone TEXT NOT NULL,
       email TEXT,
       address TEXT,
@@ -538,6 +542,7 @@ export function initDatabase() {
       department_id INTEGER NOT NULL REFERENCES departments(id),
       branch_id INTEGER NOT NULL REFERENCES branches(id),
       position TEXT NOT NULL,
+      position_am TEXT,
       hire_date TEXT NOT NULL,
       contract_type TEXT NOT NULL DEFAULT 'Permanent',
       basic_salary REAL NOT NULL DEFAULT 0,
@@ -640,24 +645,67 @@ export function initDatabase() {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS pos_z_reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      z_report_no TEXT NOT NULL UNIQUE,
+      scope_type TEXT NOT NULL,
+      branch_id INTEGER NOT NULL REFERENCES branches(id),
+      shift_id INTEGER REFERENCES pos_shifts(id),
+      cashier_id INTEGER REFERENCES users(id),
+      cashier_employee_id INTEGER REFERENCES employees(id),
+      report_date TEXT NOT NULL,
+      opening_cash REAL NOT NULL DEFAULT 0,
+      expected_cash REAL NOT NULL DEFAULT 0,
+      counted_cash REAL NOT NULL DEFAULT 0,
+      variance REAL NOT NULL DEFAULT 0,
+      gross_sales REAL NOT NULL DEFAULT 0,
+      discounts REAL NOT NULL DEFAULT 0,
+      tax_amount REAL NOT NULL DEFAULT 0,
+      net_sales REAL NOT NULL DEFAULT 0,
+      returns_total REAL NOT NULL DEFAULT 0,
+      transaction_count INTEGER NOT NULL DEFAULT 0,
+      summary_json TEXT NOT NULL,
+      notes TEXT,
+      generated_by INTEGER NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE INDEX IF NOT EXISTS idx_inv_prod ON inventory(product_id);
     CREATE INDEX IF NOT EXISTS idx_inv_exp ON inventory(expiry_date);
     CREATE INDEX IF NOT EXISTS idx_pos_date ON pos_transactions(created_at);
+    CREATE INDEX IF NOT EXISTS idx_pos_z_date ON pos_z_reports(report_date, branch_id);
     CREATE INDEX IF NOT EXISTS idx_je_date ON journal_entries(entry_date);
     CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_logs(created_at);
   `);
+
+  const posShiftCols = (db.prepare('PRAGMA table_info(pos_shifts)').all() as { name: string }[]).map((c) => c.name);
+  if (!posShiftCols.includes('cashier_employee_id')) db.exec('ALTER TABLE pos_shifts ADD COLUMN cashier_employee_id INTEGER REFERENCES employees(id)');
+
+  const posTxCols = (db.prepare('PRAGMA table_info(pos_transactions)').all() as { name: string }[]).map((c) => c.name);
+  if (!posTxCols.includes('cashier_employee_id')) db.exec('ALTER TABLE pos_transactions ADD COLUMN cashier_employee_id INTEGER REFERENCES employees(id)');
+
+  const posZCols = (db.prepare('PRAGMA table_info(pos_z_reports)').all() as { name: string }[]).map((c) => c.name);
+  if (!posZCols.includes('cashier_employee_id')) db.exec('ALTER TABLE pos_z_reports ADD COLUMN cashier_employee_id INTEGER REFERENCES employees(id)');
 
   const branchCount = (db.prepare('SELECT COUNT(*) as c FROM branches').get() as { c: number }).c;
   if (branchCount === 0) {
     seedInitialData();
   } else {
-    db.prepare("UPDATE branches SET code = 'BR-GOND', name = 'Gonder sefer', address = 'Gonder Sefer, Gambella' WHERE code = 'BR-BOLE' OR name = 'Bole Flagship Bakery & Atelier'").run();
-    db.prepare("UPDATE branches SET code = 'BR-GILO', name = 'Gilo adebabay', address = 'Gilo Adebabay, Gambella' WHERE code = 'BR-KAZ' OR name = 'Kazanchis Pastry Boutique'").run();
+    db.prepare("UPDATE branches SET code = 'FBP-GOND', name = 'FBP Gonder Sefer', address = 'Gonder Sefer, Gambella' WHERE code IN ('BR-BOLE', 'BR-GOND') OR name IN ('Bole Flagship Bakery & Atelier', 'Gonder sefer')").run();
+    db.prepare("UPDATE branches SET code = 'FBP-GILO', name = 'FBP Gilo Adebabay', address = 'Gilo Adebabay, Gambella' WHERE code IN ('BR-KAZ', 'BR-GILO') OR name IN ('Kazanchis Pastry Boutique', 'Gilo adebabay')").run();
     db.prepare("UPDATE branches SET code = 'BR-GAMB', name = 'Gambella', address = 'Main Road, Gambella' WHERE code = 'BR-SAR' OR name = 'Sarbet Artisan Bakehouse'").run();
-    db.prepare("UPDATE warehouses SET name = 'Gonder sefer Central Finished & Retail Store' WHERE code = 'WH-BOLE-MAIN'").run();
-    db.prepare("UPDATE warehouses SET name = 'Gonder sefer Cold Room & Dry Ingredients Store' WHERE code = 'WH-BOLE-RAW'").run();
-    db.prepare("UPDATE warehouses SET name = 'Gilo adebabay Boutique Store' WHERE code = 'WH-KAZ-MAIN'").run();
+    db.prepare("UPDATE warehouses SET name = 'FBP Gonder Sefer Central Finished & Retail Store' WHERE code = 'WH-BOLE-MAIN'").run();
+    db.prepare("UPDATE warehouses SET name = 'FBP Gonder Sefer Cold Room & Dry Ingredients Store' WHERE code = 'WH-BOLE-RAW'").run();
+    db.prepare("UPDATE warehouses SET name = 'FBP Gilo Adebabay Boutique Store' WHERE code = 'WH-KAZ-MAIN'").run();
     db.prepare("UPDATE warehouses SET name = 'Gambella Bakehouse Store' WHERE code = 'WH-SAR-MAIN'").run();
+    db.prepare("UPDATE pos_shifts SET shift_no = 'FBP-GONDER-1210' WHERE shift_no = 'SHF-BOLE-1210'").run();
+    db.prepare("UPDATE notifications SET message = 'FBP Gonder Sefer Morning Shift (FBP-GONDER-1210) is currently open.' WHERE title = 'Active POS Shift' AND message LIKE '%SHF-BOLE-1210%'").run();
+  }
+
+  const defaultCashierEmp = db.prepare("SELECT id FROM employees WHERE status = 'Active' AND LOWER(position) LIKE '%cashier%' ORDER BY id ASC LIMIT 1").get() as { id: number } | undefined;
+  if (defaultCashierEmp) {
+    db.prepare("UPDATE pos_shifts SET cashier_employee_id = ? WHERE shift_no = 'FBP-GONDER-1210' AND cashier_employee_id IS NULL").run(defaultCashierEmp.id);
+    db.prepare("UPDATE pos_transactions SET cashier_employee_id = ? WHERE shift_id IN (SELECT id FROM pos_shifts WHERE shift_no = 'FBP-GONDER-1210') AND cashier_employee_id IS NULL").run(defaultCashierEmp.id);
   }
 
   // Idempotent upgrades for existing SQLite databases
@@ -710,34 +758,18 @@ export function initDatabase() {
     ('5200', 'Daily Kitchen Consumption Expense', 'Expense', 'Debit', 0)
   `).run();
 
+  const deptCols = (db.prepare('PRAGMA table_info(departments)').all() as { name: string }[]).map((c) => c.name);
+  if (!deptCols.includes('name_am')) db.exec('ALTER TABLE departments ADD COLUMN name_am TEXT');
+
   const empCols = (db.prepare('PRAGMA table_info(employees)').all() as { name: string }[]).map((c) => c.name);
+  if (!empCols.includes('full_name_am')) db.exec('ALTER TABLE employees ADD COLUMN full_name_am TEXT');
+  if (!empCols.includes('position_am')) db.exec('ALTER TABLE employees ADD COLUMN position_am TEXT');
   if (!empCols.includes('photo_url')) db.exec('ALTER TABLE employees ADD COLUMN photo_url TEXT');
   if (!empCols.includes('cv_data_url')) db.exec('ALTER TABLE employees ADD COLUMN cv_data_url TEXT');
   if (!empCols.includes('cv_filename')) db.exec('ALTER TABLE employees ADD COLUMN cv_filename TEXT');
   if (!empCols.includes('id_number')) db.exec('ALTER TABLE employees ADD COLUMN id_number TEXT');
   if (!empCols.includes('bank_name')) db.exec('ALTER TABLE employees ADD COLUMN bank_name TEXT');
   if (!empCols.includes('bank_account_number')) db.exec('ALTER TABLE employees ADD COLUMN bank_account_number TEXT');
-
-  const seedEmpBankMap: Record<string, [string, string, string]> = {
-    'EMP-001': ['ETH-ID-104821', 'Commercial Bank of Ethiopia', '1000245819201'],
-    'EMP-002': ['ETH-ID-104822', 'Commercial Bank of Ethiopia', '1000245819202'],
-    'EMP-003': ['ETH-ID-104823', 'Commercial Bank of Ethiopia', '1000245819203'],
-    'EMP-004': ['ETH-ID-104824', 'Dashen Bank', '0042819204114'],
-    'EMP-005': ['ETH-ID-104825', 'Commercial Bank of Ethiopia', '1000245819205'],
-    'EMP-006': ['ETH-ID-104826', 'Commercial Bank of Ethiopia', '1000245819206'],
-    'EMP-007': ['ETH-ID-104827', 'Awash Bank', '0132089145207'],
-    'EMP-008': ['ETH-ID-104828', 'Commercial Bank of Ethiopia', '1000245819208'],
-  };
-  const backfillEmpStmt = db.prepare(`
-    UPDATE employees
-    SET id_number = COALESCE(id_number, ?),
-        bank_name = COALESCE(bank_name, ?),
-        bank_account_number = COALESCE(bank_account_number, ?)
-    WHERE emp_code = ? AND (id_number IS NULL OR bank_account_number IS NULL)
-  `);
-  for (const [code, [idNum, bank, acct]] of Object.entries(seedEmpBankMap)) {
-    backfillEmpStmt.run(idNum, bank, acct, code);
-  }
 
   const novPay = db.prepare("SELECT id FROM payroll_runs WHERE payroll_no = 'PAY-2026-11'").get() as { id: number } | undefined;
   if (novPay) {
@@ -840,14 +872,18 @@ export function initDatabase() {
   }
   const expUser = db.prepare("SELECT id FROM users WHERE username = 'expenses'").get();
   if (!expUser) {
+    const defaultDeptId = (db.prepare("SELECT id FROM departments WHERE code = 'DEPT-BFM'").get() as { id: number } | undefined)?.id
+      || (db.prepare('SELECT id FROM departments ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id
+      || null;
     db.prepare(
-      'INSERT INTO users (username, full_name, email, password_hash, role_id, branch_id, department_id) VALUES (?, ?, ?, ?, ?, 1, 6)'
+      'INSERT INTO users (username, full_name, email, password_hash, role_id, branch_id, department_id) VALUES (?, ?, ?, ?, ?, 1, ?)'
     ).run(
       'expenses',
       'Birtukan Tadesse (Expense & Payroll)',
       'birtukan@fikirbakery.et',
       hashPassword('Fikir@2026'),
-      role11.id
+      role11.id,
+      defaultDeptId
     );
   }
 
@@ -873,6 +909,630 @@ export function initDatabase() {
       insPermExp.run(firstBranch, cat, title, amt, freq, acc, day, notes);
     }
   }
+
+  // Idempotent replacement of product catalog with the exact 39-item master list
+  const catalogMigrated = db.prepare("SELECT value FROM system_settings WHERE key = 'product_catalog_v2_39'").get() as { value: string } | undefined;
+  if (catalogMigrated?.value !== '1') {
+    replaceProductCatalogWith39Items();
+  }
+
+  // Idempotent replacement of employee roster with the exact 77-employee bilingual list
+  const empMigrated = db.prepare("SELECT value FROM system_settings WHERE key = 'employee_payroll_v2_77'").get() as { value: string } | undefined;
+  if (empMigrated?.value !== '1') {
+    replaceEmployeeListWith77();
+  }
+
+  // Idempotent seeding of the 6 categories and 30 sellable bakery & pastry products with sample images
+  const sellableMigrated = db.prepare("SELECT value FROM system_settings WHERE key = 'sellable_catalog_v1_30'").get() as { value: string } | undefined;
+  if (sellableMigrated?.value !== '1') {
+    seedSellableCatalog30();
+  }
+
+  // Ensure Owner account displays Sisay Dejene
+  db.prepare(
+    "UPDATE users SET full_name = 'Sisay Dejene (Owner)', email = 'sisay@fikirbakery.et' WHERE username = 'owner' AND (full_name LIKE '%Fikirte%' OR email = 'fikirte@fikirbakery.et')"
+  ).run();
+}
+
+export const MASTER_CATALOG_ITEMS_39: Array<{
+  code: string;
+  barcode: string;
+  name: string;
+  categoryKey: string;
+  productType: 'Raw Material' | 'Packaging' | 'Consumables';
+  unit: string;
+  costPrice: number;
+  reorderLevel: number;
+  initialQty: number;
+}> = [
+  { code: 'ITM-001', barcode: '8901000001015', name: 'Flour', categoryKey: 'Raw Baking Ingredients', productType: 'Raw Material', unit: 'kg', costPrice: 82, reorderLevel: 200, initialQty: 850 },
+  { code: 'ITM-002', barcode: '8901000001022', name: 'Diesel', categoryKey: 'Fuel & Bakery Consumables', productType: 'Consumables', unit: 'L', costPrice: 98, reorderLevel: 100, initialQty: 320 },
+  { code: 'ITM-003', barcode: '8901000001039', name: 'Magimix', categoryKey: 'Raw Baking Ingredients', productType: 'Raw Material', unit: 'kg', costPrice: 460, reorderLevel: 15, initialQty: 45 },
+  { code: 'ITM-004', barcode: '8901000001046', name: 'Yeast', categoryKey: 'Raw Baking Ingredients', productType: 'Raw Material', unit: 'kg', costPrice: 520, reorderLevel: 20, initialQty: 60 },
+  { code: 'ITM-005', barcode: '8901000001053', name: 'Baking Powder', categoryKey: 'Raw Baking Ingredients', productType: 'Raw Material', unit: 'kg', costPrice: 380, reorderLevel: 12, initialQty: 36 },
+  { code: 'ITM-006', barcode: '8901000001060', name: 'Caramel Gel', categoryKey: 'Gels, Chocolate & Flavors', productType: 'Raw Material', unit: 'kg', costPrice: 640, reorderLevel: 8, initialQty: 24 },
+  { code: 'ITM-007', barcode: '8901000001077', name: 'Strong Gel', categoryKey: 'Gels, Chocolate & Flavors', productType: 'Raw Material', unit: 'kg', costPrice: 590, reorderLevel: 8, initialQty: 22 },
+  { code: 'ITM-008', barcode: '8901000001084', name: 'Chocolate Gel', categoryKey: 'Gels, Chocolate & Flavors', productType: 'Raw Material', unit: 'kg', costPrice: 680, reorderLevel: 10, initialQty: 28 },
+  { code: 'ITM-009', barcode: '8901000001091', name: 'Donut Chocolate', categoryKey: 'Gels, Chocolate & Flavors', productType: 'Raw Material', unit: 'kg', costPrice: 920, reorderLevel: 12, initialQty: 34 },
+  { code: 'ITM-010', barcode: '8901000001107', name: 'Marmalade', categoryKey: 'Gels, Chocolate & Flavors', productType: 'Raw Material', unit: 'kg', costPrice: 490, reorderLevel: 10, initialQty: 25 },
+  { code: 'ITM-011', barcode: '8901000001114', name: 'Cooking Oil', categoryKey: 'Raw Baking Ingredients', productType: 'Raw Material', unit: 'L', costPrice: 240, reorderLevel: 60, initialQty: 180 },
+  { code: 'ITM-012', barcode: '8901000001121', name: 'Butter', categoryKey: 'Raw Baking Ingredients', productType: 'Raw Material', unit: 'kg', costPrice: 620, reorderLevel: 40, initialQty: 30 },
+  { code: 'ITM-013', barcode: '8901000001138', name: 'Black Fistal', categoryKey: 'Packaging & Boxes', productType: 'Packaging', unit: 'pack', costPrice: 65, reorderLevel: 40, initialQty: 140 },
+  { code: 'ITM-014', barcode: '8901000001145', name: 'Small Fistal', categoryKey: 'Packaging & Boxes', productType: 'Packaging', unit: 'pack', costPrice: 45, reorderLevel: 50, initialQty: 180 },
+  { code: 'ITM-015', barcode: '8901000001152', name: 'Large Yellow Fistal', categoryKey: 'Packaging & Boxes', productType: 'Packaging', unit: 'pack', costPrice: 85, reorderLevel: 30, initialQty: 110 },
+  { code: 'ITM-016', barcode: '8901000001169', name: 'Cake Spoons', categoryKey: 'Packaging & Boxes', productType: 'Packaging', unit: 'pack', costPrice: 120, reorderLevel: 25, initialQty: 75 },
+  { code: 'ITM-017', barcode: '8901000001176', name: 'Nuts', categoryKey: 'Raw Baking Ingredients', productType: 'Raw Material', unit: 'kg', costPrice: 890, reorderLevel: 15, initialQty: 42 },
+  { code: 'ITM-018', barcode: '8901000001183', name: 'Cake Cups', categoryKey: 'Packaging & Boxes', productType: 'Packaging', unit: 'pack', costPrice: 180, reorderLevel: 30, initialQty: 95 },
+  { code: 'ITM-019', barcode: '8901000001190', name: 'Sugar', categoryKey: 'Raw Baking Ingredients', productType: 'Raw Material', unit: 'kg', costPrice: 115, reorderLevel: 100, initialQty: 420 },
+  { code: 'ITM-020', barcode: '8901000001206', name: 'Salt', categoryKey: 'Raw Baking Ingredients', productType: 'Raw Material', unit: 'kg', costPrice: 45, reorderLevel: 25, initialQty: 90 },
+  { code: 'ITM-021', barcode: '8901000001213', name: 'Shanti', categoryKey: 'Gels, Chocolate & Flavors', productType: 'Raw Material', unit: 'kg', costPrice: 740, reorderLevel: 15, initialQty: 40 },
+  { code: 'ITM-022', barcode: '8901000001220', name: 'Large Plastic Bags', categoryKey: 'Packaging & Boxes', productType: 'Packaging', unit: 'pack', costPrice: 140, reorderLevel: 30, initialQty: 120 },
+  { code: 'ITM-023', barcode: '8901000001237', name: 'Small Plastic Bags', categoryKey: 'Packaging & Boxes', productType: 'Packaging', unit: 'pack', costPrice: 95, reorderLevel: 40, initialQty: 160 },
+  { code: 'ITM-024', barcode: '8901000001244', name: 'Powder Food Colour', categoryKey: 'Gels, Chocolate & Flavors', productType: 'Raw Material', unit: 'pcs', costPrice: 160, reorderLevel: 10, initialQty: 32 },
+  { code: 'ITM-025', barcode: '8901000001251', name: 'Liquid Food Colour', categoryKey: 'Gels, Chocolate & Flavors', productType: 'Raw Material', unit: 'pcs', costPrice: 190, reorderLevel: 10, initialQty: 28 },
+  { code: 'ITM-026', barcode: '8901000001268', name: 'Claser', categoryKey: 'Gels, Chocolate & Flavors', productType: 'Raw Material', unit: 'pcs', costPrice: 310, reorderLevel: 8, initialQty: 24 },
+  { code: 'ITM-027', barcode: '8901000001275', name: 'Super Gato', categoryKey: 'Gels, Chocolate & Flavors', productType: 'Raw Material', unit: 'pcs', costPrice: 280, reorderLevel: 10, initialQty: 30 },
+  { code: 'ITM-028', barcode: '8901000001282', name: 'Kermila', categoryKey: 'Gels, Chocolate & Flavors', productType: 'Raw Material', unit: 'kg', costPrice: 540, reorderLevel: 12, initialQty: 35 },
+  { code: 'ITM-029', barcode: '8901000001299', name: 'Vaselico', categoryKey: 'Gels, Chocolate & Flavors', productType: 'Raw Material', unit: 'pcs', costPrice: 260, reorderLevel: 8, initialQty: 20 },
+  { code: 'ITM-030', barcode: '8901000001305', name: 'Ribbon', categoryKey: 'Packaging & Boxes', productType: 'Packaging', unit: 'roll', costPrice: 110, reorderLevel: 20, initialQty: 65 },
+  { code: 'ITM-031', barcode: '8901000001312', name: 'Plastic Kura', categoryKey: 'Packaging & Boxes', productType: 'Packaging', unit: 'pcs', costPrice: 35, reorderLevel: 80, initialQty: 240 },
+  { code: 'ITM-032', barcode: '8901000001329', name: 'Carton Kura', categoryKey: 'Packaging & Boxes', productType: 'Packaging', unit: 'pcs', costPrice: 48, reorderLevel: 80, initialQty: 260 },
+  { code: 'ITM-033', barcode: '8901000001336', name: 'Cookie Kura', categoryKey: 'Packaging & Boxes', productType: 'Packaging', unit: 'pcs', costPrice: 40, reorderLevel: 60, initialQty: 200 },
+  { code: 'ITM-034', barcode: '8901000001343', name: 'Temper', categoryKey: 'Gels, Chocolate & Flavors', productType: 'Raw Material', unit: 'pcs', costPrice: 320, reorderLevel: 8, initialQty: 18 },
+  { code: 'ITM-035', barcode: '8901000001350', name: 'Castrol', categoryKey: 'Fuel & Bakery Consumables', productType: 'Consumables', unit: 'L', costPrice: 450, reorderLevel: 10, initialQty: 24 },
+  { code: 'ITM-036', barcode: '8901000001367', name: 'Sticker', categoryKey: 'Packaging & Boxes', productType: 'Packaging', unit: 'roll', costPrice: 150, reorderLevel: 15, initialQty: 45 },
+  { code: 'ITM-037', barcode: '8901000001374', name: 'Cake Belt', categoryKey: 'Packaging & Boxes', productType: 'Packaging', unit: 'roll', costPrice: 210, reorderLevel: 10, initialQty: 30 },
+  { code: 'ITM-038', barcode: '8901000001381', name: 'Strawberry', categoryKey: 'Gels, Chocolate & Flavors', productType: 'Raw Material', unit: 'kg', costPrice: 480, reorderLevel: 10, initialQty: 8 },
+  { code: 'ITM-039', barcode: '8901000001398', name: 'Stracho', categoryKey: 'Gels, Chocolate & Flavors', productType: 'Raw Material', unit: 'pcs', costPrice: 290, reorderLevel: 8, initialQty: 20 },
+];
+
+function seedMasterCatalog39(rawWarehouseId: number, firstBranchId: number) {
+  const catDefs: Array<[string, string, string]> = [
+    ['Raw Baking Ingredients', 'Raw Material', 'Flour, yeast, baking powder, butter, oil, sugar, salt, magimix, and nuts'],
+    ['Gels, Chocolate & Flavors', 'Raw Material', 'Caramel/strong/chocolate gels, donut chocolate, marmalade, shanti, food colours, and pastry flavors'],
+    ['Packaging & Boxes', 'Packaging', 'Fistal bags, plastic bags, cake spoons, cake cups, ribbons, kuras, stickers, and cake belts'],
+    ['Fuel & Bakery Consumables', 'Consumables', 'Diesel fuel, Castrol lubricants, and oven operating supplies'],
+    ['Finished Goods & Pastries', 'Finished Good', 'Finished baked breads, pastries, and celebration cakes for POS'],
+  ];
+  const upsertCat = db.prepare(`
+    INSERT INTO categories (name, type, description) VALUES (?, ?, ?)
+    ON CONFLICT(name) DO UPDATE SET type = excluded.type, description = excluded.description
+  `);
+  for (const c of catDefs) upsertCat.run(...c);
+
+  const catIdByName = new Map<string, number>();
+  const cats = db.prepare('SELECT id, name FROM categories').all() as { id: number; name: string }[];
+  for (const c of cats) catIdByName.set(c.name, c.id);
+
+  const insProd = db.prepare(`
+    INSERT INTO products (code, barcode, barcode_format, name, category_id, product_type, unit, cost_price, selling_price, tax_rate, reorder_level, is_weight_based, track_expiry, image_url)
+    VALUES (?, ?, 'CODE128', ?, ?, ?, ?, ?, 0, 15, ?, ?, 1, NULL)
+  `);
+  const insBarcode = db.prepare('INSERT INTO barcodes (product_id, barcode_value, format, batch_number) VALUES (?, ?, ?, ?)');
+  const insInv = db.prepare('INSERT INTO inventory (warehouse_id, product_id, batch_number, expiry_date, qty_on_hand, unit_cost) VALUES (?, ?, ?, ?, ?, ?)');
+
+  const idByName = new Map<string, number>();
+  for (const item of MASTER_CATALOG_ITEMS_39) {
+    const catId = catIdByName.get(item.categoryKey) || cats[0]?.id || 1;
+    const isWeight = item.unit === 'kg' || item.unit === 'L' ? 1 : 0;
+    const r = insProd.run(
+      item.code, item.barcode, item.name, catId, item.productType,
+      item.unit, item.costPrice, item.reorderLevel, isWeight
+    );
+    const prodId = Number(r.lastInsertRowid);
+    idByName.set(item.name, prodId);
+    insBarcode.run(prodId, item.barcode, 'CODE128', 'BATCH-2026-01');
+    const expDate = item.productType === 'Packaging' ? null : (item.name === 'Strawberry' ? '2026-12-20' : '2027-06-30');
+    insInv.run(rawWarehouseId, prodId, `${item.code}-01`, expDate, item.initialQty, item.costPrice);
+  }
+
+  // Re-seed sample stock issue, purchase orders, and daily kitchen consumption using the new 39-item IDs
+  const flourId = idByName.get('Flour') || 1;
+  const butterId = idByName.get('Butter') || flourId;
+  const sugarId = idByName.get('Sugar') || flourId;
+  const oilId = idByName.get('Cooking Oil') || flourId;
+  const chocId = idByName.get('Donut Chocolate') || flourId;
+  const kuraId = idByName.get('Carton Kura') || flourId;
+
+  const r1 = db.prepare(`
+    INSERT INTO stock_issue_orders (issue_number, branch_id, warehouse_id, department_name, recipient_name, issue_date, status, total_cost, notes, requested_by, approved_by, issued_at)
+    VALUES ('ISS-2026-301', ?, ?, 'Artisan Bread Production', 'Samuel Girma (Head Baker)', '2026-12-12', 'Issued', ?, 'Morning Flour, Yeast & Butter production issue', 4, 2, '2026-12-12 06:30:00')
+  `).run(firstBranchId, rawWarehouseId, Number((25 * 82).toFixed(2)));
+  db.prepare('INSERT INTO stock_issue_items (issue_id, product_id, batch_number, qty, unit_cost, line_total) VALUES (?, ?, ?, ?, ?, ?)').run(
+    Number(r1.lastInsertRowid), flourId, 'AUTO-FIFO', 25, 82, 2050
+  );
+
+  const r2 = db.prepare(`
+    INSERT INTO stock_issue_orders (issue_number, branch_id, warehouse_id, department_name, recipient_name, issue_date, status, total_cost, notes, requested_by)
+    VALUES ('ISS-2026-302', ?, ?, 'Patisserie & Celebration Cakes', 'Mekdes Tesfaye', '2026-12-13', 'Pending Approval', ?, 'Carton Kura & Donut Chocolate counter prep', 4)
+  `).run(firstBranchId, rawWarehouseId, Number((30 * 48).toFixed(2)));
+  db.prepare('INSERT INTO stock_issue_items (issue_id, product_id, batch_number, qty, unit_cost, line_total) VALUES (?, ?, ?, ?, ?, ?)').run(
+    Number(r2.lastInsertRowid), kuraId, 'AUTO-FIFO', 30, 48, 1440
+  );
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const yestIso = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const kc1 = db.prepare(`
+    INSERT INTO kitchen_consumptions (consumption_no, branch_id, warehouse_id, consumption_date, kitchen_section, recorded_by_name, total_cost, deduct_stock, notes, created_by)
+    VALUES ('KTC-2026-101', ?, ?, ?, 'Bread & Viennoiserie Kitchen', 'Samuel Girma', ?, 0, 'Daily Flour & Butter dough prep', 6)
+  `).run(firstBranchId, rawWarehouseId, todayIso, Number((20 * 82 + 6 * 620).toFixed(2)));
+  db.prepare('INSERT INTO kitchen_consumption_items (consumption_id, product_id, qty, unit, unit_cost, line_total, notes) VALUES (?, ?, 20, ?, 82, ?, ?)').run(
+    Number(kc1.lastInsertRowid), flourId, 'kg', 1640, 'Morning bread & pastry dough'
+  );
+  db.prepare('INSERT INTO kitchen_consumption_items (consumption_id, product_id, qty, unit, unit_cost, line_total, notes) VALUES (?, ?, 6, ?, 620, ?, ?)').run(
+    Number(kc1.lastInsertRowid), butterId, 'kg', 3720, 'Lamination & batter butter'
+  );
+
+  const kc2 = db.prepare(`
+    INSERT INTO kitchen_consumptions (consumption_no, branch_id, warehouse_id, consumption_date, kitchen_section, recorded_by_name, total_cost, deduct_stock, notes, created_by)
+    VALUES ('KTC-2026-100', ?, ?, ?, 'Patisserie & Cake Station', 'Mekdes Tesfaye', ?, 0, 'Sugar, Cooking Oil & Donut Chocolate prep', 6)
+  `).run(firstBranchId, rawWarehouseId, yestIso, Number((12 * 115 + 8 * 240 + 4 * 920).toFixed(2)));
+  db.prepare('INSERT INTO kitchen_consumption_items (consumption_id, product_id, qty, unit, unit_cost, line_total, notes) VALUES (?, ?, 12, ?, 115, ?, ?)').run(
+    Number(kc2.lastInsertRowid), sugarId, 'kg', 1380, 'Sponge & syrup prep'
+  );
+  db.prepare('INSERT INTO kitchen_consumption_items (consumption_id, product_id, qty, unit, unit_cost, line_total, notes) VALUES (?, ?, 8, ?, 240, ?, ?)').run(
+    Number(kc2.lastInsertRowid), oilId, 'L', 1920, 'Donut & pastry frying oil'
+  );
+  db.prepare('INSERT INTO kitchen_consumption_items (consumption_id, product_id, qty, unit, unit_cost, line_total, notes) VALUES (?, ?, 4, ?, 920, ?, ?)').run(
+    Number(kc2.lastInsertRowid), chocId, 'kg', 3680, 'Donut glaze coating'
+  );
+
+  // Sample Purchase Orders linked to valid suppliers
+  const sups = db.prepare('SELECT id FROM suppliers ORDER BY id ASC').all() as { id: number }[];
+  if (sups.length > 0) {
+    const s1 = sups[0].id;
+    const s2 = sups[1]?.id || s1;
+    const po1 = db.prepare(`
+      INSERT INTO purchase_orders (po_number, supplier_id, branch_id, warehouse_id, order_date, expected_date, status, subtotal, tax_amount, total_amount, notes, created_by, approved_by)
+      VALUES ('PO-2026-201', ?, ?, ?, '2026-12-09', '2026-12-12', 'Approved', 24800, 3720, 28520, 'Butter & Sugar stock replenishment', 5, 2)
+    `).run(s2, firstBranchId, rawWarehouseId);
+    db.prepare('INSERT INTO purchase_order_items (po_id, product_id, qty_ordered, qty_received, unit_cost, tax_rate) VALUES (?, ?, 25, 0, 620, 15)').run(Number(po1.lastInsertRowid), butterId);
+    db.prepare('INSERT INTO purchase_order_items (po_id, product_id, qty_ordered, qty_received, unit_cost, tax_rate) VALUES (?, ?, 80, 0, 115, 15)').run(Number(po1.lastInsertRowid), sugarId);
+
+    const po2 = db.prepare(`
+      INSERT INTO purchase_orders (po_number, supplier_id, branch_id, warehouse_id, order_date, expected_date, status, subtotal, tax_amount, total_amount, notes, created_by)
+      VALUES ('PO-2026-202', ?, ?, ?, '2026-12-10', '2026-12-14', 'Pending Approval', 41000, 0, 41000, '500 kg Flour monthly order', 5)
+    `).run(s1, firstBranchId, rawWarehouseId);
+    db.prepare('INSERT INTO purchase_order_items (po_id, product_id, qty_ordered, qty_received, unit_cost, tax_rate) VALUES (?, ?, 500, 0, 82, 0)').run(Number(po2.lastInsertRowid), flourId);
+  }
+}
+
+function replaceProductCatalogWith39Items() {
+  db.exec('BEGIN');
+  try {
+    db.exec(`
+      UPDATE supplier_invoices SET grn_id = NULL;
+      DELETE FROM kitchen_consumption_items;
+      DELETE FROM kitchen_consumptions;
+      DELETE FROM stock_issue_items;
+      DELETE FROM stock_issue_orders;
+      DELETE FROM stock_adjustments;
+      DELETE FROM stock_transfers;
+      DELETE FROM stock_movements;
+      DELETE FROM pos_transaction_items;
+      DELETE FROM production_orders;
+      DELETE FROM recipe_ingredients;
+      DELETE FROM recipe_versions;
+      DELETE FROM recipes;
+      DELETE FROM purchase_order_items;
+      DELETE FROM goods_received_notes;
+      DELETE FROM purchase_orders;
+      DELETE FROM inventory;
+      DELETE FROM barcodes;
+      DELETE FROM product_images;
+      DELETE FROM products;
+      DELETE FROM categories;
+    `);
+
+    const whRow = db.prepare("SELECT id, branch_id FROM warehouses WHERE type LIKE '%Raw%' ORDER BY id ASC LIMIT 1").get() as { id: number; branch_id: number } | undefined;
+    const fallbackWh = db.prepare('SELECT id, branch_id FROM warehouses ORDER BY id ASC LIMIT 1').get() as { id: number; branch_id: number } | undefined;
+    const rawWhId = whRow?.id || fallbackWh?.id || 1;
+    const firstBranchId = whRow?.branch_id || fallbackWh?.branch_id || 1;
+
+    seedMasterCatalog39(rawWhId, firstBranchId);
+
+    db.prepare("DELETE FROM notifications WHERE module IN ('Inventory', 'Purchasing')").run();
+    db.prepare(`INSERT INTO notifications (title, message, severity, module) VALUES
+      ('Low Stock Warning', 'Butter is at 30 kg (below 40 kg reorder point). PO-2026-201 is approved for receiving.', 'Warning', 'Inventory'),
+      ('Expiring Ingredient Alert', 'Strawberry stock (8 kg) expires on 2026-12-20.', 'Critical', 'Inventory'),
+      ('Pending Purchase Approval', 'PO-2026-202 (500 kg Flour, 41,000 ETB) awaits management approval.', 'Warning', 'Purchasing')
+    `).run();
+
+    db.prepare("INSERT INTO system_settings (key, value) VALUES ('product_catalog_v2_39', '1') ON CONFLICT(key) DO UPDATE SET value = '1'").run();
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+function makeEan13(base12: string): string {
+  const digits = base12.slice(0, 12).split('').map((d) => Number(d));
+  const sum = digits.reduce((acc, d, idx) => acc + (idx % 2 === 0 ? d : d * 3), 0);
+  const check = (10 - (sum % 10)) % 10;
+  return `${base12.slice(0, 12)}${check}`;
+}
+
+export const SELLABLE_CATEGORIES_6: Array<{ name: string; description: string }> = [
+  { name: 'Bread Products', description: 'White bread, brown bread, whole wheat bread, French baguette, burger & hot dog buns' },
+  { name: 'Cakes', description: 'Vanilla cake, chocolate cake, Black Forest cake, cheesecake, Swiss roll, cupcakes & muffins' },
+  { name: 'Pastries', description: 'Croissants, chocolate croissants, doughnuts, cream rolls, baklava, cinnamon rolls & Danish pastry' },
+  { name: 'Cookies & Biscuits', description: 'Assorted cookies, piped butter cookies & crisp shortbread biscuits' },
+  { name: 'Fast Food & Snacks', description: 'Meat pie, vegetable pie, chicken sandwich, freshly baked pizza & crispy samosa' },
+  { name: 'Special Orders', description: 'Custom birthday cakes & celebration orders' },
+];
+
+export const SELLABLE_PRODUCTS_30: Array<{
+  code: string;
+  barcode: string;
+  name: string;
+  amharic: string;
+  categoryKey: string;
+  unit: string;
+  costPrice: number;
+  sellingPrice: number;
+  reorderLevel: number;
+  initialQty: number;
+  imageUrl: string;
+}> = [
+  { code: 'FBP-001', barcode: makeEan13('200100000101'), name: 'White Bread', amharic: 'ነጭ ዳቦ', categoryKey: 'Bread Products', unit: 'loaf', costPrice: 22, sellingPrice: 40, reorderLevel: 25, initialQty: 90, imageUrl: '/src/assets/images/product_white_bread_1797407981712.jpg' },
+  { code: 'FBP-002', barcode: makeEan13('200100000102'), name: 'Brown Bread', amharic: 'ቡናማ ዳቦ', categoryKey: 'Bread Products', unit: 'loaf', costPrice: 25, sellingPrice: 45, reorderLevel: 20, initialQty: 75, imageUrl: '/src/assets/product-images/brown_bread.svg' },
+  { code: 'FBP-003', barcode: makeEan13('200100000103'), name: 'Whole Wheat Bread', amharic: 'የስንዴ ዳቦ', categoryKey: 'Bread Products', unit: 'loaf', costPrice: 30, sellingPrice: 55, reorderLevel: 15, initialQty: 60, imageUrl: '/src/assets/images/product_sourdough_1796897329530.jpg' },
+  { code: 'FBP-004', barcode: makeEan13('200100000104'), name: 'French Baguette', amharic: 'ፈረንሳይ ዳቦ', categoryKey: 'Bread Products', unit: 'pcs', costPrice: 28, sellingPrice: 50, reorderLevel: 15, initialQty: 50, imageUrl: '/src/assets/product-images/french_baguette.svg' },
+  { code: 'FBP-005', barcode: makeEan13('200100000105'), name: 'Burger Bun', amharic: 'የበርገር ዳቦ', categoryKey: 'Bread Products', unit: 'pcs', costPrice: 12, sellingPrice: 25, reorderLevel: 30, initialQty: 120, imageUrl: '/src/assets/product-images/burger_bun.svg' },
+  { code: 'FBP-006', barcode: makeEan13('200100000106'), name: 'Hot Dog Bun', amharic: 'የሆትዶግ ዳቦ', categoryKey: 'Bread Products', unit: 'pcs', costPrice: 12, sellingPrice: 25, reorderLevel: 25, initialQty: 100, imageUrl: '/src/assets/product-images/hot_dog_bun.svg' },
+  { code: 'FBP-007', barcode: makeEan13('200100000107'), name: 'Croissant', amharic: 'ክሮሳን', categoryKey: 'Pastries', unit: 'pcs', costPrice: 40, sellingPrice: 75, reorderLevel: 15, initialQty: 48, imageUrl: '/src/assets/images/product_croissant_1796897329804.jpg' },
+  { code: 'FBP-008', barcode: makeEan13('200100000108'), name: 'Chocolate Croissant', amharic: 'ቸኮሌት ክሮሳን', categoryKey: 'Pastries', unit: 'pcs', costPrice: 48, sellingPrice: 90, reorderLevel: 15, initialQty: 40, imageUrl: '/src/assets/product-images/chocolate_croissant.svg' },
+  { code: 'FBP-009', barcode: makeEan13('200100000109'), name: 'Doughnut', amharic: 'ዶናት', categoryKey: 'Pastries', unit: 'pcs', costPrice: 25, sellingPrice: 50, reorderLevel: 20, initialQty: 60, imageUrl: '/src/assets/product-images/doughnut.svg' },
+  { code: 'FBP-010', barcode: makeEan13('200100000110'), name: 'Chocolate Doughnut', amharic: 'ቸኮሌት ዶናት', categoryKey: 'Pastries', unit: 'pcs', costPrice: 32, sellingPrice: 65, reorderLevel: 20, initialQty: 55, imageUrl: '/src/assets/images/product_chocolate_doughnut_1797407982738.jpg' },
+  { code: 'FBP-011', barcode: makeEan13('200100000111'), name: 'Muffin', amharic: 'ማፊን', categoryKey: 'Cakes', unit: 'pcs', costPrice: 35, sellingPrice: 65, reorderLevel: 15, initialQty: 45, imageUrl: '/src/assets/product-images/muffin.svg' },
+  { code: 'FBP-012', barcode: makeEan13('200100000112'), name: 'Cupcake', amharic: 'ኩባያ ኬክ', categoryKey: 'Cakes', unit: 'pcs', costPrice: 38, sellingPrice: 75, reorderLevel: 15, initialQty: 50, imageUrl: '/src/assets/product-images/cupcake.svg' },
+  { code: 'FBP-013', barcode: makeEan13('200100000113'), name: 'Vanilla Cake', amharic: 'ቫኒላ ኬክ', categoryKey: 'Cakes', unit: 'slice', costPrice: 65, sellingPrice: 120, reorderLevel: 10, initialQty: 32, imageUrl: '/src/assets/product-images/vanilla_cake.svg' },
+  { code: 'FBP-014', barcode: makeEan13('200100000114'), name: 'Chocolate Cake', amharic: 'ቸኮሌት ኬክ', categoryKey: 'Cakes', unit: 'slice', costPrice: 75, sellingPrice: 140, reorderLevel: 10, initialQty: 36, imageUrl: '/src/assets/images/product_chocolate_cake_1796897332219.jpg' },
+  { code: 'FBP-015', barcode: makeEan13('200100000115'), name: 'Black Forest Cake', amharic: 'ብላክ ፎሬስት ኬክ', categoryKey: 'Cakes', unit: 'slice', costPrice: 90, sellingPrice: 165, reorderLevel: 8, initialQty: 28, imageUrl: '/src/assets/product-images/black_forest_cake.svg' },
+  { code: 'FBP-016', barcode: makeEan13('200100000116'), name: 'Birthday Cake', amharic: 'የልደት ኬክ', categoryKey: 'Special Orders', unit: 'cake', costPrice: 1150, sellingPrice: 2200, reorderLevel: 3, initialQty: 8, imageUrl: '/src/assets/images/product_birthday_cake_1797407983168.jpg' },
+  { code: 'FBP-017', barcode: makeEan13('200100000117'), name: 'Cheesecake', amharic: 'ቺዝ ኬክ', categoryKey: 'Cakes', unit: 'slice', costPrice: 95, sellingPrice: 180, reorderLevel: 8, initialQty: 24, imageUrl: '/src/assets/product-images/cheesecake.svg' },
+  { code: 'FBP-018', barcode: makeEan13('200100000118'), name: 'Swiss Roll', amharic: 'ስዊስ ሮል', categoryKey: 'Cakes', unit: 'pcs', costPrice: 55, sellingPrice: 100, reorderLevel: 10, initialQty: 30, imageUrl: '/src/assets/product-images/swiss_roll.svg' },
+  { code: 'FBP-019', barcode: makeEan13('200100000119'), name: 'Cream Roll', amharic: 'ክሬም ሮል', categoryKey: 'Pastries', unit: 'pcs', costPrice: 45, sellingPrice: 85, reorderLevel: 12, initialQty: 36, imageUrl: '/src/assets/product-images/cream_roll.svg' },
+  { code: 'FBP-020', barcode: makeEan13('200100000120'), name: 'Cookies', amharic: 'ኩኪስ', categoryKey: 'Cookies & Biscuits', unit: 'pack', costPrice: 65, sellingPrice: 120, reorderLevel: 15, initialQty: 45, imageUrl: '/src/assets/product-images/cookies.svg' },
+  { code: 'FBP-021', barcode: makeEan13('200100000121'), name: 'Butter Cookies', amharic: 'የቅቤ ኩኪስ', categoryKey: 'Cookies & Biscuits', unit: 'pack', costPrice: 80, sellingPrice: 150, reorderLevel: 15, initialQty: 40, imageUrl: '/src/assets/images/product_butter_cookies_1797407982528.jpg' },
+  { code: 'FBP-022', barcode: makeEan13('200100000122'), name: 'Shortbread', amharic: 'ሾርትብሬድ', categoryKey: 'Cookies & Biscuits', unit: 'pack', costPrice: 75, sellingPrice: 140, reorderLevel: 12, initialQty: 35, imageUrl: '/src/assets/product-images/shortbread.svg' },
+  { code: 'FBP-023', barcode: makeEan13('200100000123'), name: 'Meat Pie', amharic: 'የስጋ ፓይ', categoryKey: 'Fast Food & Snacks', unit: 'pcs', costPrice: 60, sellingPrice: 115, reorderLevel: 12, initialQty: 38, imageUrl: '/src/assets/product-images/meat_pie.svg' },
+  { code: 'FBP-024', barcode: makeEan13('200100000124'), name: 'Vegetable Pie', amharic: 'የአትክልት ፓይ', categoryKey: 'Fast Food & Snacks', unit: 'pcs', costPrice: 48, sellingPrice: 90, reorderLevel: 12, initialQty: 36, imageUrl: '/src/assets/product-images/vegetable_pie.svg' },
+  { code: 'FBP-025', barcode: makeEan13('200100000125'), name: 'Chicken Sandwich', amharic: 'የዶሮ ሳንድዊች', categoryKey: 'Fast Food & Snacks', unit: 'pcs', costPrice: 110, sellingPrice: 210, reorderLevel: 10, initialQty: 26, imageUrl: '/src/assets/product-images/chicken_sandwich.svg' },
+  { code: 'FBP-026', barcode: makeEan13('200100000126'), name: 'Pizza', amharic: 'ፒዛ', categoryKey: 'Fast Food & Snacks', unit: 'pcs', costPrice: 220, sellingPrice: 420, reorderLevel: 8, initialQty: 20, imageUrl: '/src/assets/images/product_bakery_pizza_1797407981696.jpg' },
+  { code: 'FBP-027', barcode: makeEan13('200100000127'), name: 'Samosa', amharic: 'ሳምቡሳ', categoryKey: 'Fast Food & Snacks', unit: 'pcs', costPrice: 18, sellingPrice: 35, reorderLevel: 30, initialQty: 110, imageUrl: '/src/assets/images/product_crispy_samosa_1797407982579.jpg' },
+  { code: 'FBP-028', barcode: makeEan13('200100000128'), name: 'Baklava', amharic: 'ባክላቫ', categoryKey: 'Pastries', unit: 'pcs', costPrice: 70, sellingPrice: 130, reorderLevel: 10, initialQty: 32, imageUrl: '/src/assets/product-images/baklava.svg' },
+  { code: 'FBP-029', barcode: makeEan13('200100000129'), name: 'Cinnamon Roll', amharic: 'ሲናሞን ሮል', categoryKey: 'Pastries', unit: 'pcs', costPrice: 45, sellingPrice: 85, reorderLevel: 12, initialQty: 42, imageUrl: '/src/assets/images/product_cinnamon_roll_1796897330375.jpg' },
+  { code: 'FBP-030', barcode: makeEan13('200100000130'), name: 'Danish Pastry', amharic: 'ዴኒሽ ፓስትሪ', categoryKey: 'Pastries', unit: 'pcs', costPrice: 48, sellingPrice: 90, reorderLevel: 12, initialQty: 38, imageUrl: '/src/assets/images/product_fruit_tart_1796897332541.jpg' },
+];
+
+function seedSellableCatalog30() {
+  db.exec('BEGIN');
+  try {
+    const upsertCat = db.prepare(`
+      INSERT INTO categories (name, type, description) VALUES (?, 'Finished Good', ?)
+      ON CONFLICT(name) DO UPDATE SET type = 'Finished Good', description = excluded.description
+    `);
+    for (const c of SELLABLE_CATEGORIES_6) {
+      upsertCat.run(c.name, c.description);
+    }
+
+    // Remove legacy empty Finished Goods placeholder category if unused
+    const legacyEmpty = db.prepare("SELECT id FROM categories WHERE name = 'Finished Goods & Pastries'").get() as { id: number } | undefined;
+    if (legacyEmpty) {
+      const usedCount = (db.prepare('SELECT COUNT(*) as c FROM products WHERE category_id = ?').get(legacyEmpty.id) as { c: number }).c;
+      if (usedCount === 0) {
+        db.prepare('DELETE FROM categories WHERE id = ?').run(legacyEmpty.id);
+      }
+    }
+
+    const catMap = new Map<string, number>();
+    const cats = db.prepare('SELECT id, name FROM categories').all() as { id: number; name: string }[];
+    for (const c of cats) catMap.set(c.name, c.id);
+
+    const retailWarehouses = db.prepare("SELECT id, branch_id FROM warehouses WHERE type LIKE '%Retail%' ORDER BY id ASC").all() as { id: number; branch_id: number }[];
+    const fallbackWh = db.prepare('SELECT id, branch_id FROM warehouses ORDER BY id ASC LIMIT 1').get() as { id: number; branch_id: number } | undefined;
+    const whTargets = retailWarehouses.length > 0 ? retailWarehouses : (fallbackWh ? [fallbackWh] : []);
+
+    const findProd = db.prepare('SELECT id, image_url FROM products WHERE code = ? OR name = ? LIMIT 1');
+    const insProd = db.prepare(`
+      INSERT INTO products (code, barcode, barcode_format, name, category_id, product_type, unit, cost_price, selling_price, tax_rate, reorder_level, is_weight_based, track_expiry, image_url, is_active)
+      VALUES (?, ?, 'EAN13', ?, ?, 'Finished Good', ?, ?, ?, 15, ?, 0, 1, ?, 1)
+    `);
+    const updProd = db.prepare(`
+      UPDATE products
+      SET category_id = ?, product_type = 'Finished Good', unit = ?, cost_price = ?, selling_price = ?, reorder_level = ?, barcode_format = 'EAN13', image_url = COALESCE(image_url, ?), is_active = 1
+      WHERE id = ?
+    `);
+    const chkBarcode = db.prepare('SELECT id FROM barcodes WHERE barcode_value = ?');
+    const insBarcode = db.prepare('INSERT INTO barcodes (product_id, barcode_value, format, batch_number, expiry_date) VALUES (?, ?, ?, ?, ?)');
+    const chkImg = db.prepare('SELECT id FROM product_images WHERE product_id = ? LIMIT 1');
+    const insImg = db.prepare('INSERT INTO product_images (product_id, image_url, caption, is_primary) VALUES (?, ?, ?, 1)');
+    const chkInv = db.prepare('SELECT id FROM inventory WHERE warehouse_id = ? AND product_id = ? LIMIT 1');
+    const insInv = db.prepare('INSERT INTO inventory (warehouse_id, product_id, batch_number, expiry_date, qty_on_hand, unit_cost) VALUES (?, ?, ?, ?, ?, ?)');
+
+    const expDate = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+
+    for (const item of SELLABLE_PRODUCTS_30) {
+      const catId = catMap.get(item.categoryKey) || cats[0]?.id || 1;
+      const existing = findProd.get(item.code, item.name) as { id: number; image_url: string | null } | undefined;
+      let prodId: number;
+      if (existing) {
+        prodId = existing.id;
+        updProd.run(catId, item.unit, item.costPrice, item.sellingPrice, item.reorderLevel, item.imageUrl, prodId);
+      } else {
+        const res = insProd.run(
+          item.code,
+          item.barcode,
+          item.name,
+          catId,
+          item.unit,
+          item.costPrice,
+          item.sellingPrice,
+          item.reorderLevel,
+          item.imageUrl
+        );
+        prodId = Number(res.lastInsertRowid);
+      }
+
+      if (!chkBarcode.get(item.barcode)) {
+        insBarcode.run(prodId, item.barcode, 'EAN13', 'FRESH-2026', expDate);
+      }
+      if (!chkImg.get(prodId)) {
+        insImg.run(prodId, item.imageUrl, `${item.name} (${item.amharic})`, );
+      }
+      whTargets.forEach((wh, idx) => {
+        if (!chkInv.get(wh.id, prodId)) {
+          const qty = idx === 0 ? item.initialQty : Math.max(4, Math.round(item.initialQty * 0.65));
+          insInv.run(wh.id, prodId, `${item.code}-BR${wh.branch_id}`, expDate, qty, item.costPrice);
+        }
+      });
+    }
+
+    db.prepare("INSERT INTO system_settings (key, value) VALUES ('sellable_catalog_v1_30', '1') ON CONFLICT(key) DO UPDATE SET value = '1'").run();
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+export const MASTER_EMPLOYEES_77: Array<{
+  deptCode: 'DEPT-INJ' | 'DEPT-BFM';
+  fullName: string;
+  fullNameAm: string;
+  position: string;
+  positionAm: string;
+  salary: number;
+}> = [
+  // Department 1: Injera Production Department (34 employees)
+  { deptCode: 'DEPT-INJ', fullName: 'Dese Goshu', fullNameAm: 'ደሴ ጎሹ', position: 'General Manager', positionAm: 'ሥራ አስኪያጅ', salary: 20000 },
+  { deptCode: 'DEPT-INJ', fullName: 'Desta Tareqegn', fullNameAm: 'ደስታው ታረቀኝ', position: 'Supervisor', positionAm: 'ተቆጣጣሪ', salary: 15000 },
+  { deptCode: 'DEPT-INJ', fullName: 'Zemach Workneh', fullNameAm: 'ዘማች ወርቅነህ', position: 'Injera Cutter', positionAm: 'እንጨጥ ፈላጭ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Job Gatbel', fullNameAm: 'ጆብ ጋትቤል', position: 'Injera Cutter', positionAm: 'እንጨጥ ፈላጭ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Tesfaye Ensene', fullNameAm: 'ተስፋዬ እንሰኔ', position: 'Injera Counter', positionAm: 'እንጀራ ቆጣሪ', salary: 7000 },
+  { deptCode: 'DEPT-INJ', fullName: 'Melese Bekele', fullNameAm: 'መለሰ በቀለ', position: 'Multipurpose Worker', positionAm: 'ሁለገብ', salary: 8000 },
+  { deptCode: 'DEPT-INJ', fullName: 'Birhanu Dejene', fullNameAm: 'ብርሃኑ ደጀኔ', position: 'Multipurpose Worker', positionAm: 'ሁለገብ', salary: 6500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Ukud Gatbel', fullNameAm: 'ኡኩድ ጋትቤል', position: 'Messenger', positionAm: 'ተላላኪ', salary: 3500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Semegn Tsegaye', fullNameAm: 'ስመኝ ፀጋዬ', position: 'Buko Abuki', positionAm: 'ቡኮ አቡኪ', salary: 6000 },
+  { deptCode: 'DEPT-INJ', fullName: 'Tamirat Aynalem', fullNameAm: 'ታምራት አይናለም', position: 'Messenger', positionAm: 'ተላላኪ', salary: 3500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Etenesh Mengesha', fullNameAm: 'እቴነሽ መንግሻ', position: 'Buko Abuki', positionAm: 'ቡኮ አብኪ', salary: 6000 },
+  { deptCode: 'DEPT-INJ', fullName: 'Afiza Suleiman', fullNameAm: 'አፊዛ ሱሊማን', position: 'Absit Maker', positionAm: 'አብሲት ሰሪ', salary: 6000 },
+  { deptCode: 'DEPT-INJ', fullName: 'Tiruye Assefa', fullNameAm: 'ጥሩዬ አሰፋ', position: 'Kitchen Worker', positionAm: 'ወጥ ቤት', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Zinash Semegn', fullNameAm: 'ዝናሽ ስመኝ', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Tsehaye Dibaba', fullNameAm: 'ፀሐይ ዲባባ', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Alemnesh Ayalew', fullNameAm: 'አለምነሽ አያሌው', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Misrak Kebede', fullNameAm: 'ምስራቅ ከበደ', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Mina Ahmed', fullNameAm: 'ሚና አህመድ', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Desta Birhanu', fullNameAm: 'ደስታ ብርሃኑ', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'India Kemal', fullNameAm: 'ኢንዲያ ከማል', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Girmay Tiruneh', fullNameAm: 'ግርማይ ጥሩነህ', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Aster Mamo', fullNameAm: 'አስቴር ማሞ', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Alemitu Abera', fullNameAm: 'አለሚቱ አበራ', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Mitike Getachew', fullNameAm: 'ምትኬ ጌታቸው', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Tujibi Mamo', fullNameAm: 'ቱጂቢ ማሞ', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Yenenesh Birhanu', fullNameAm: 'የኔነሽ ብርሃኑ', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Tesfanesh Abebe', fullNameAm: 'ተስፋነሽ አበበ', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Tesmamach Abiso', fullNameAm: 'ተስማማች አቢሶ', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Tagesetch Bogale', fullNameAm: 'ታገሰች ቦግአለ', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7700 },
+  { deptCode: 'DEPT-INJ', fullName: 'Hana Teshome', fullNameAm: 'ሃና ተሾመ', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Haimanot Tadesse', fullNameAm: 'ሃይማኖት ታደሰ', position: 'Kitchen Worker', positionAm: 'ወጥ ቤት', salary: 6000 },
+  { deptCode: 'DEPT-INJ', fullName: 'Elsa', fullNameAm: 'ኤልሳ', position: 'Absit Worker', positionAm: 'አብሲት', salary: 6000 },
+  { deptCode: 'DEPT-INJ', fullName: 'Demelash Dersso', fullNameAm: 'ደመላሽ ደርሶ', position: 'Multipurpose Worker', positionAm: 'ሁለገብ', salary: 6500 },
+  { deptCode: 'DEPT-INJ', fullName: 'Tsige Kitaw', fullNameAm: 'ፅጌ ቅጣው', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 7500 },
+
+  // Department 2: Bakery and Flour Mill Department (43 employees)
+  { deptCode: 'DEPT-BFM', fullName: 'Mitiku Shume', fullNameAm: 'ምትኩ ሹሜ', position: 'General Manager', positionAm: 'ሥራ አስኪያጅ', salary: 25000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Zemene Fentaw', fullNameAm: 'ዘመነ ፈንታው', position: 'Supervisor', positionAm: 'ተቆጣጣሪ', salary: 19000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Abebe Asrade', fullNameAm: 'አበበ አስራደው', position: 'Accountant', positionAm: 'ሂሳብ ሹም', salary: 20000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Eyerusalem Dereje', fullNameAm: 'እየሩሳሌም ደረጄ', position: 'Auditor', positionAm: 'ኦዲተር', salary: 5000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Samuel Tadesse', fullNameAm: 'ሳሙኤል ታደሰ', position: 'Supervisor', positionAm: 'ተቆጣጣሪ', salary: 17000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Rahmet Kedir', fullNameAm: 'ራህመት ከድር', position: 'Cashier', positionAm: 'ካሸር', salary: 8000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Rahel Wale', fullNameAm: 'ራሄል ዋለ', position: 'Salesperson', positionAm: 'ሽያጭ', salary: 8000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Burte Dereje', fullNameAm: 'ቡርቴ ደረጀ', position: 'Salesperson', positionAm: 'ሽያጭ', salary: 6000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Eyerus Dilnesa', fullNameAm: 'እየሩስ ድልነሳ', position: 'Salesperson', positionAm: 'ሽያጭ', salary: 8000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Zinet Ahmed', fullNameAm: 'ዚነት አህመድ', position: 'Salesperson', positionAm: 'ሽያጭ', salary: 9000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Emebet Tadesse', fullNameAm: 'እመቤት ታደሰ', position: 'Salesperson', positionAm: 'ሽያጭ', salary: 7000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Jemila Abdurahman', fullNameAm: 'ጀሚላ አብዱራሃማን', position: 'Salesperson', positionAm: 'ሽያጭ', salary: 6000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Hana Abiye', fullNameAm: 'ሃና አብዬ', position: 'Salesperson', positionAm: 'ሽያጭ', salary: 7000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Sofia Jemal', fullNameAm: 'ሶፍያ ጀማል', position: 'Salesperson', positionAm: 'ሽያጭ', salary: 6000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Fenet Tolera', fullNameAm: 'ፌኔት ቶሌራ', position: 'Salesperson', positionAm: 'ሽያጭ', salary: 4000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Obsa Mohammed', fullNameAm: 'ኦብሳ መሐመድ', position: 'Bread Baker', positionAm: 'ዳቦ ጋጋሪ', salary: 12000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Amare Dese', fullNameAm: 'አማረ ደሴ', position: 'Bread Baker', positionAm: 'ዳቦ ጋጋሪ', salary: 11000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Abdi Elias', fullNameAm: 'አብዲ ኤልያስ', position: 'Assistant Baker', positionAm: 'ረዳት ጋጋሪ', salary: 9000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Kelifa Geli', fullNameAm: 'ከሊፋ ገሊ', position: 'Assistant Baker', positionAm: 'ረዳት ጋጋሪ', salary: 9000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Kebrom Gebre-Egziabher', fullNameAm: 'ክብሮም ገ/እግዚአብሔር', position: 'Assistant Baker', positionAm: 'ረዳት ጋጋሪ', salary: 10000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Mohammed Hussein', fullNameAm: 'መሐመድ ሑሴን', position: 'Assistant Baker', positionAm: 'ረዳት ጋጋሪ', salary: 10000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Meresa Abrah', fullNameAm: 'መረሳ አብርሃ', position: 'Driver', positionAm: 'ሹፌር', salary: 16650 },
+  { deptCode: 'DEPT-BFM', fullName: 'Yosef Tariku', fullNameAm: 'ዮሴፍ ታሪኩ', position: 'Driver', positionAm: 'ሹፌር', salary: 14000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Mohabaw Sultan', fullNameAm: 'ሞሐባው ሱልጣን', position: 'Driver', positionAm: 'ሹፌር', salary: 10000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Tadele Ejigu', fullNameAm: 'ታደለ እጅጉ', position: 'Driver', positionAm: 'ሹፌር', salary: 20000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Jemal Tamiru', fullNameAm: 'ጀማል ታምሩ', position: 'Security Guard', positionAm: 'ጥበቃ', salary: 3000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Elias Kocheto', fullNameAm: 'ኤልያስ ቆጭቶ', position: 'Security Guard', positionAm: 'ጥበቃ', salary: 3000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Mekonnen Amede', fullNameAm: 'መኮነን አመዴ', position: 'Security Guard', positionAm: 'ጥበቃ', salary: 6000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Kidus Lema', fullNameAm: 'ቅዱስ ለማ', position: 'Flour Mill Worker', positionAm: 'ወፍጮ ቤት', salary: 3000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Mulugeta Mohabaw', fullNameAm: 'ሙሉቀን ሞሓባው', position: 'Flour Mill Worker', positionAm: 'ወፍጮ ቤት', salary: 15000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Wendimu Tedla', fullNameAm: 'ወንድሙ ተድላ', position: 'Flour Mill Worker', positionAm: 'ወፍጮ ቤት', salary: 9000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Tesfaye Arkeso', fullNameAm: 'ተስፋዬ አርኬሶ', position: 'Flour Mill Worker', positionAm: 'ወፍጮ ቤት', salary: 6000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Solomon Abdisa', fullNameAm: 'ሰለሞን አብዲሳ', position: 'Flour Mill Worker', positionAm: 'ወፍጮ ቤት', salary: 20000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Mekdes Tefera', fullNameAm: 'መቅደስ ተፈራ', position: 'Cake Maker', positionAm: 'ኬክ ሰሪ', salary: 20000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Kibrte Adimitew', fullNameAm: 'ክብርቴ አድምጠው', position: 'Cake Assistant', positionAm: 'ኬክ ረዳት', salary: 7000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Awel Qasim', fullNameAm: 'አወል ቃሲም', position: 'Biscuit Maker', positionAm: 'ብስኩት ሰሪ', salary: 7000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Ismael Kemal', fullNameAm: 'አስማኤል ከማል', position: 'Multipurpose Worker', positionAm: 'ሁለገብ', salary: 8000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Abezash Wendimu', fullNameAm: 'አበዛሽ ወንድሙ', position: 'Injera Baker', positionAm: 'እንጀራ ጋጋሪ', salary: 10000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Wudnesh Solomon', fullNameAm: 'ውድነሽ ሰለሞን', position: 'Cleaner', positionAm: 'ጽዳት', salary: 6000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Alem Ambaw', fullNameAm: 'አለም አምባው', position: 'Kitchen Worker', positionAm: 'መግብ ቤት', salary: 7000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Merge Chala', fullNameAm: ' መርጌ ጫላ'.trim(), position: 'Cleaner', positionAm: 'ጽዳት', salary: 6000 },
+  { deptCode: 'DEPT-BFM', fullName: 'Tegbaru Meseret', fullNameAm: 'ተግባሩ መሠረት', position: 'Assistant Baker', positionAm: 'ረዳት ጋጋሪ', salary: 6500 },
+  { deptCode: 'DEPT-BFM', fullName: 'Birhan Belete', fullNameAm: 'ብርሃን በለጠ', position: 'Assistant Accountant', positionAm: 'ረዳት ሂሳብ ሰራተኛ', salary: 7000 },
+];
+
+function computeEthTaxForSeed(taxable: number): number {
+  if (taxable <= 2000) return 0;
+  if (taxable <= 4000) return Math.max(0, taxable * 0.15 - 300);
+  if (taxable <= 7000) return taxable * 0.2 - 500;
+  if (taxable <= 10000) return taxable * 0.25 - 850;
+  if (taxable <= 14000) return taxable * 0.3 - 1350;
+  return taxable * 0.35 - 2050;
+}
+
+function seedMasterEmployees77(firstBranchId: number): { injDeptId: number; bfmDeptId: number; payrollNetTotal: number } {
+  const insDept = db.prepare('INSERT INTO departments (code, name, name_am, supervisor_name) VALUES (?, ?, ?, ?)');
+  const rInj = insDept.run('DEPT-INJ', 'Injera Production Department', 'የእንጀራ ምርት ክፍል', 'Dese Goshu');
+  const rBfm = insDept.run('DEPT-BFM', 'Bakery and Flour Mill Department', 'የዳቦ እና የዱቄት ወፍጮ ክፍል', 'Mitiku Shume');
+  const injDeptId = Number(rInj.lastInsertRowid);
+  const bfmDeptId = Number(rBfm.lastInsertRowid);
+
+  const insEmp = db.prepare(`
+    INSERT INTO employees (
+      emp_code, id_number, full_name, full_name_am, phone, email, address, emergency_contact,
+      department_id, branch_id, position, position_am, hire_date, contract_type,
+      basic_salary, housing_allowance, transport_allowance, bank_name, bank_account_number,
+      leave_balance, status
+    ) VALUES (?, ?, ?, ?, ?, NULL, 'Gambella, Ethiopia', NULL, ?, ?, ?, ?, '2024-01-01', 'Permanent', ?, 0, 0, 'Commercial Bank of Ethiopia', ?, 18, 'Active')
+  `);
+
+  const empIdByName = new Map<string, number>();
+  const empRows: { id: number; salary: number }[] = [];
+
+  MASTER_EMPLOYEES_77.forEach((item, idx) => {
+    const seq = String(idx + 1).padStart(3, '0');
+    const empCode = `EMP-${seq}`;
+    const idNumber = `ETH-ID-104${seq}`;
+    const phoneSuffix = String(1000 + idx).padStart(4, '0');
+    const phone = `+251 91 ${String(110 + (idx % 80)).padStart(3, '0')} ${phoneSuffix}`;
+    const bankAcct = `1000245819${seq}`;
+    const deptId = item.deptCode === 'DEPT-INJ' ? injDeptId : bfmDeptId;
+
+    const r = insEmp.run(
+      empCode, idNumber, item.fullName, item.fullNameAm, phone,
+      deptId, firstBranchId, item.position, item.positionAm,
+      item.salary, bankAcct
+    );
+    const empId = Number(r.lastInsertRowid);
+    empIdByName.set(item.fullName, empId);
+    empRows.push({ id: empId, salary: item.salary });
+  });
+
+  const attNames: Array<[string, string | null, string, number, number, string]> = [
+    ['Dese Goshu', '07:55', 'Present', 0, 0, 'Injera Morning Shift'],
+    ['Desta Tareqegn', '06:00', 'Present', 0, 0, 'Injera Morning Shift'],
+    ['Mitiku Shume', '07:50', 'Present', 0, 0, 'Management Shift'],
+    ['Zemene Fentaw', '06:15', 'Present', 0, 0, 'Bakery Supervisor Shift'],
+    ['Abebe Asrade', '08:02', 'Present', 0, 0, 'Accounting Office Shift'],
+    ['Rahmet Kedir', '06:30', 'Present', 0, 0, 'Morning Counter Shift'],
+    ['Obsa Mohammed', '04:30', 'Present', 0, 1.5, 'Early Bake Shift'],
+    ['Mekdes Tefera', '06:10', 'Present', 0, 0, 'Cake Station Shift'],
+  ];
+  const insAtt = db.prepare('INSERT INTO attendance (employee_id, work_date, clock_in, clock_out, status, late_minutes, overtime_hours, shift_name) VALUES (?, ?, ?, NULL, ?, ?, ?, ?)');
+  for (const [name, clockIn, status, late, ot, shift] of attNames) {
+    const eid = empIdByName.get(name);
+    if (eid) insAtt.run(eid, '2026-12-10', clockIn, status, late, ot, shift);
+  }
+
+  const rahmetId = empIdByName.get('Rahmet Kedir') || empRows[0].id;
+  const obsaId = empIdByName.get('Obsa Mohammed') || empRows[0].id;
+  const destaId = empIdByName.get('Desta Tareqegn') || empRows[0].id;
+  const mekdesId = empIdByName.get('Mekdes Tefera') || empRows[0].id;
+
+  db.prepare('INSERT INTO leave_requests (employee_id, leave_type, start_date, end_date, days_count, reason, status) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+    obsaId, 'Annual Leave', '2026-12-10', '2026-12-11', 2, 'Family commitment', 'Approved'
+  );
+  db.prepare('INSERT INTO leave_requests (employee_id, leave_type, start_date, end_date, days_count, reason, status) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+    rahmetId, 'Annual Leave', '2026-12-18', '2026-12-20', 3, 'Holiday travel request', 'Pending'
+  );
+
+  db.prepare('INSERT INTO hr_records (employee_id, record_type, title, record_date, score_or_outcome, notes) VALUES (?, ?, ?, ?, ?, ?)').run(
+    mekdesId, 'Performance Appraisal', 'Q4 Patisserie & Cake Quality Review', '2026-11-28', '4.9 / 5.0', 'Consistent celebration cake finishing and zero wastage'
+  );
+  db.prepare('INSERT INTO hr_records (employee_id, record_type, title, record_date, score_or_outcome, notes) VALUES (?, ?, ?, ?, ?, ?)').run(
+    destaId, 'Food Safety Training', 'Injera Production Hygiene & Shift Coordination', '2026-11-15', 'Certified', 'Completed teff fermentation and kitchen sanitation standards'
+  );
+
+  const runRes = db.prepare(`
+    INSERT INTO payroll_runs (payroll_no, period_month, branch_id, total_gross, total_deductions, total_net, status, created_by, approved_by)
+    VALUES ('PAY-2026-11', '2026-11', NULL, 0, 0, 0, 'Approved', 7, 1)
+  `).run();
+  const payrollId = Number(runRes.lastInsertRowid);
+  const insItem = db.prepare(`
+    INSERT INTO payroll_items (payroll_id, employee_id, basic_salary, allowances, overtime_pay, bonuses, tax_deduction, pension_deduction, advances, net_salary)
+    VALUES (?, ?, ?, 0, 0, 0, ?, ?, 0, ?)
+  `);
+  let totalGross = 0;
+  let totalDed = 0;
+  let totalNet = 0;
+  for (const er of empRows) {
+    const gross = er.salary;
+    const tax = Number(computeEthTaxForSeed(gross).toFixed(2));
+    const pension = Number((gross * 0.07).toFixed(2));
+    const net = Number((gross - tax - pension).toFixed(2));
+    totalGross += gross;
+    totalDed += tax + pension;
+    totalNet += net;
+    insItem.run(payrollId, er.id, gross, tax, pension, net);
+  }
+  const roundedNet = Number(totalNet.toFixed(2));
+  db.prepare('UPDATE payroll_runs SET total_gross = ?, total_deductions = ?, total_net = ? WHERE id = ?').run(
+    Number(totalGross.toFixed(2)),
+    Number(totalDed.toFixed(2)),
+    roundedNet,
+    payrollId
+  );
+
+  return { injDeptId, bfmDeptId, payrollNetTotal: roundedNet };
+}
+
+function replaceEmployeeListWith77() {
+  db.exec('BEGIN');
+  try {
+    db.exec(`
+      UPDATE users SET department_id = NULL;
+      DELETE FROM hr_records;
+      DELETE FROM payroll_items;
+      DELETE FROM payroll_runs;
+      DELETE FROM leave_requests;
+      DELETE FROM attendance;
+      DELETE FROM employees;
+      DELETE FROM departments;
+    `);
+
+    const firstBranchId = (db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id || 1;
+    const { bfmDeptId, payrollNetTotal } = seedMasterEmployees77(firstBranchId);
+
+    db.prepare('UPDATE users SET department_id = ?').run(bfmDeptId);
+    db.prepare("UPDATE permanent_expenses SET default_amount = ? WHERE category = 'Payroll'").run(payrollNetTotal);
+    db.prepare("DELETE FROM notifications WHERE module = 'Leave Management'").run();
+    db.prepare(`INSERT INTO notifications (title, message, severity, module) VALUES
+      ('Pending Leave Request', 'Rahmet Kedir requested 3 days Annual Leave starting 2026-12-18.', 'Info', 'Leave Management')
+    `).run();
+
+    db.prepare("INSERT INTO system_settings (key, value) VALUES ('employee_payroll_v2_77', '1') ON CONFLICT(key) DO UPDATE SET value = '1'").run();
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 function seedInitialData() {
@@ -880,30 +1540,28 @@ function seedInitialData() {
   try {
     // 1. Branches
     db.prepare(`INSERT INTO branches (code, name, address, phone, manager_name, is_main) VALUES
-      ('BR-GOND', 'Gonder sefer', 'Gonder Sefer, Gambella', '+251 47 551 4210', 'Dawit Bekele', 1),
-      ('BR-GILO', 'Gilo adebabay', 'Gilo Adebabay, Gambella', '+251 47 551 1904', 'Tigist Hailu', 0),
+      ('FBP-GOND', 'FBP Gonder Sefer', 'Gonder Sefer, Gambella', '+251 47 551 4210', 'Dawit Bekele', 1),
+      ('FBP-GILO', 'FBP Gilo Adebabay', 'Gilo Adebabay, Gambella', '+251 47 551 1904', 'Tigist Hailu', 0),
       ('BR-GAMB', 'Gambella', 'Main Road, Gambella', '+251 47 551 8831', 'Yohannes Tadesse', 0)
     `).run();
 
     // 2. Warehouses
     db.prepare(`INSERT INTO warehouses (branch_id, code, name, type) VALUES
-      (1, 'WH-BOLE-MAIN', 'Gonder sefer Central Finished & Retail Store', 'Retail & Finished'),
-      (1, 'WH-BOLE-RAW', 'Gonder sefer Cold Room & Dry Ingredients Store', 'Raw Materials'),
-      (2, 'WH-KAZ-MAIN', 'Gilo adebabay Boutique Store', 'Retail & Finished'),
+      (1, 'WH-BOLE-MAIN', 'FBP Gonder Sefer Central Finished & Retail Store', 'Retail & Finished'),
+      (1, 'WH-BOLE-RAW', 'FBP Gonder Sefer Cold Room & Dry Ingredients Store', 'Raw Materials'),
+      (2, 'WH-KAZ-MAIN', 'FBP Gilo Adebabay Boutique Store', 'Retail & Finished'),
       (3, 'WH-SAR-MAIN', 'Gambella Bakehouse Store', 'Retail & Finished')
     `).run();
 
-    // 3. Departments
-    db.prepare(`INSERT INTO departments (code, name, supervisor_name) VALUES
-      ('DEPT-MGT', 'Executive Management', 'Fikirte Alemu'),
-      ('DEPT-BAK', 'Artisan Bread Production', 'Samuel Girma'),
-      ('DEPT-PAT', 'Patisserie & Celebration Cakes', 'Mekdes Tesfaye'),
-      ('DEPT-POS', 'Retail & Point of Sale', 'Sara Kebede'),
-      ('DEPT-PUR', 'Purchasing & Logistics', 'Abebe Tsegaye'),
-      ('DEPT-FIN', 'Finance & Accounting', 'Hanna Solomon'),
-      ('DEPT-HR', 'Human Resources', 'Rahel Mekonnen'),
-      ('DEPT-IT', 'IT & Systems Administration', 'Bereket Desta')
-    `).run();
+    // 3. Departments (Injera Production & Bakery and Flour Mill)
+    const rInjDept = db.prepare(`INSERT INTO departments (code, name, name_am, supervisor_name) VALUES (?, ?, ?, ?)`).run(
+      'DEPT-INJ', 'Injera Production Department', 'የእንጀራ ምርት ክፍል', 'Dese Goshu'
+    );
+    const rBfmDept = db.prepare(`INSERT INTO departments (code, name, name_am, supervisor_name) VALUES (?, ?, ?, ?)`).run(
+      'DEPT-BFM', 'Bakery and Flour Mill Department', 'የዳቦ እና የዱቄት ወፍጮ ክፍል', 'Mitiku Shume'
+    );
+    const injDeptId = Number(rInjDept.lastInsertRowid);
+    const bfmDeptId = Number(rBfmDept.lastInsertRowid);
 
     // 4. Roles (All 11 required roles)
     const rolesData = [
@@ -962,99 +1620,24 @@ function seedInitialData() {
     // 5. Users (with scrypt-hashed demo passwords; demo quick-login works smoothly)
     const demoPassHash = hashPassword('Fikir@2026');
     const usersData = [
-      ['owner', 'Fikirte Alemu (Owner)', 'fikirte@fikirbakery.et', demoPassHash, 1, 1, 1],
-      ['gm', 'Dawit Bekele (GM)', 'dawit@fikirbakery.et', demoPassHash, 2, 1, 1],
-      ['cashier1', 'Sara Kebede (Cashier)', 'sara@fikirbakery.et', demoPassHash, 3, 1, 4],
-      ['inventory', 'Solomon Tadesse (Inventory)', 'solomon@fikirbakery.et', demoPassHash, 4, 1, 5],
-      ['purchasing', 'Abebe Tsegaye (Purchasing)', 'abebe@fikirbakery.et', demoPassHash, 5, 1, 5],
-      ['production', 'Samuel Girma (Head Baker)', 'samuel@fikirbakery.et', demoPassHash, 6, 1, 2],
-      ['hr', 'Rahel Mekonnen (HR)', 'rahel@fikirbakery.et', demoPassHash, 7, 1, 7],
-      ['accountant', 'Hanna Solomon (Accountant)', 'hanna@fikirbakery.et', demoPassHash, 8, 1, 6],
-      ['supervisor', 'Mekdes Tesfaye (Pastry Sup.)', 'mekdes@fikirbakery.et', demoPassHash, 9, 2, 3],
-      ['itadmin', 'Bereket Desta (IT Admin)', 'bereket@fikirbakery.et', demoPassHash, 10, 1, 8],
-      ['expenses', 'Birtukan Tadesse (Expense & Payroll)', 'birtukan@fikirbakery.et', demoPassHash, 11, 1, 6]
+      ['owner', 'Sisay Dejene (Owner)', 'sisay@fikirbakery.et', demoPassHash, 1, 1, bfmDeptId],
+      ['gm', 'Dawit Bekele (GM)', 'dawit@fikirbakery.et', demoPassHash, 2, 1, bfmDeptId],
+      ['cashier1', 'Sara Kebede (Cashier)', 'sara@fikirbakery.et', demoPassHash, 3, 1, bfmDeptId],
+      ['inventory', 'Solomon Tadesse (Inventory)', 'solomon@fikirbakery.et', demoPassHash, 4, 1, bfmDeptId],
+      ['purchasing', 'Abebe Tsegaye (Purchasing)', 'abebe@fikirbakery.et', demoPassHash, 5, 1, bfmDeptId],
+      ['production', 'Samuel Girma (Head Baker)', 'samuel@fikirbakery.et', demoPassHash, 6, 1, injDeptId],
+      ['hr', 'Rahel Mekonnen (HR)', 'rahel@fikirbakery.et', demoPassHash, 7, 1, bfmDeptId],
+      ['accountant', 'Hanna Solomon (Accountant)', 'hanna@fikirbakery.et', demoPassHash, 8, 1, bfmDeptId],
+      ['supervisor', 'Mekdes Tesfaye (Pastry Sup.)', 'mekdes@fikirbakery.et', demoPassHash, 9, 2, bfmDeptId],
+      ['itadmin', 'Bereket Desta (IT Admin)', 'bereket@fikirbakery.et', demoPassHash, 10, 1, bfmDeptId],
+      ['expenses', 'Birtukan Tadesse (Expense & Payroll)', 'birtukan@fikirbakery.et', demoPassHash, 11, 1, bfmDeptId]
     ];
     const insertUser = db.prepare('INSERT INTO users (username, full_name, email, password_hash, role_id, branch_id, department_id) VALUES (?, ?, ?, ?, ?, ?, ?)');
     for (const u of usersData) insertUser.run(...u);
 
-    // 6. Categories
-    db.prepare(`INSERT INTO categories (name, type, description) VALUES
-      ('Viennoiserie & Pastries', 'Finished Good', 'Laminated butter croissants, brioche, danishes, and cinnamon rolls'),
-      ('Artisan Breads', 'Finished Good', 'Slow-fermented sourdough, country loaves, and baguettes'),
-      ('Celebration Cakes', 'Finished Good', 'Signature entremets, chocolate ganache cakes, and custom orders'),
-      ('Fine Patisserie & Tarts', 'Finished Good', 'Seasonal fruit tarts, eclairs, and plated patisserie'),
-      ('Raw Baking Ingredients', 'Raw Material', 'Flour, butter, Belgian chocolate, sugar, yeast, and dairy'),
-      ('Packaging & Boxes', 'Packaging', 'Gold-foil cake boxes, kraft pastry bags, ribbons, and labels'),
-      ('Bakery Consumables', 'Consumables', 'Parchment sheets, piping bags, and sanitation supplies')
-    `).run();
-
-    // 7. Products (with our generated high-res food photography!)
-    const productsData = [
-      ['FP-CRO-01', '2001000001014', 'EAN13', 'Artisan Butter Croissant', 1, 'Finished Good', 'pcs', 48, 125, 15, 25, 0, 1, '/src/assets/images/product_croissant_1796897329804.jpg'],
-      ['FP-SOU-02', '2001000001021', 'EAN13', 'Country Sourdough Boule (800g)', 2, 'Finished Good', 'loaf', 110, 290, 0, 12, 1, 1, '/src/assets/images/product_sourdough_1796897329530.jpg'],
-      ['FP-CAK-03', '2001000001038', 'EAN13', 'Royal Dark Chocolate Ganache Cake', 3, 'Finished Good', 'cake', 950, 2450, 15, 4, 0, 1, '/src/assets/images/product_chocolate_cake_1796897332219.jpg'],
-      ['FP-TRT-04', '2001000001045', 'EAN13', 'Fresh Berry Vanilla Pastry Tart', 4, 'Finished Good', 'pcs', 145, 360, 15, 10, 0, 1, '/src/assets/images/product_fruit_tart_1796897332541.jpg'],
-      ['FP-CIN-05', '2001000001052', 'EAN13', 'Vanilla Bean Brioche Cinnamon Roll', 1, 'Finished Good', 'pcs', 55, 145, 15, 20, 0, 1, '/src/assets/images/product_cinnamon_roll_1796897330375.jpg'],
-      ['FP-BAG-06', '2001000001069', 'EAN13', 'Rustic French Baguette', 2, 'Finished Good', 'pcs', 35, 95, 0, 20, 0, 1, '/src/assets/images/product_sourdough_1796897329530.jpg'],
-      ['FP-ECH-07', '2001000001076', 'EAN13', 'Almond Praline Croissant', 1, 'Finished Good', 'pcs', 68, 175, 15, 15, 0, 1, '/src/assets/images/product_croissant_1796897329804.jpg'],
-      ['FP-OPR-08', '2001000001083', 'EAN13', 'Gold Leaf Opera Entremet Slice', 4, 'Finished Good', 'slice', 110, 285, 15, 10, 0, 1, '/src/assets/images/product_chocolate_cake_1796897332219.jpg'],
-      ['RM-FLR-01', '8901000002011', 'CODE128', 'Premium Strong Bread Flour (kg)', 5, 'Raw Material', 'kg', 78, 0, 0, 150, 1, 1, null],
-      ['RM-BTR-02', '8901000002028', 'CODE128', 'Cultured European Pastry Butter (kg)', 5, 'Raw Material', 'kg', 620, 0, 15, 40, 1, 1, null],
-      ['RM-CHC-03', '8901000002035', 'CODE128', 'Callebaut 70% Dark Couverture (kg)', 5, 'Raw Material', 'kg', 1450, 0, 15, 15, 1, 1, null],
-      ['RM-SUG-04', '8901000002042', 'CODE128', 'Refined Caster Sugar (kg)', 5, 'Raw Material', 'kg', 95, 0, 15, 80, 1, 1, null],
-      ['RM-CRM-05', '8901000002059', 'CODE128', 'Fresh Dairy Whipping Cream (L)', 5, 'Raw Material', 'L', 340, 0, 15, 25, 0, 1, null],
-      ['RM-EGG-06', '8901000002066', 'CODE128', 'Farm Fresh Whole Eggs (tray/30)', 5, 'Raw Material', 'tray', 420, 0, 0, 15, 0, 1, null],
-      ['RM-BRY-07', '8901000002073', 'CODE128', 'Fresh Strawberries & Raspberries (kg)', 5, 'Raw Material', 'kg', 480, 0, 0, 10, 1, 1, null],
-      ['PK-BOX-01', '8901000003018', 'CODE128', 'FIKIR Gold-Foil Cake Box 10"', 6, 'Packaging', 'pcs', 42, 0, 15, 60, 0, 0, null],
-      ['PK-BAG-02', '8901000003025', 'CODE128', 'Kraft Artisan Pastry Bag', 6, 'Packaging', 'pcs', 8.5, 0, 15, 300, 0, 0, null],
-      ['CN-PCH-01', '8901000004015', 'CODE128', 'Silicone Baking Parchment Roll', 7, 'Consumables', 'roll', 310, 0, 15, 8, 0, 0, null]
-    ];
-    const insertProd = db.prepare(`INSERT INTO products (code, barcode, barcode_format, name, category_id, product_type, unit, cost_price, selling_price, tax_rate, reorder_level, is_weight_based, track_expiry, image_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    for (const p of productsData) insertProd.run(...p);
-
-    // Product Images & Barcodes tables
-    const allProds = db.prepare('SELECT id, barcode, barcode_format, image_url FROM products').all() as { id: number; barcode: string; barcode_format: string; image_url: string | null }[];
-    const insertImg = db.prepare('INSERT INTO product_images (product_id, image_url, caption, is_primary) VALUES (?, ?, ?, 1)');
-    const insertBar = db.prepare('INSERT INTO barcodes (product_id, barcode_value, format, batch_number) VALUES (?, ?, ?, ?)');
-    for (const pr of allProds) {
-      if (pr.image_url) insertImg.run(pr.id, pr.image_url, 'Studio product image');
-      insertBar.run(pr.id, pr.barcode, pr.barcode_format, 'BATCH-2026-01');
-    }
-
-    // 8. Inventory across warehouses (including a low-stock & expiring batch so alerts are real!)
-    const invRows = [
-      // Bole Finished Store (wh 1)
-      [1, 1, 'B-CRO-1210', '2026-12-12', 46, 48],
-      [1, 2, 'B-SOU-1210', '2026-12-13', 24, 110],
-      [1, 3, 'B-CAK-1210', '2026-12-14', 6, 950],
-      [1, 4, 'B-TRT-1210', '2026-12-11', 14, 145],
-      [1, 5, 'B-CIN-1210', '2026-12-12', 32, 55],
-      [1, 6, 'B-BAG-1210', '2026-12-11', 38, 35],
-      [1, 7, 'B-ECH-1210', '2026-12-12', 18, 68],
-      [1, 8, 'B-OPR-1210', '2026-12-13', 16, 110],
-      // Bole Raw Store (wh 2)
-      [2, 9, 'RM-FLR-2611', '2027-04-30', 620, 78],
-      [2, 10, 'RM-BTR-2612', '2026-12-22', 28, 620], // Low stock (<40) & expiring soon!
-      [2, 11, 'RM-CHC-2610', '2027-08-15', 45, 1450],
-      [2, 12, 'RM-SUG-2610', '2028-01-01', 210, 95],
-      [2, 13, 'RM-CRM-2612', '2026-12-14', 18, 340], // Low stock (<25) & expiring soon!
-      [2, 14, 'RM-EGG-2612', '2026-12-19', 22, 420],
-      [2, 15, 'RM-BRY-2612', '2026-12-12', 7.5, 480], // Low stock (<10) & expiring in 2 days!
-      [2, 16, 'PK-BOX-2611', null, 180, 42],
-      [2, 17, 'PK-BAG-2611', null, 950, 8.5],
-      [2, 18, 'CN-PCH-2611', null, 14, 310],
-      // Kazanchis Boutique (wh 3)
-      [3, 1, 'K-CRO-1210', '2026-12-12', 28, 48],
-      [3, 2, 'K-SOU-1210', '2026-12-13', 14, 110],
-      [3, 3, 'K-CAK-1210', '2026-12-14', 3, 950],
-      [3, 4, 'K-TRT-1210', '2026-12-11', 9, 145],
-      // Sarbet Bakehouse (wh 4)
-      [4, 1, 'S-CRO-1210', '2026-12-12', 22, 48],
-      [4, 2, 'S-SOU-1210', '2026-12-13', 19, 110],
-      [4, 5, 'S-CIN-1210', '2026-12-12', 24, 55]
-    ];
-    const insertInv = db.prepare('INSERT INTO inventory (warehouse_id, product_id, batch_number, expiry_date, qty_on_hand, unit_cost) VALUES (?, ?, ?, ?, ?, ?)');
-    for (const i of invRows) insertInv.run(...i);
+    // 6 & 7 & 8 & 10. Categories, 39-Item Master Catalog, 30 Sellable Bakery Products, Inventory, Kitchen Consumption & Purchase Orders
+    seedMasterCatalog39(2, 1);
+    seedSellableCatalog30();
 
     // 9. Suppliers
     db.prepare(`INSERT INTO suppliers (code, name, contact_person, phone, email, address, tin_number, payment_terms, balance, rating) VALUES
@@ -1064,76 +1647,27 @@ function seedInitialData() {
       ('SUP-004', 'Addis Eco Packaging Solutions', 'Selamawit Tesfaye', '+251 91 208 4419', 'hello@addispack.et', 'Gerji Industrial Zone', '0055918273', 'Cash on Delivery', 0, 4.6)
     `).run();
 
-    // 10. Purchase Orders (1 Approved awaiting receiving, 1 Pending Approval, 1 Received)
-    db.prepare(`INSERT INTO purchase_orders (po_number, supplier_id, branch_id, warehouse_id, order_date, expected_date, status, subtotal, tax_amount, total_amount, notes, created_by, approved_by) VALUES
-      ('PO-2026-104', 2, 1, 2, '2026-12-09', '2026-12-11', 'Approved', 34000, 5100, 39100, 'Urgent butter & cream replenishment before weekend rush', 5, 2),
-      ('PO-2026-105', 3, 1, 2, '2026-12-10', '2026-12-13', 'Pending Approval', 43500, 6525, 50025, 'Belgian 70% couverture & seasonal berries', 5, NULL),
-      ('PO-2026-103', 1, 1, 2, '2026-12-05', '2026-12-07', 'Received', 46800, 0, 46800, '600 kg Strong Bread Flour', 5, 1)
-    `).run();
-
-    db.prepare(`INSERT INTO purchase_order_items (po_id, product_id, qty_ordered, qty_received, unit_cost, tax_rate) VALUES
-      (1, 10, 40, 0, 620, 15),
-      (1, 13, 27, 0, 340, 15),
-      (2, 11, 30, 0, 1450, 15),
-      (3, 9, 600, 600, 78, 0)
-    `).run();
-
-    db.prepare(`INSERT INTO goods_received_notes (grn_number, po_id, supplier_id, warehouse_id, received_date, total_value, received_by, notes) VALUES
-      ('GRN-2026-088', 3, 1, 2, '2026-12-07', 46800, 4, 'Verified 24 x 25kg bags, zero moisture damage')
-    `).run();
-
     db.prepare(`INSERT INTO supplier_invoices (invoice_no, supplier_id, grn_id, invoice_date, due_date, total_amount, paid_amount, status) VALUES
-      ('SINV-4410', 1, 1, '2026-12-07', '2027-01-06', 64500, 0, 'Unpaid'),
+      ('SINV-4410', 1, NULL, '2026-12-07', '2027-01-06', 64500, 0, 'Unpaid'),
       ('SINV-4411', 2, NULL, '2026-12-01', '2026-12-16', 38200, 0, 'Unpaid'),
       ('SINV-4412', 3, NULL, '2026-11-28', '2026-12-28', 92000, 0, 'Unpaid')
     `).run();
 
-    // 11. Recipes & Ingredients
-    db.prepare(`INSERT INTO recipes (code, product_id, name, version, expected_yield, yield_unit, prep_time_min, bake_time_min, instructions, total_ingredient_cost, unit_cost) VALUES
-      ('REC-CRO-01', 1, 'Classic French Butter Croissant (Batch 36)', 2, 36, 'pcs', 180, 18, '1. Mix flour, sugar, yeast & cold milk. 2. Rest 12h at 4C. 3. Laminate with 2.4kg cultured butter (3 single folds). 4. Proof 2.5h at 26C and bake at 195C for 18 min.', 1728, 48),
-      ('REC-SOU-02', 2, 'Country Levain Sourdough (Batch 15)', 1, 15, 'loaf', 240, 38, '1. Autolyse flour & water 60m. 2. Fold in active levain & sea salt. 3. Bulk ferment 4h with 4 coil folds. 4. Cold retard overnight, bake in steam deck oven at 245C.', 1650, 110),
-      ('REC-CAK-03', 3, 'Royal Dark Chocolate Ganache Cake (1 Whole)', 1, 1, 'cake', 90, 35, '1. Bake 3 dark cocoa sponge layers. 2. Prepare 70% dark chocolate whipped ganache & mirror glaze. 3. Assemble, chill 4h, finish with 24k edible gold leaf.', 950, 950),
-      ('REC-TRT-04', 4, 'Fresh Berry Vanilla Tart (Batch 12)', 1, 12, 'pcs', 75, 22, '1. Blind-bake pate sucree shells. 2. Pipe Madagascar vanilla pastry cream. 3. Crown with fresh strawberries & raspberries and glaze.', 1740, 145),
-      ('REC-CIN-05', 5, 'Vanilla Bean Brioche Cinnamon Roll (Batch 24)', 1, 24, 'pcs', 140, 24, '1. Enrich brioche dough with butter & eggs. 2. Roll with Ceylon cinnamon brown sugar. 3. Bake at 180C and brush with vanilla bean glaze.', 1320, 55)
-    `).run();
-
-    db.prepare(`INSERT INTO recipe_ingredients (recipe_id, ingredient_product_id, qty, unit) VALUES
-      (1, 9, 3.2, 'kg'), (1, 10, 2.2, 'kg'), (1, 12, 0.4, 'kg'), (1, 14, 0.2, 'tray'),
-      (2, 9, 10.0, 'kg'), (2, 12, 0.2, 'kg'),
-      (3, 11, 0.45, 'kg'), (3, 13, 0.6, 'L'), (3, 10, 0.15, 'kg'), (3, 12, 0.3, 'kg'),
-      (4, 9, 1.5, 'kg'), (4, 10, 0.8, 'kg'), (4, 13, 1.2, 'L'), (4, 15, 1.2, 'kg'),
-      (5, 9, 2.8, 'kg'), (5, 10, 1.1, 'kg'), (5, 12, 0.9, 'kg'), (5, 14, 0.5, 'tray')
-    `).run();
-
-    db.prepare(`INSERT INTO recipe_versions (recipe_id, version, snapshot_json, changed_by) VALUES
-      (1, 1, '{"expected_yield":32,"unit_cost":51.5,"note":"Initial butter lamination spec"}', 'Samuel Girma'),
-      (1, 2, '{"expected_yield":36,"unit_cost":48.0,"note":"Optimized dough hydration and roll trimming"}', 'Samuel Girma')
-    `).run();
-
-    // 12. Production Orders (1 Completed today, 1 In Progress, 1 Planned)
-    db.prepare(`INSERT INTO production_orders (order_no, recipe_id, product_id, branch_id, warehouse_id, planned_qty, actual_qty, wastage_qty, scheduled_date, assigned_staff, status, total_cost, notes, created_by, completed_at) VALUES
-      ('PRD-2026-410', 1, 1, 1, 1, 72, 70, 2, '2026-12-10', 'Samuel Girma & Team', 'Completed', 3456, 'Morning viennoiserie bake complete', 6, '2026-12-10 06:15:00'),
-      ('PRD-2026-411', 2, 2, 1, 1, 30, 30, 0, '2026-12-10', 'Samuel Girma', 'Completed', 3300, 'Morning sourdough loaves stocked at Bole counter', 6, '2026-12-10 07:05:00'),
-      ('PRD-2026-412', 4, 4, 1, 1, 24, 0, 0, '2026-12-10', 'Mekdes Tesfaye', 'In Progress', 3480, 'Afternoon patisserie display batch', 6, NULL),
-      ('PRD-2026-413', 3, 3, 1, 1, 4, 0, 0, '2026-12-11', 'Mekdes Tesfaye', 'Planned', 3800, 'Pre-ordered weekend celebration cakes', 6, NULL)
-    `).run();
-
     // 13. Customers
     db.prepare(`INSERT INTO customers (code, name, customer_type, phone, email, address, credit_limit, balance, loyalty_points) VALUES
-      ('CUST-000', 'Walk-in Retail Guest', 'Retail', '+251 11 000 0000', NULL, 'Addis Ababa', 0, 0, 0),
-      ('CUST-001', 'Skylight Executive Lounge', 'Corporate', '+251 11 681 8181', 'procurement@skylightlounge.et', 'Bole International Airport Rd', 150000, 42500, 1480),
-      ('CUST-002', 'Tomoca Coffee Roasters (Bole)', 'Corporate', '+251 11 662 3910', 'orders@tomoca.et', 'Bole Atlas, Addis Ababa', 80000, 18900, 820),
-      ('CUST-003', 'Selamawit Girma', 'VIP Retail', '+251 91 145 7722', 'selam.girma@gmail.com', 'Old Airport, Addis Ababa', 15000, 0, 540),
-      ('CUST-004', 'Kuriftu Resort & Spa', 'Corporate', '+251 11 433 8800', 'fnb@kuriftu.et', 'Bishoftu / Bole Liaison', 200000, 29400, 2150)
+      ('CUST-000', 'Walk-in Retail Guest', 'Retail', '+251 11 000 0000', NULL, 'Gambella', 0, 0, 0),
+      ('CUST-001', 'Skylight Executive Lounge', 'Corporate', '+251 11 681 8181', 'procurement@skylightlounge.et', 'Gambella Main Rd', 150000, 42500, 1480),
+      ('CUST-002', 'Tomoca Coffee Roasters', 'Corporate', '+251 11 662 3910', 'orders@tomoca.et', 'Gonder Sefer', 80000, 18900, 820),
+      ('CUST-003', 'Selamawit Girma', 'VIP Retail', '+251 91 145 7722', 'selam.girma@gmail.com', 'Gilo Adebabay', 15000, 0, 540),
+      ('CUST-004', 'Kuriftu Resort & Spa', 'Corporate', '+251 11 433 8800', 'fnb@kuriftu.et', 'Regional Corporate Client', 200000, 29400, 2150)
     `).run();
 
     // 14. Active POS Shift + Historical & Today's POS Transactions (for rich 14-day charts!)
     db.prepare(`INSERT INTO pos_shifts (shift_no, branch_id, cashier_id, opened_at, opening_cash, expected_cash, status, notes) VALUES
-      ('SHF-BOLE-1210', 1, 3, '2026-12-10 06:30:00', 5000, 14250, 'Open', 'Morning flagship shift')
+      ('FBP-GONDER-1210', 1, 3, '2026-12-10 06:30:00', 5000, 14250, 'Open', 'Morning flagship shift')
     `).run();
 
     const insertTx = db.prepare(`INSERT INTO pos_transactions (receipt_no, branch_id, warehouse_id, shift_id, cashier_id, customer_id, subtotal, discount_amount, tax_amount, total_amount, payment_method, payment_details, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', ?)`);
-    const insertTxItem = db.prepare(`INSERT INTO pos_transaction_items (transaction_id, product_id, qty, unit_price, unit_cost, tax_amount, line_total) VALUES (?, ?, ?, ?, ?, ?, ?)`);
 
     const historicalSales = [
       ['RCP-261127-01', 1, 1, null, 3, 1, 18500, 0, 2400, 20900, 'Cash', '2026-11-27 11:20:00'],
@@ -1149,7 +1683,6 @@ function seedInitialData() {
       ['RCP-261207-01', 3, 4, null, 3, 1, 35800, 0, 4650, 40450, 'Card', '2026-12-07 16:00:00'],
       ['RCP-261208-01', 1, 1, null, 3, 2, 41200, 500, 5300, 46000, 'Bank Transfer', '2026-12-08 10:25:00'],
       ['RCP-261209-01', 1, 1, null, 3, 4, 48600, 0, 6310, 54910, 'Mobile (Telebirr)', '2026-12-09 15:50:00'],
-      // Today's sales (2026-12-10)
       ['RCP-261210-01', 1, 1, 1, 3, 3, 3950, 0, 549, 4499, 'Cash', '2026-12-10 08:12:00'],
       ['RCP-261210-02', 1, 1, 1, 3, 2, 12400, 0, 1650, 14050, 'Mobile (Telebirr)', '2026-12-10 09:40:00'],
       ['RCP-261210-03', 1, 1, 1, 3, 1, 4751, 0, 0, 4751, 'Cash', '2026-12-10 10:15:00'],
@@ -1157,14 +1690,7 @@ function seedInitialData() {
     ];
 
     for (const s of historicalSales) {
-      const res = insertTx.run(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], JSON.stringify({ method: s[10] }), s[11]);
-      const txId = Number(res.lastInsertRowid);
-      // Link realistic product items so best-sellers & profitability reports work accurately!
-      insertTxItem.run(txId, 1, 24, 125, 48, 450, 3450);
-      insertTxItem.run(txId, 3, 2, 2450, 950, 735, 5635);
-      insertTxItem.run(txId, 4, 10, 360, 145, 540, 4140);
-      insertTxItem.run(txId, 2, 8, 290, 110, 0, 2320);
-      insertTxItem.run(txId, 5, 16, 145, 55, 348, 2668);
+      insertTx.run(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], JSON.stringify({ method: s[10] }), s[11]);
     }
 
     // 15. Chart of Accounts (ETB)
@@ -1227,74 +1753,17 @@ function seedInitialData() {
       ('EXP-2026-204', 1, 'Equipment Maintenance', 'Spiral Dough Mixer Belt & Calibration', 8400, '1000', '2026-12-10', 'Pending', 6, NULL)
     `).run();
 
-    // 17. Employees, Attendance, Leave, Payroll
-    db.prepare(`INSERT INTO employees (emp_code, id_number, full_name, phone, email, address, emergency_contact, department_id, branch_id, position, hire_date, contract_type, basic_salary, housing_allowance, transport_allowance, bank_name, bank_account_number, leave_balance, status) VALUES
-      ('EMP-001', 'ETH-ID-104821', 'Dawit Bekele', '+251 91 120 4411', 'dawit@fikirbakery.et', 'Bole Bulbula, Addis Ababa', 'Meron Bekele +251 91 188 2200', 1, 1, 'General Manager', '2023-03-01', 'Permanent', 42000, 6000, 2500, 'Commercial Bank of Ethiopia', '1000245819201', 16, 'Active'),
-      ('EMP-002', 'ETH-ID-104822', 'Samuel Girma', '+251 91 234 5510', 'samuel@fikirbakery.et', 'Yeka Abado, Addis Ababa', 'Girma Tadesse +251 91 111 3344', 2, 1, 'Head Artisan Baker', '2023-04-15', 'Permanent', 28000, 3500, 1800, 'Commercial Bank of Ethiopia', '1000245819202', 14, 'Active'),
-      ('EMP-003', 'ETH-ID-104823', 'Mekdes Tesfaye', '+251 91 345 6621', 'mekdes@fikirbakery.et', 'Kazanchis, Addis Ababa', 'Tesfaye Alemu +251 91 200 1122', 3, 2, 'Pastry Chef Supervisor', '2023-06-01', 'Permanent', 26000, 3000, 1800, 'Commercial Bank of Ethiopia', '1000245819203', 18, 'Active'),
-      ('EMP-004', 'ETH-ID-104824', 'Sara Kebede', '+251 91 456 7732', 'sara@fikirbakery.et', 'Megenagna, Addis Ababa', 'Kebede Haile +251 91 300 4455', 4, 1, 'Senior POS Cashier', '2024-01-10', 'Permanent', 12500, 1500, 1200, 'Dashen Bank', '0042819204114', 15, 'Active'),
-      ('EMP-005', 'ETH-ID-104825', 'Solomon Tadesse', '+251 91 567 8843', 'solomon@fikirbakery.et', 'Gerji, Addis Ababa', 'Tadesse Bacha +251 91 400 7788', 5, 1, 'Inventory Controller', '2024-02-20', 'Permanent', 18000, 2000, 1500, 'Commercial Bank of Ethiopia', '1000245819205', 17, 'Active'),
-      ('EMP-006', 'ETH-ID-104826', 'Hanna Solomon', '+251 91 678 9954', 'hanna@fikirbakery.et', 'CMC, Addis Ababa', 'Solomon Dagne +251 91 500 9911', 6, 1, 'Chief Accountant', '2023-09-01', 'Permanent', 31000, 4000, 2000, 'Commercial Bank of Ethiopia', '1000245819206', 18, 'Active'),
-      ('EMP-007', 'ETH-ID-104827', 'Abebe Tsegaye', '+251 91 789 1065', 'abebe@fikirbakery.et', 'Saris, Addis Ababa', 'Tsegaye Worku +251 91 600 2233', 5, 1, 'Purchasing Officer', '2024-05-12', 'Permanent', 19500, 2000, 1500, 'Awash Bank', '0132089145207', 18, 'Active'),
-      ('EMP-008', 'ETH-ID-104828', 'Yohannes Tadesse', '+251 91 890 2176', 'yohannes@fikirbakery.et', 'Sarbet, Addis Ababa', 'Almaz Tadesse +251 91 700 8899', 4, 3, 'Branch Baker & Cashier', '2024-08-01', 'Permanent', 15000, 1800, 1200, 'Commercial Bank of Ethiopia', '1000245819208', 16, 'Active')
-    `).run();
-
-    db.prepare(`INSERT INTO attendance (employee_id, work_date, clock_in, clock_out, status, late_minutes, overtime_hours, shift_name) VALUES
-      (1, '2026-12-10', '07:55', NULL, 'Present', 0, 0, 'Executive Shift'),
-      (2, '2026-12-10', '04:30', NULL, 'Present', 0, 1.5, 'Early Bake Shift'),
-      (3, '2026-12-10', '06:05', NULL, 'Present', 5, 0, 'Morning Pastry Shift'),
-      (4, '2026-12-10', '06:28', NULL, 'Present', 0, 0, 'Morning POS Shift'),
-      (5, '2026-12-10', '07:45', NULL, 'Present', 0, 0, 'Warehouse Shift'),
-      (6, '2026-12-10', '08:12', NULL, 'Late', 12, 0, 'Office Shift'),
-      (7, '2026-12-10', '08:00', NULL, 'Present', 0, 0, 'Office Shift'),
-      (8, '2026-12-10', NULL, NULL, 'On Leave', 0, 0, 'Sarbet Shift')
-    `).run();
-
-    db.prepare(`INSERT INTO leave_requests (employee_id, leave_type, start_date, end_date, days_count, reason, status) VALUES
-      (8, 'Annual Leave', '2026-12-10', '2026-12-11', 2, 'Family commitment in Hawassa', 'Approved'),
-      (4, 'Annual Leave', '2026-12-18', '2026-12-20', 3, 'Holiday travel request', 'Pending')
-    `).run();
-
-    const seedPayRun = db.prepare(`INSERT INTO payroll_runs (payroll_no, period_month, branch_id, total_gross, total_deductions, total_net, status, created_by, approved_by) VALUES
-      ('PAY-2026-11', '2026-11', NULL, 229300, 72570, 156730, 'Approved', 7, 1)
-    `).run();
-    const seedPayId = Number(seedPayRun.lastInsertRowid);
-    const seedTaxCalc = (taxable: number): number => {
-      if (taxable <= 2000) return 0;
-      if (taxable <= 4000) return Math.max(0, taxable * 0.15 - 300);
-      if (taxable <= 7000) return taxable * 0.2 - 500;
-      if (taxable <= 10000) return taxable * 0.25 - 850;
-      if (taxable <= 14000) return taxable * 0.3 - 1350;
-      return taxable * 0.35 - 2050;
-    };
-    const seededEmps = db.prepare('SELECT id, basic_salary, housing_allowance, transport_allowance FROM employees ORDER BY id ASC').all() as {
-      id: number; basic_salary: number; housing_allowance: number; transport_allowance: number;
-    }[];
-    const insSeedPayItem = db.prepare(`
-      INSERT INTO payroll_items (payroll_id, employee_id, basic_salary, allowances, overtime_pay, bonuses, tax_deduction, pension_deduction, advances, net_salary)
-      VALUES (?, ?, ?, ?, 0, 0, ?, ?, 0, ?)
-    `);
-    for (const se of seededEmps) {
-      const allow = Number(se.housing_allowance || 0) + Number(se.transport_allowance || 0);
-      const gross = Number(se.basic_salary) + allow;
-      const tax = Number(seedTaxCalc(Number(se.basic_salary) + Number(se.housing_allowance || 0)).toFixed(2));
-      const pension = Number((Number(se.basic_salary) * 0.07).toFixed(2));
-      const net = Number((gross - tax - pension).toFixed(2));
-      insSeedPayItem.run(seedPayId, se.id, se.basic_salary, allow, tax, pension, net);
-    }
-
-    db.prepare(`INSERT INTO hr_records (employee_id, record_type, title, record_date, score_or_outcome, notes) VALUES
-      (2, 'Performance', 'Q4 Artisan Quality Review', '2026-11-28', '4.9 / 5.0', 'Zero lamination defects across 4,200 croissants'),
-      (4, 'Training', 'Barcode POS & Telebirr Reconciliation Workshop', '2026-11-15', 'Certified', 'Completed split-payment and shift closing certification')
-    `).run();
+    // 17. Employees, Attendance, Leave, Payroll (77 bilingual employees across 2 departments)
+    db.exec('DELETE FROM departments');
+    seedMasterEmployees77(1);
 
     // 18. Notifications
     db.prepare(`INSERT INTO notifications (title, message, severity, module) VALUES
-      ('Expiring Ingredient Alert', 'Fresh Strawberries & Raspberries (Batch RM-BRY-2612, 7.5 kg) expires on 2026-12-12.', 'Critical', 'Inventory'),
-      ('Low Stock Warning', 'Cultured European Pastry Butter is at 28 kg (below 40 kg reorder point). PO-2026-104 is approved for receiving.', 'Warning', 'Inventory'),
-      ('Pending Purchase Approval', 'PO-2026-105 from Abyssinia Patisserie Imports (50,025 ETB) awaits management approval.', 'Warning', 'Purchasing'),
-      ('Pending Leave Request', 'Sara Kebede requested 3 days Annual Leave starting 2026-12-18.', 'Info', 'Leave Management'),
-      ('Active POS Shift', 'Bole Flagship Morning Shift (SHF-BOLE-1210) is currently open.', 'Info', 'POS')
+      ('Low Stock Warning', 'Butter is at 30 kg (below 40 kg reorder point). PO-2026-201 is approved for receiving.', 'Warning', 'Inventory'),
+      ('Expiring Ingredient Alert', 'Strawberry stock (8 kg) expires on 2026-12-20.', 'Critical', 'Inventory'),
+      ('Pending Purchase Approval', 'PO-2026-202 (500 kg Flour, 41,000 ETB) awaits management approval.', 'Warning', 'Purchasing'),
+      ('Pending Leave Request', 'Rahmet Kedir requested 3 days Annual Leave starting 2026-12-18.', 'Info', 'Leave Management'),
+      ('Active POS Shift', 'FBP Gonder Sefer Morning Shift (FBP-GONDER-1210) is currently open.', 'Info', 'POS')
     `).run();
 
     // 19. System Settings
@@ -1310,14 +1779,16 @@ function seedInitialData() {
       ('session_timeout_minutes', '480'),
       ('demo_mode_enabled', '1'),
       ('receipt_footer', 'Thank you for choosing FIKIR Bakery & Pastry! Freshly baked in Gambella.'),
-      ('fiscal_year', '2026/2027 (EC 2019)')
+      ('fiscal_year', '2026/2027 (EC 2019)'),
+      ('product_catalog_v2_39', '1'),
+      ('sellable_catalog_v1_30', '1'),
+      ('employee_payroll_v2_77', '1')
     `).run();
 
     // 20. Initial Audit Logs
     db.prepare(`INSERT INTO audit_logs (user_id, username, module, action, entity_type, entity_id, details) VALUES
-      (1, 'owner', 'System', 'System Initialized', 'Database', 'INIT', 'FIKIR Bakery & Pastry ERP database seeded with multi-branch operational data'),
-      (2, 'gm', 'Purchasing', 'Approved Purchase Order', 'PurchaseOrder', 'PO-2026-104', 'Approved 39,100 ETB butter & cream order for Bole Raw Store'),
-      (6, 'production', 'Production', 'Completed Batch Production', 'ProductionOrder', 'PRD-2026-410', 'Produced 70 Artisan Butter Croissants (2 wastage)')
+      (1, 'owner', 'System', 'System Initialized', 'Database', 'INIT', 'FIKIR Bakery & Pastry ERP database seeded with 39-item catalog and multi-branch data'),
+      (2, 'gm', 'Purchasing', 'Approved Purchase Order', 'PurchaseOrder', 'PO-2026-201', 'Approved 28,520 ETB Butter & Sugar order for Gonder Sefer Raw Store')
     `).run();
 
     db.exec('COMMIT');
