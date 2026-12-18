@@ -293,7 +293,7 @@ opsRouter.post('/purchase-orders', requireAuth, requirePermission('purchasing', 
       taxAmount += lineTax;
     }
     const totalAmount = Number((subtotal + taxAmount).toFixed(2));
-    const poNo = `PO-2026-${Math.floor(200 + Math.random() * 799)}`;
+    const poNo = `PO-${new Date().getFullYear()}-${Math.floor(200 + Math.random() * 799)}`;
     const r = db.prepare(`
       INSERT INTO purchase_orders (po_number, supplier_id, branch_id, warehouse_id, order_date, expected_date, status, subtotal, tax_amount, total_amount, notes, created_by)
       VALUES (?, ?, ?, ?, ?, ?, 'Pending Approval', ?, ?, ?, ?, ?)
@@ -336,7 +336,7 @@ opsRouter.post('/purchase-orders/:id/receive', requireAuth, requirePermission('s
   db.exec('BEGIN');
   try {
     const items = db.prepare('SELECT * FROM purchase_order_items WHERE po_id = ?').all(poId) as any[];
-    const grnNo = `GRN-2026-${Math.floor(100 + Math.random() * 899)}`;
+    const grnNo = `GRN-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 899)}`;
     let totalReceivedValue = 0;
     const generatedLabels: any[] = [];
 
@@ -440,7 +440,7 @@ opsRouter.post('/grns/direct', requireAuth, requirePermission('stock_receiving',
     const totalAmount = Number((subtotal + taxAmount).toFixed(2));
     const suffix = `${Math.floor(100 + Math.random() * 899)}${Date.now().toString().slice(-2)}`;
     const poNo = `PO-DIR-${suffix}`;
-    const grnNo = `GRN-2026-${suffix}`;
+    const grnNo = `GRN-${new Date().getFullYear()}-${suffix}`;
 
     const poRes = db.prepare(`
       INSERT INTO purchase_orders (po_number, supplier_id, branch_id, warehouse_id, order_date, expected_date, status, subtotal, tax_amount, total_amount, notes, created_by, approved_by)
@@ -614,7 +614,7 @@ opsRouter.post('/issue-orders', requireAuth, requirePermission('stock_issuing', 
       });
     }
 
-    const issNo = `ISS-2026-${Math.floor(310 + Math.random() * 689)}`;
+    const issNo = `ISS-${new Date().getFullYear()}-${Math.floor(310 + Math.random() * 689)}`;
     const r = db.prepare(`
       INSERT INTO stock_issue_orders (issue_number, branch_id, warehouse_id, department_name, recipient_name, issue_date, status, total_cost, notes, requested_by)
       VALUES (?, ?, ?, ?, ?, ?, 'Pending Approval', ?, ?, ?)
@@ -803,7 +803,7 @@ opsRouter.post('/production-orders', requireAuth, requirePermission('production'
     res.status(400).json({ error: 'Valid recipe and positive planned quantity are required.' });
     return;
   }
-  const orderNo = `PRD-2026-${Math.floor(500 + Math.random() * 499)}`;
+  const orderNo = `PRD-${new Date().getFullYear()}-${Math.floor(500 + Math.random() * 499)}`;
   const estCost = Number((Number(plannedQty) * recipe.unit_cost).toFixed(2));
   const r = db.prepare(`
     INSERT INTO production_orders (order_no, recipe_id, product_id, branch_id, warehouse_id, planned_qty, scheduled_date, assigned_staff, status, total_cost, notes, created_by)

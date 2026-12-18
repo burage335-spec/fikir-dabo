@@ -26,7 +26,7 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
     unit: 'pcs', costPrice: '0', sellingPrice: '0', taxRate: '15', reorderLevel: '15', isWeightBased: false, isActive: true,
     imageUrl: '', clearImage: false,
   });
-  const [barForm, setBarForm] = useState({ productId: '1', format: 'CODE128', batchNumber: 'BATCH-2026', expiryDate: '2026-12-20' });
+  const [barForm, setBarForm] = useState({ productId: '1', format: 'CODE128', batchNumber: '', expiryDate: '' });
 
   const load = async () => {
     const [p, c] = await Promise.all([apiFetch('/api/products'), apiFetch('/api/categories')]);

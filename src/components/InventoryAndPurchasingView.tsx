@@ -734,7 +734,7 @@ export function InventoryAndPurchasingView({
                       </td>
                       <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{i.warehouse_name}</td>
                       <td className="px-4 py-2.5 font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{i.batch_number}</td>
-                      <td className={`px-4 py-2.5 font-mono-num ${i.expiry_date && i.expiry_date <= '2026-12-15' ? 'text-[#B91C1C] dark:text-[#F87171] font-semibold' : 'text-[#1F1713] dark:text-[#F5EFE6]'}`}>
+                      <td className={`px-4 py-2.5 font-mono-num ${i.expiry_date && i.expiry_date <= new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10) ? 'text-[#B91C1C] dark:text-[#F87171] font-semibold' : 'text-[#1F1713] dark:text-[#F5EFE6]'}`}>
                         {i.expiry_date || 'Non-perishable'}
                       </td>
                       <td className="px-4 py-2.5 text-right font-mono-num font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{i.qty_on_hand} {i.unit}</td>

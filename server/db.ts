@@ -936,8 +936,10 @@ export function initDatabase() {
     }
   }
 
+  const trialZeroReset = (db.prepare("SELECT value FROM system_settings WHERE key = 'trial_zero_reset_v1'").get() as { value: string } | undefined)?.value === '1';
+
   const issueCount = (db.prepare('SELECT COUNT(*) as c FROM stock_issue_orders').get() as { c: number }).c;
-  if (issueCount === 0) {
+  if (issueCount === 0 && !trialZeroReset) {
     const whRow = db.prepare('SELECT id, branch_id FROM warehouses ORDER BY id ASC LIMIT 2').all() as { id: number; branch_id: number }[];
     const whId = whRow[1]?.id || whRow[0]?.id || 1;
     const brId = whRow[1]?.branch_id || whRow[0]?.branch_id || 1;
@@ -1016,7 +1018,7 @@ export function initDatabase() {
   }
 
   const kitchenCount = (db.prepare('SELECT COUNT(*) as c FROM kitchen_consumptions').get() as { c: number }).c;
-  if (kitchenCount === 0) {
+  if (kitchenCount === 0 && !trialZeroReset) {
     const whRow = db.prepare('SELECT id, branch_id FROM warehouses ORDER BY id ASC LIMIT 2').all() as { id: number; branch_id: number }[];
     const whId = whRow[1]?.id || whRow[0]?.id || 1;
     const brId = whRow[1]?.branch_id || whRow[0]?.branch_id || 1;
@@ -1405,6 +1407,68 @@ export function initDatabase() {
       db.exec('ROLLBACK');
       throw err;
     }
+  }
+}
+
+export function resetOperationalDataToZero(options?: { keepSessions?: boolean }) {
+  const keepSessions = options?.keepSessions ?? true;
+  const ownTx = !(_db as any).isTransaction;
+  if (ownTx) db.exec('BEGIN');
+  try {
+    db.exec(`
+      UPDATE supplier_invoices SET grn_id = NULL;
+      DELETE FROM kitchen_consumption_items;
+      DELETE FROM kitchen_consumptions;
+      DELETE FROM stock_issue_items;
+      DELETE FROM stock_issue_orders;
+      DELETE FROM stock_adjustments;
+      DELETE FROM stock_transfers;
+      DELETE FROM stock_movements;
+      DELETE FROM inventory;
+      DELETE FROM pos_transaction_items;
+      DELETE FROM pos_transactions;
+      DELETE FROM pos_z_reports;
+      DELETE FROM pos_shifts;
+      DELETE FROM purchase_order_items;
+      DELETE FROM goods_received_notes;
+      DELETE FROM supplier_invoices;
+      DELETE FROM purchase_orders;
+      DELETE FROM production_orders;
+      DELETE FROM journal_lines;
+      DELETE FROM journal_entries;
+      DELETE FROM maintenance_expenses;
+      DELETE FROM expenses;
+      DELETE FROM insurance_policies;
+      DELETE FROM attendance;
+      DELETE FROM leave_requests;
+      DELETE FROM hr_records;
+      DELETE FROM payroll_items;
+      DELETE FROM payroll_runs;
+      DELETE FROM notifications;
+      DELETE FROM login_history;
+      DELETE FROM audit_logs;
+      DELETE FROM auth_handoffs;
+      ${keepSessions ? '' : 'DELETE FROM sessions;'}
+
+      UPDATE accounts SET balance = 0;
+      UPDATE customers SET balance = 0, loyalty_points = 0;
+      UPDATE suppliers SET balance = 0;
+      UPDATE permanent_expenses SET last_posted_date = NULL;
+      UPDATE employees SET leave_balance = 18;
+      UPDATE barcodes SET batch_number = NULL, expiry_date = NULL;
+      UPDATE users SET last_login = NULL;
+    `);
+
+    const fiscalYear = `${new Date().getFullYear()}/${new Date().getFullYear() + 1}`;
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('trial_zero_reset_v1', '1')").run();
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('maintenance_v1_seeded', '1')").run();
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('insurance_v1_seeded', '1')").run();
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('fiscal_year', ?)").run(fiscalYear);
+
+    if (ownTx) db.exec('COMMIT');
+  } catch (err) {
+    if (ownTx) db.exec('ROLLBACK');
+    throw err;
   }
 }
 

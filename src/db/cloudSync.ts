@@ -247,6 +247,10 @@ async function syncRelationalMirrors(): Promise<void> {
           status: sql`excluded.status`,
         },
       });
+    const activeReceipts = txRows.map((t) => String(t.receipt_no));
+    await pgDb.delete(posTransactions).where(notInArray(posTransactions.receiptNo, activeReceipts));
+  } else {
+    await pgDb.delete(posTransactions);
   }
 }
 

@@ -144,13 +144,16 @@ coreRouter.post('/auth/change-password', requireAuth, (req, res) => {
 // ---------------- EXECUTIVE DASHBOARD ----------------
 coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view'), (req, res) => {
   const branchId = req.query.branchId && req.query.branchId !== 'all' ? Number(req.query.branchId) : null;
-  const dateFrom = typeof req.query.dateFrom === 'string' && req.query.dateFrom ? req.query.dateFrom : '2026-11-27';
-  const dateTo = typeof req.query.dateTo === 'string' && req.query.dateTo ? req.query.dateTo : '2026-12-31';
+  const today = new Date().toISOString().slice(0, 10);
+  const currentMonth = today.slice(0, 7);
+  const defaultFrom = new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
+  const expiryHorizon = new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10);
+  const dateFrom = typeof req.query.dateFrom === 'string' && req.query.dateFrom ? req.query.dateFrom : defaultFrom;
+  const dateTo = typeof req.query.dateTo === 'string' && req.query.dateTo ? req.query.dateTo : today;
 
   const branchClause = branchId ? 'AND branch_id = ?' : '';
   const bArgs = branchId ? [branchId] : [];
 
-  const today = '2026-12-10';
   const todaySales = db.prepare(`
     SELECT COALESCE(SUM(total_amount), 0) as total, COUNT(*) as count
     FROM pos_transactions
@@ -160,15 +163,15 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
   const monthSales = db.prepare(`
     SELECT COALESCE(SUM(total_amount), 0) as total, COALESCE(SUM(tax_amount), 0) as tax
     FROM pos_transactions
-    WHERE status = 'Completed' AND substr(created_at, 1, 7) = '2026-12' ${branchClause}
-  `).get(...bArgs) as { total: number; tax: number };
+    WHERE status = 'Completed' AND substr(created_at, 1, 7) = ? ${branchClause}
+  `).get(currentMonth, ...bArgs) as { total: number; tax: number };
 
   const cogsRow = db.prepare(`
     SELECT COALESCE(SUM(i.qty * i.unit_cost), 0) as cogs
     FROM pos_transaction_items i
     JOIN pos_transactions t ON t.id = i.transaction_id
-    WHERE t.status = 'Completed' AND substr(t.created_at, 1, 7) = '2026-12' ${branchId ? 'AND t.branch_id = ?' : ''}
-  `).get(...bArgs) as { cogs: number };
+    WHERE t.status = 'Completed' AND substr(t.created_at, 1, 7) = ? ${branchId ? 'AND t.branch_id = ?' : ''}
+  `).get(currentMonth, ...bArgs) as { cogs: number };
 
   const totalExpenses = (db.prepare(`
     SELECT COALESCE(SUM(amount), 0) as total FROM expenses
@@ -211,19 +214,19 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
     FROM inventory inv
     JOIN products p ON p.id = inv.product_id
     JOIN warehouses w ON w.id = inv.warehouse_id
-    WHERE inv.expiry_date IS NOT NULL AND inv.qty_on_hand > 0 AND inv.expiry_date <= '2026-12-25'
+    WHERE inv.expiry_date IS NOT NULL AND inv.qty_on_hand > 0 AND inv.expiry_date <= ?
     ${branchId ? 'AND w.branch_id = ?' : ''}
     ORDER BY inv.expiry_date ASC
     LIMIT 8
-  `).all(...bArgs);
+  `).all(expiryHorizon, ...bArgs);
 
   const dailyProduction = db.prepare(`
     SELECT po.order_no, p.name as product_name, po.planned_qty, po.actual_qty, po.wastage_qty, po.status
     FROM production_orders po
     JOIN products p ON p.id = po.product_id
-    WHERE po.scheduled_date >= '2026-12-10' ${branchId ? 'AND po.branch_id = ?' : ''}
+    WHERE po.scheduled_date >= ? ${branchId ? 'AND po.branch_id = ?' : ''}
     ORDER BY po.id DESC LIMIT 6
-  `).all(...bArgs);
+  `).all(dateFrom, ...bArgs);
 
   const bestSellers = db.prepare(`
     SELECT p.id, p.name, p.code, p.image_url, SUM(i.qty) as total_qty, SUM(i.line_total) as total_revenue
@@ -237,8 +240,8 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
   `).all(...bArgs);
 
   const attendanceSummary = db.prepare(`
-    SELECT status, COUNT(*) as count FROM attendance WHERE work_date = '2026-12-10' GROUP BY status
-  `).all();
+    SELECT status, COUNT(*) as count FROM attendance WHERE work_date = ? GROUP BY status
+  `).all(today);
 
   const customerBalances = (db.prepare('SELECT COALESCE(SUM(balance), 0) as total FROM customers').get() as { total: number }).total;
   const supplierBalances = (db.prepare('SELECT COALESCE(SUM(balance), 0) as total FROM suppliers').get() as { total: number }).total;

@@ -35,7 +35,7 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
   const [attendance, setAttendance] = useState<any[]>([]);
   const [leaves, setLeaves] = useState<any[]>([]);
   const [payrolls, setPayrolls] = useState<any[]>([]);
-  const [attDate, setAttDate] = useState('2026-12-10');
+  const [attDate, setAttDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [error, setError] = useState('');
   const [okMsg, setOkMsg] = useState('');
 
@@ -108,8 +108,8 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
     lateMinutes: '0',
     overtimeHours: '0',
   });
-  const [leaveForm, setLeaveForm] = useState({ employeeId: '1', leaveType: 'Annual Leave', startDate: '2026-12-15', endDate: '2026-12-17', daysCount: '3', reason: '' });
-  const [payPeriod, setPayPeriod] = useState('2026-12');
+  const [leaveForm, setLeaveForm] = useState({ employeeId: '1', leaveType: 'Annual Leave', startDate: todayIso, endDate: todayIso, daysCount: '1', reason: '' });
+  const [payPeriod, setPayPeriod] = useState(() => new Date().toISOString().slice(0, 7));
   const [payBranchId, setPayBranchId] = useState('all');
   const [payslipModal, setPayslipModal] = useState<any>(null);
   const [bankSheetModal, setBankSheetModal] = useState<any>(null);

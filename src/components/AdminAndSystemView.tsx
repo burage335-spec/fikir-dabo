@@ -43,6 +43,8 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
   const [bulkIncludePrivileged, setBulkIncludePrivileged] = useState(false);
   const [bulkRegenUsernames, setBulkRegenUsernames] = useState(false);
   const [credBusy, setCredBusy] = useState(false);
+  const [resetConfirm, setResetConfirm] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
   const [generatedCreds, setGeneratedCreds] = useState<Array<{
     id: number;
     username: string;
@@ -1112,6 +1114,57 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
             />
             <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">{t('Create Database Snapshot')}</button>
           </form>
+
+          {['owner', 'developer'].includes(user.role_slug) && (
+            <div className="bg-[#FFFBEB] dark:bg-[#231B12] border border-[#FDE68A] dark:border-[#78350F] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-xs font-semibold text-[#92400E] dark:text-[#FDE68A]">{t('Clean-Slate Trial Reset (Zero All Operational Numbers & Dates)')}</h3>
+                <p className="text-[11px] text-[#78350F] dark:text-[#E5C98E] mt-0.5">
+                  {t('Clears all sales, purchases, stock quantities, expenses, payrolls, and journal entries to 0.00 while preserving your 16 user logins, branches, products, recipes, and staff roster.')}
+                </p>
+              </div>
+              {!resetConfirm ? (
+                <button
+                  type="button"
+                  onClick={() => setResetConfirm(true)}
+                  className="px-3.5 py-2 text-xs font-semibold bg-[#B91C1C] hover:bg-[#991B1B] text-white rounded-lg shrink-0"
+                >
+                  {t('Reset Trial to Zero')}
+                </button>
+              ) : (
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={resetBusy}
+                    onClick={async () => {
+                      setError(''); setOkMsg(''); setResetBusy(true);
+                      try {
+                        const r = await apiFetch<{ message: string }>('/api/backups/reset-trial', { method: 'POST' });
+                        setOkMsg(r.message);
+                        setResetConfirm(false);
+                        await load();
+                      } catch (e: any) {
+                        setError(e.message);
+                      } finally {
+                        setResetBusy(false);
+                      }
+                    }}
+                    className="px-3.5 py-2 text-xs font-semibold bg-[#B91C1C] text-white rounded-lg disabled:opacity-60"
+                  >
+                    {resetBusy ? t('Resetting...') : t('Confirm Zero Reset')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resetBusy}
+                    onClick={() => setResetConfirm(false)}
+                    className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] bg-white dark:bg-[#1B1512] rounded-lg"
+                  >
+                    {t('Cancel')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
             <table className="w-full text-xs">

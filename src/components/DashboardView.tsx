@@ -32,8 +32,8 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
   const isDark = theme === 'dark';
 
   const [branchId, setBranchId] = useState('all');
-  const [dateFrom, setDateFrom] = useState('2026-11-27');
-  const [dateTo, setDateTo] = useState('2026-12-31');
+  const [dateFrom, setDateFrom] = useState(() => new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10));
+  const [dateTo, setDateTo] = useState(() => new Date().toISOString().slice(0, 10));
   const [branches, setBranches] = useState<any[]>([]);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);

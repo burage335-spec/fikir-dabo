@@ -17,8 +17,10 @@ import {
   buildSystemUsername,
   buildInternalEmailForUsername,
   inferRoleIdForEmployee,
+  resetOperationalDataToZero,
 } from './db.ts';
 import { requireAuth, requirePermission, logAudit, postJournalEntry } from './security.ts';
+import { pushErpSnapshotToCloudSql } from '../src/db/cloudSync.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -148,7 +150,7 @@ adminRouter.post('/hr-records', requireAuth, requirePermission('hr', 'create'), 
 });
 
 adminRouter.get('/attendance', requireAuth, (req, res) => {
-  const workDate = typeof req.query.date === 'string' && req.query.date ? req.query.date : '2026-12-10';
+  const workDate = typeof req.query.date === 'string' && req.query.date ? req.query.date : new Date().toISOString().slice(0, 10);
   res.json(db.prepare(`
     SELECT a.*, e.full_name, e.full_name_am, e.emp_code, e.position, e.position_am, d.name as department_name, d.name_am as department_name_am
     FROM attendance a
@@ -244,7 +246,7 @@ adminRouter.get('/payroll', requireAuth, requirePermission('payroll', 'view'), (
 
 adminRouter.post('/payroll', requireAuth, requirePermission('payroll', 'create'), (req, res) => {
   const { periodMonth, branchId } = req.body || {};
-  const period = periodMonth || '2026-12';
+  const period = periodMonth || new Date().toISOString().slice(0, 7);
   const emps = db.prepare(`SELECT * FROM employees WHERE status = 'Active' ${branchId ? 'AND branch_id = ?' : ''}`).all(...(branchId ? [Number(branchId)] : [])) as any[];
   if (emps.length === 0) {
     res.status(400).json({ error: 'No active employees found for payroll run.' });
@@ -557,7 +559,7 @@ adminRouter.post('/permanent-expenses/:id/post', requireAuth, requirePermission(
     return;
   }
   const postDate = req.body?.expenseDate || new Date().toISOString().slice(0, 10);
-  const expNo = `EXP-2026-${Math.floor(300 + Math.random() * 699)}`;
+  const expNo = `EXP-${new Date().getFullYear()}-${Math.floor(300 + Math.random() * 699)}`;
   const desc = req.body?.description ? String(req.body.description).trim() : `${pe.title} (${pe.frequency} Permanent Expense)`;
   const r = db.prepare(`
     INSERT INTO expenses (expense_no, branch_id, category, expense_type, description, amount, payment_account_code, expense_date, status, created_by)
@@ -584,7 +586,7 @@ adminRouter.post('/expenses', requireAuth, requirePermission('expenses', 'create
     res.status(400).json({ error: 'Category, description, and positive amount are required.' });
     return;
   }
-  const expNo = `EXP-2026-${Math.floor(300 + Math.random() * 699)}`;
+  const expNo = `EXP-${new Date().getFullYear()}-${Math.floor(300 + Math.random() * 699)}`;
   const typeVal = expenseType === 'Permanent' ? 'Permanent' : 'One-Off';
   const r = db.prepare(`
     INSERT INTO expenses (expense_no, branch_id, category, expense_type, description, amount, payment_account_code, expense_date, status, created_by)
@@ -1571,6 +1573,21 @@ adminRouter.post('/backups/:id/restore', requireAuth, requirePermission('backup_
   // Log restore action
   logAudit(req.authUser!, 'Backup & Restore', 'Verified & Triggered Restore Point', 'Backup', row.filename);
   res.json({ ok: true, message: `Restore point ${row.filename} verified (${fs.statSync(filePath).size} bytes).` });
+});
+
+adminRouter.post('/backups/reset-trial', requireAuth, requirePermission('backup_restore', 'approve'), async (req, res) => {
+  if (!['owner', 'developer'].includes(req.authUser!.role_slug)) {
+    res.status(403).json({ error: 'Only Owner or Developer can reset trial operational data to zero.' });
+    return;
+  }
+  try {
+    resetOperationalDataToZero({ keepSessions: true });
+    logAudit(req.authUser!, 'Backup & Restore', 'Reset Operational Data to Zero', 'Database', 'TRIAL-ZERO', 'Cleared sample/trial transactions, inventory & balances');
+    await pushErpSnapshotToCloudSql(req.authUser!.username, true).catch(() => {});
+    res.json({ ok: true, message: 'All operational figures, inventory, and dated transactions have been reset to zero for a clean trial.' });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to reset operational data.' });
+  }
 });
 
 adminRouter.get('/cloud-sync/export', requireAuth, (req, res) => {
