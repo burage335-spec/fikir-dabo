@@ -1,3 +1,11 @@
+// Optional remote backend URL when frontend is hosted statically (e.g. Vercel)
+const API_BASE_URL = String((import.meta as any).env?.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+
+function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path) || !API_BASE_URL) return path;
+  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
 // In-memory session token (kept out of localStorage/sessionStorage for security)
 let authToken: string | null = null;
 
@@ -18,7 +26,7 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
     headers['Authorization'] = `Bearer ${authToken}`;
   }
 
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(resolveApiUrl(path), { ...options, headers });
   const text = await res.text();
   let data: any = null;
   try {
@@ -27,6 +35,9 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
     data = null;
   }
   if (!res.ok) {
+    if (res.status === 404 && !data?.error && path.startsWith('/api/')) {
+      throw new Error('Backend API not reachable (404). Redeploy with vercel.json / VITE_API_BASE_URL pointing to your running ERP server, or open the Shared App URL.');
+    }
     throw new Error(data?.error || `Request failed (${res.status})`);
   }
   return data as T;
@@ -35,7 +46,7 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
 export async function downloadProtectedFile(path: string, fallbackFilename: string) {
   const headers: Record<string, string> = {};
   if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-  const res = await fetch(path, { headers });
+  const res = await fetch(resolveApiUrl(path), { headers });
   if (!res.ok) {
     throw new Error(`Download failed (${res.status})`);
   }

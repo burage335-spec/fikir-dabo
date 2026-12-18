@@ -1,0 +1,16 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "https://ais-pre-z2bedx6ghaob5k3w75xtqr-955361579419.europe-west2.run.app/api/$1"
+    },
+    {
+      "source": "/login",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/((?!api/|assets/|src/|FIKIR-).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

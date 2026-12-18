@@ -26,12 +26,23 @@ async function startServer() {
     'http://www.fikirbakery.com',
   ]);
 
+  const isAllowedOrigin = (origin?: string) => {
+    if (!origin) return false;
+    if (ALLOWED_PORTAL_ORIGINS.has(origin)) return true;
+    try {
+      const parsed = new URL(origin);
+      return parsed.protocol === 'https:' && parsed.hostname.endsWith('.vercel.app');
+    } catch {
+      return false;
+    }
+  };
+
   app.use('/api', (req, res, next) => {
     const origin = req.headers.origin;
-    if (origin && ALLOWED_PORTAL_ORIGINS.has(origin)) {
+    if (origin && isAllowedOrigin(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
       if (req.method === 'OPTIONS') {
         res.status(204).end();
