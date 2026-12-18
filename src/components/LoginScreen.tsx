@@ -1,37 +1,64 @@
 import React, { useState } from 'react';
-import { Lock, ArrowRight, Languages, Moon, Sun, Mail, UserPlus } from 'lucide-react';
+import { Lock, ArrowRight, Languages, Moon, Sun, KeyRound, Eye, EyeOff } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../api.ts';
-import { signInWithGoogleForFirebase, formatFirebaseActionError } from '../firebaseSync.ts';
 import { usePreferences } from '../i18n.tsx';
 import type { AuthUser } from '../types.ts';
 
 interface LoginScreenProps {
   onLogin: (user: AuthUser) => void;
+  portalOnly?: boolean;
+  externalError?: string;
 }
 
-export function LoginScreen({ onLogin }: LoginScreenProps) {
+export function LoginScreen({ onLogin, portalOnly = false, externalError = '' }: LoginScreenProps) {
   const { lang, setLang, theme, toggleTheme, t } = usePreferences();
-  const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin');
-  const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [regName, setRegName] = useState('');
-  const [regEmail, setRegEmail] = useState('');
-  const [regPassword, setRegPassword] = useState('');
-  const [regConfirm, setRegConfirm] = useState('');
-  const [error, setError] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState(externalError);
   const [loading, setLoading] = useState(false);
+  const [portalLaunch, setPortalLaunch] = useState<{ name: string; role: string; url: string } | null>(null);
+
+  const isCompactEmbed = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('embed') === '1';
+
+  const completeLogin = (res: { token: string; user: AuthUser; handoffCode?: string }) => {
+    if (portalOnly && res.handoffCode) {
+      const targetUrl = `${window.location.origin}/?handoff=${encodeURIComponent(res.handoffCode)}`;
+      setPortalLaunch({ name: res.user.full_name, role: res.user.role_name, url: targetUrl });
+      try {
+        if (window.top && window.top !== window.self) {
+          window.top.location.href = targetUrl;
+        } else {
+          window.location.href = targetUrl;
+        }
+      } catch {
+        // Cross-origin iframe top navigation blocked by host; user can click the launch button
+      }
+      return;
+    }
+    setAuthToken(res.token);
+    onLogin(res.user);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    const cleanUser = username.trim();
+    if (!cleanUser || !password) {
+      setError(t('Username and password are required.'));
+      return;
+    }
+    if (cleanUser.includes('@')) {
+      setError(t('Email login is disabled. Sign in with your system-generated username and password.'));
+      return;
+    }
     setLoading(true);
     try {
-      const res = await apiFetch<{ token: string; user: AuthUser }>('/api/auth/login', {
+      const res = await apiFetch<{ token: string; user: AuthUser; handoffCode?: string }>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ username: cleanUser, password, issueHandoff: portalOnly }),
       });
-      setAuthToken(res.token);
-      onLogin(res.user);
+      completeLogin(res);
     } catch (err: any) {
       setError(err.message || 'Sign in failed');
     } finally {
@@ -39,57 +66,35 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
     }
   };
 
-  const handleRegister = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    if (regPassword.length < 6) {
-      setError(t('Password must be at least 6 characters.'));
-      return;
-    }
-    if (regPassword !== regConfirm) {
-      setError(t('Passwords do not match.'));
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await apiFetch<{ token: string; user: AuthUser }>('/api/auth/register', {
-        method: 'POST',
-        body: JSON.stringify({
-          fullName: regName,
-          email: regEmail,
-          password: regPassword,
-        }),
-      });
-      setAuthToken(res.token);
-      onLogin(res.user);
-    } catch (err: any) {
-      setError(err.message || 'Registration failed');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    setError('');
-    setLoading(true);
-    try {
-      const { idToken } = await signInWithGoogleForFirebase();
-      const res = await apiFetch<{ token: string; user: AuthUser }>('/api/auth/firebase-login', {
-        method: 'POST',
-        body: JSON.stringify({ idToken }),
-      });
-      setAuthToken(res.token);
-      onLogin(res.user);
-    } catch (err: unknown) {
-      setError(formatFirebaseActionError(err));
-    } finally {
-      setLoading(false);
-    }
-  };
+  if (portalLaunch) {
+    return (
+      <div className="min-h-screen bg-[#FAF8F5] dark:bg-[#120E0C] text-[#1F1713] dark:text-[#F5EFE6] flex items-center justify-center p-6">
+        <div className="w-full max-w-md bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-8 text-center space-y-4">
+          <div className="font-display text-2xl font-bold text-[#4A2C1D] dark:text-[#D9A441]">
+            {t('FIKIR Bakery & Pastry')}
+          </div>
+          <p className="text-sm font-medium">{t('Signed in as')} {portalLaunch.name}</p>
+          <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+            {t(portalLaunch.role)} · {t('Click below if your ERP workspace did not open automatically.')}
+          </p>
+          <a
+            href={portalLaunch.url}
+            target="_top"
+            rel="noopener noreferrer"
+            className="w-full py-2.5 px-4 bg-[#4A2C1D] hover:bg-[#382115] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white text-sm font-medium rounded-lg transition-colors inline-flex items-center justify-center gap-2"
+          >
+            <span>{t('Open FIKIR ERP Workspace')}</span>
+            <ArrowRight className="w-4 h-4" />
+          </a>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#FAF8F5] dark:bg-[#120E0C] text-[#1F1713] dark:text-[#F5EFE6] flex flex-col lg:flex-row items-stretch transition-colors duration-150">
-      {/* Left Brand Showcase */}
+      {/* Left Brand Showcase (hidden in compact WordPress embed mode) */}
+      {!isCompactEmbed && (
       <div className="relative lg:w-1/2 min-h-[320px] lg:min-h-screen bg-[#1C1410] overflow-hidden flex flex-col justify-between p-8 lg:p-14 text-white">
         <img
           src="/src/assets/images/bakery_hero_banner_1796897329705.jpg"
@@ -125,15 +130,16 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
               <div className="text-[#D6CEC3] mt-0.5">{t('RBAC Role Profiles')}</div>
             </div>
             <div>
-              <div className="font-mono-num text-xl font-semibold text-[#D9A441]">35</div>
+              <div className="font-mono-num text-xl font-semibold text-[#D9A441]">37</div>
               <div className="text-[#D6CEC3] mt-0.5">{t('Integrated Modules')}</div>
             </div>
           </div>
         </div>
       </div>
+      )}
 
-      {/* Right Email Authentication Panel */}
-      <div className="lg:w-1/2 flex items-center justify-center p-6 sm:p-10 lg:p-14">
+      {/* Right System Username & Password Authentication Panel */}
+      <div className={`${isCompactEmbed ? 'w-full' : 'lg:w-1/2'} flex items-center justify-center p-6 sm:p-10 lg:p-14`}>
         <div className="w-full max-w-lg space-y-6">
           {/* Language & Dark Screen Mode Controls */}
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -188,36 +194,15 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
               <div>
                 <h2 className="text-xl font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Sign in to FIKIR ERP')}</h2>
                 <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B] mt-1">
-                  {t('Sign in with your email, register a new staff email account, or continue with Google.')}
+                  {t('Enter your system-generated username and password issued from User Management.')}
                 </p>
               </div>
               <Lock className="w-5 h-5 text-[#B47B2B] shrink-0" />
             </div>
 
-            {/* Sign In vs Register with Email Switcher */}
-            <div className="mt-5 grid grid-cols-2 gap-1.5 p-1 bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-xs">
-              <button
-                type="button"
-                onClick={() => { setAuthMode('signin'); setError(''); }}
-                className={`py-2 px-3 rounded-md font-medium flex items-center justify-center gap-1.5 transition-colors ${
-                  authMode === 'signin'
-                    ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
-                    : 'text-[#6B5E53] dark:text-[#B5A89B] hover:text-[#1F1713] dark:hover:text-[#F5EFE6]'
-                }`}
-              >
-                <Mail className="w-3.5 h-3.5" /> {t('Sign In with Email')}
-              </button>
-              <button
-                type="button"
-                onClick={() => { setAuthMode('register'); setError(''); }}
-                className={`py-2 px-3 rounded-md font-medium flex items-center justify-center gap-1.5 transition-colors ${
-                  authMode === 'register'
-                    ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
-                    : 'text-[#6B5E53] dark:text-[#B5A89B] hover:text-[#1F1713] dark:hover:text-[#F5EFE6]'
-                }`}
-              >
-                <UserPlus className="w-3.5 h-3.5" /> {t('Register Email')}
-              </button>
+            <div className="mt-4 px-3 py-2 rounded-lg bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] flex items-center gap-2 text-[11px] text-[#4A2C1D] dark:text-[#E5B966]">
+              <KeyRound className="w-3.5 h-3.5 text-[#B47B2B] shrink-0" />
+              <span>{t('System Username & Password Access Only')}</span>
             </div>
 
             {error && (
@@ -226,125 +211,55 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
               </div>
             )}
 
-            {authMode === 'signin' ? (
-              <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-                <div>
-                  <label className="block text-xs font-medium text-[#4A2C1D] dark:text-[#E5B966] mb-1.5">{t('Email Address')}</label>
+            <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-[#4A2C1D] dark:text-[#E5B966] mb-1.5">{t('Username')}</label>
+                <input
+                  type="text"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#3A2C24] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg focus:outline-none focus:border-[#B47B2B] font-mono-num"
+                  placeholder={t('Enter your username')}
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#4A2C1D] dark:text-[#E5B966] mb-1.5">
+                  {t('Password')}
+                </label>
+                <div className="relative">
                   <input
-                    type="email"
-                    inputMode="email"
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-sm bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#3A2C24] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg focus:outline-none focus:border-[#B47B2B]"
-                    placeholder="you@fikirbakery.et"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#4A2C1D] dark:text-[#E5B966] mb-1.5">
-                    {t('Password')}
-                  </label>
-                  <input
-                    type="password"
+                    type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-sm bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#3A2C24] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg focus:outline-none focus:border-[#B47B2B]"
+                    className="w-full pl-3.5 pr-10 py-2.5 text-sm bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#3A2C24] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg focus:outline-none focus:border-[#B47B2B] font-mono-num"
                     placeholder={t('Enter password')}
                     required
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#6B5E53] hover:text-[#4A2C1D] dark:text-[#B5A89B] dark:hover:text-[#E5B966]"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full py-2.5 px-4 bg-[#4A2C1D] hover:bg-[#382115] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
-                >
-                  <span>{loading ? t('Authenticating...') : t('Sign In')}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </form>
-            ) : (
-              <form onSubmit={handleRegister} className="mt-5 space-y-3.5">
-                <div>
-                  <label className="block text-xs font-medium text-[#4A2C1D] dark:text-[#E5B966] mb-1">{t('Full Name')}</label>
-                  <input
-                    type="text"
-                    required
-                    value={regName}
-                    onChange={(e) => setRegName(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#3A2C24] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg focus:outline-none focus:border-[#B47B2B]"
-                    placeholder={t('Full Name')}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#4A2C1D] dark:text-[#E5B966] mb-1">{t('Email Address')}</label>
-                  <input
-                    type="email"
-                    required
-                    autoComplete="email"
-                    value={regEmail}
-                    onChange={(e) => setRegEmail(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#3A2C24] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg focus:outline-none focus:border-[#B47B2B]"
-                    placeholder="name@example.com"
-                  />
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-[#4A2C1D] dark:text-[#E5B966] mb-1">{t('Password')}</label>
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      autoComplete="new-password"
-                      value={regPassword}
-                      onChange={(e) => setRegPassword(e.target.value)}
-                      className="w-full px-3.5 py-2 text-sm bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#3A2C24] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg focus:outline-none focus:border-[#B47B2B]"
-                      placeholder={t('Min 6 characters')}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[#4A2C1D] dark:text-[#E5B966] mb-1">{t('Confirm Password')}</label>
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      autoComplete="new-password"
-                      value={regConfirm}
-                      onChange={(e) => setRegConfirm(e.target.value)}
-                      className="w-full px-3.5 py-2 text-sm bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#3A2C24] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg focus:outline-none focus:border-[#B47B2B]"
-                      placeholder={t('Repeat password')}
-                    />
-                  </div>
-                </div>
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full py-2.5 px-4 bg-[#4A2C1D] hover:bg-[#382115] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
-                >
-                  <span>{loading ? t('Creating account...') : t('Create Account & Sign In')}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </form>
-            )}
-
-            <div className="my-4 flex items-center gap-3">
-              <div className="h-px flex-1 bg-[#E8E2D9] dark:bg-[#332720]" />
-              <span className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] uppercase tracking-wider">{t('or')}</span>
-              <div className="h-px flex-1 bg-[#E8E2D9] dark:bg-[#332720]" />
-            </div>
-
-            <button
-              type="button"
-              disabled={loading}
-              onClick={handleGoogleSignIn}
-              className="w-full py-2.5 px-4 bg-white dark:bg-[#241C17] hover:bg-[#FAF8F5] dark:hover:bg-[#2E241E] border border-[#E8E2D9] dark:border-[#3A2C24] text-[#1F1713] dark:text-[#F5EFE6] text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2.5 disabled:opacity-60"
-            >
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.9 1.5l2.7-2.6C16.9 3.2 14.7 2.2 12 2.2 6.6 2.2 2.2 6.6 2.2 12s4.4 9.8 9.8 9.8c5.7 0 9.4-4 9.4-9.6 0-.6-.1-1.1-.2-2H12z" />
-              </svg>
-              <span>{t('Continue with Google')}</span>
-            </button>
+              </div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 px-4 bg-[#4A2C1D] hover:bg-[#382115] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                <span>{loading ? t('Authenticating...') : t('Sign In')}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </form>
           </div>
         </div>
       </div>

@@ -1,11 +1,23 @@
 import { Router } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import JSZip from 'jszip';
-import { db, BACKUP_DIR, DB_PATH, hashPassword } from './db.ts';
+import {
+  db,
+  BACKUP_DIR,
+  DB_PATH,
+  hashPassword,
+  encryptCredential,
+  decryptCredential,
+  generateSystemPassword,
+  buildSystemUsername,
+  buildInternalEmailForUsername,
+  inferRoleIdForEmployee,
+} from './db.ts';
 import { requireAuth, requirePermission, logAudit, postJournalEntry } from './security.ts';
 
 const execFileAsync = promisify(execFile);
@@ -411,13 +423,35 @@ adminRouter.get('/accounting/statements', requireAuth, requirePermission('financ
 
 function resolveExpenseAccountCode(category: string): string {
   const c = category.toLowerCase();
+  if (c.includes('insurance') || c.includes('health') || c.includes('liability')) {
+    const has6320 = db.prepare("SELECT id FROM accounts WHERE code = '6320'").get();
+    return has6320 ? '6320' : '6300';
+  }
+  if (
+    c.includes('maintenance') ||
+    c.includes('car') ||
+    c.includes('vehicle') ||
+    c.includes('generator') ||
+    c.includes('machinery') ||
+    c.includes('kitchen') ||
+    c.includes('it ') ||
+    c.includes('it &') ||
+    c.includes('pos') ||
+    c.includes('cctv') ||
+    c.includes('restoration') ||
+    c.includes('building') ||
+    c.includes('paint')
+  ) {
+    const has6220 = db.prepare("SELECT id FROM accounts WHERE code = '6220'").get();
+    return has6220 ? '6220' : '6200';
+  }
   if (c.includes('payroll') || c.includes('salary') || c.includes('wage')) return '6000';
   if (c.includes('rent') || c.includes('lease')) return '6100';
   if (c.includes('fuel') || c.includes('firewood') || c.includes('charcoal')) {
     const has6210 = db.prepare("SELECT id FROM accounts WHERE code = '6210'").get();
     return has6210 ? '6210' : '6200';
   }
-  if (c.includes('electric') || c.includes('water') || c.includes('telecom') || c.includes('utilities') || c.includes('maintenance')) {
+  if (c.includes('electric') || c.includes('water') || c.includes('telecom') || c.includes('utilities')) {
     return '6200';
   }
   if (c.includes('staff meal') || c.includes('meal')) {
@@ -570,6 +604,7 @@ adminRouter.post('/expenses/:id/approve', requireAuth, requirePermission('expens
   db.exec('BEGIN');
   try {
     db.prepare("UPDATE expenses SET status = 'Approved', approved_by = ? WHERE id = ?").run(req.authUser!.id, id);
+    db.prepare("UPDATE maintenance_expenses SET status = 'Approved', approved_by = ? WHERE expense_id = ?").run(req.authUser!.id, id);
     const expAccount = resolveExpenseAccountCode(String(ex.category || ''));
     postJournalEntry({
       date: ex.expense_date,
@@ -590,6 +625,375 @@ adminRouter.post('/expenses/:id/approve', requireAuth, requirePermission('expens
     db.exec('ROLLBACK');
     res.status(400).json({ error: err.message });
   }
+});
+
+// ---------------- MAINTENANCE EXPENSE LOG ----------------
+adminRouter.get('/maintenance-logs', requireAuth, requirePermission('expenses', 'view'), (req, res) => {
+  const category = typeof req.query.category === 'string' && req.query.category !== 'all' ? req.query.category : null;
+  const branchId = req.query.branchId && req.query.branchId !== 'all' ? Number(req.query.branchId) : null;
+  const clauses: string[] = [];
+  const params: any[] = [];
+  if (category) {
+    clauses.push('m.category = ?');
+    params.push(category);
+  }
+  if (branchId) {
+    clauses.push('m.branch_id = ?');
+    params.push(branchId);
+  }
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  res.json(db.prepare(`
+    SELECT m.*, b.name as branch_name, u.full_name as created_by_name
+    FROM maintenance_expenses m
+    JOIN branches b ON b.id = m.branch_id
+    LEFT JOIN users u ON u.id = m.created_by
+    ${whereSql}
+    ORDER BY m.service_date DESC, m.id DESC
+  `).all(...params));
+});
+
+adminRouter.post('/maintenance-logs', requireAuth, requirePermission('expenses', 'create'), (req, res) => {
+  const {
+    branchId, category, assetName, maintenanceType, vendorName, technicianPhone,
+    serviceDate, nextServiceDate, warrantyUntil, description, amount, paymentAccountCode, notes,
+  } = req.body || {};
+  const numericAmount = Number(amount);
+  if (!category || !assetName || !description || !(numericAmount > 0)) {
+    res.status(400).json({ error: 'Category, equipment/asset name, description, and positive amount are required.' });
+    return;
+  }
+
+  db.exec('BEGIN');
+  try {
+    const svcDate = serviceDate || new Date().toISOString().slice(0, 10);
+    const bId = Number(branchId || 1);
+    const payAcc = paymentAccountCode || '1000';
+    const maintNo = `MNT-${svcDate.slice(0, 4)}-${Math.floor(100 + Math.random() * 899)}`;
+    const expNo = `EXP-${svcDate.slice(0, 4)}-${Math.floor(300 + Math.random() * 699)}`;
+
+    const expRes = db.prepare(`
+      INSERT INTO expenses (expense_no, branch_id, category, expense_type, description, amount, payment_account_code, expense_date, status, created_by)
+      VALUES (?, ?, ?, 'Maintenance', ?, ?, ?, ?, 'Pending', ?)
+    `).run(
+      expNo,
+      bId,
+      String(category).trim(),
+      `${String(assetName).trim()} — ${String(description).trim()}`,
+      numericAmount,
+      payAcc,
+      svcDate,
+      req.authUser!.id
+    );
+    const expId = Number(expRes.lastInsertRowid);
+
+    const mRes = db.prepare(`
+      INSERT INTO maintenance_expenses (
+        maintenance_no, branch_id, category, asset_name, maintenance_type, vendor_name, technician_phone,
+        service_date, next_service_date, warranty_until, description, amount, payment_account_code, expense_id, status, notes, created_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?)
+    `).run(
+      maintNo,
+      bId,
+      String(category).trim(),
+      String(assetName).trim(),
+      maintenanceType || 'Repair',
+      vendorName ? String(vendorName).trim() : null,
+      technicianPhone ? String(technicianPhone).trim() : null,
+      svcDate,
+      nextServiceDate ? String(nextServiceDate).trim() : null,
+      warrantyUntil ? String(warrantyUntil).trim() : null,
+      String(description).trim(),
+      numericAmount,
+      payAcc,
+      expId,
+      notes ? String(notes).trim() : null,
+      req.authUser!.id
+    );
+
+    logAudit(req.authUser!, 'Expenses', 'Logged Maintenance Expense', 'MaintenanceExpense', maintNo, `${category}: ${assetName} (${numericAmount} ETB)`);
+    db.exec('COMMIT');
+    res.json(db.prepare(`
+      SELECT m.*, b.name as branch_name, u.full_name as created_by_name
+      FROM maintenance_expenses m
+      JOIN branches b ON b.id = m.branch_id
+      LEFT JOIN users u ON u.id = m.created_by
+      WHERE m.id = ?
+    `).get(Number(mRes.lastInsertRowid)));
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
+adminRouter.put('/maintenance-logs/:id', requireAuth, requirePermission('expenses', 'edit'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM maintenance_expenses WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Maintenance log not found.' });
+    return;
+  }
+  const {
+    branchId, category, assetName, maintenanceType, vendorName, technicianPhone,
+    serviceDate, nextServiceDate, warrantyUntil, description, amount, paymentAccountCode, notes,
+  } = req.body || {};
+
+  db.prepare(`
+    UPDATE maintenance_expenses SET
+      branch_id = ?, category = ?, asset_name = ?, maintenance_type = ?, vendor_name = ?, technician_phone = ?,
+      service_date = ?, next_service_date = ?, warranty_until = ?, description = ?, amount = ?, payment_account_code = ?, notes = ?
+    WHERE id = ?
+  `).run(
+    branchId ? Number(branchId) : existing.branch_id,
+    category ? String(category).trim() : existing.category,
+    assetName ? String(assetName).trim() : existing.asset_name,
+    maintenanceType || existing.maintenance_type,
+    vendorName !== undefined ? (vendorName ? String(vendorName).trim() : null) : existing.vendor_name,
+    technicianPhone !== undefined ? (technicianPhone ? String(technicianPhone).trim() : null) : existing.technician_phone,
+    serviceDate || existing.service_date,
+    nextServiceDate !== undefined ? (nextServiceDate ? String(nextServiceDate).trim() : null) : existing.next_service_date,
+    warrantyUntil !== undefined ? (warrantyUntil ? String(warrantyUntil).trim() : null) : existing.warranty_until,
+    description ? String(description).trim() : existing.description,
+    amount !== undefined ? Number(amount) : existing.amount,
+    paymentAccountCode || existing.payment_account_code,
+    notes !== undefined ? (notes ? String(notes).trim() : null) : existing.notes,
+    id
+  );
+
+  if (existing.expense_id && existing.status === 'Pending') {
+    db.prepare(`
+      UPDATE expenses SET branch_id = ?, category = ?, description = ?, amount = ?, payment_account_code = ?, expense_date = ?
+      WHERE id = ? AND status = 'Pending'
+    `).run(
+      branchId ? Number(branchId) : existing.branch_id,
+      category ? String(category).trim() : existing.category,
+      `${assetName ? String(assetName).trim() : existing.asset_name} — ${description ? String(description).trim() : existing.description}`,
+      amount !== undefined ? Number(amount) : existing.amount,
+      paymentAccountCode || existing.payment_account_code,
+      serviceDate || existing.service_date,
+      existing.expense_id
+    );
+  }
+
+  logAudit(req.authUser!, 'Expenses', 'Updated Maintenance Log', 'MaintenanceExpense', existing.maintenance_no);
+  res.json(db.prepare(`
+    SELECT m.*, b.name as branch_name, u.full_name as created_by_name
+    FROM maintenance_expenses m
+    JOIN branches b ON b.id = m.branch_id
+    LEFT JOIN users u ON u.id = m.created_by
+    WHERE m.id = ?
+  `).get(id));
+});
+
+adminRouter.post('/maintenance-logs/:id/approve', requireAuth, requirePermission('expenses', 'approve'), (req, res) => {
+  const id = Number(req.params.id);
+  const m = db.prepare('SELECT * FROM maintenance_expenses WHERE id = ?').get(id) as any;
+  if (!m || m.status === 'Approved') {
+    res.status(400).json({ error: 'Maintenance log not found or already approved.' });
+    return;
+  }
+  db.exec('BEGIN');
+  try {
+    db.prepare("UPDATE maintenance_expenses SET status = 'Approved', approved_by = ? WHERE id = ?").run(req.authUser!.id, id);
+    let alreadyPosted = false;
+    if (m.expense_id) {
+      const ex = db.prepare('SELECT status FROM expenses WHERE id = ?').get(m.expense_id) as { status: string } | undefined;
+      if (ex?.status === 'Approved') {
+        alreadyPosted = true;
+      } else if (ex) {
+        db.prepare("UPDATE expenses SET status = 'Approved', approved_by = ? WHERE id = ?").run(req.authUser!.id, m.expense_id);
+      }
+    }
+    if (!alreadyPosted) {
+      const expAccount = resolveExpenseAccountCode(String(m.category || 'Maintenance'));
+      postJournalEntry({
+        date: m.service_date,
+        description: `Maintenance ${m.maintenance_no}: ${m.asset_name} (${m.description})`,
+        sourceModule: 'Maintenance',
+        sourceId: m.maintenance_no,
+        branchId: m.branch_id,
+        createdBy: req.authUser!.id,
+        lines: [
+          { accountCode: expAccount, debit: m.amount, credit: 0, memo: `${m.category} - ${m.asset_name}` },
+          { accountCode: m.payment_account_code || '1000', debit: 0, credit: m.amount, memo: 'Maintenance Payment' },
+        ],
+      });
+    }
+    logAudit(req.authUser!, 'Expenses', 'Approved Maintenance Expense', 'MaintenanceExpense', m.maintenance_no, `${m.amount} ETB`);
+    db.exec('COMMIT');
+    res.json({ ok: true });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
+adminRouter.delete('/maintenance-logs/:id', requireAuth, requirePermission('expenses', 'delete'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM maintenance_expenses WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Maintenance log not found.' });
+    return;
+  }
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM maintenance_expenses WHERE id = ?').run(id);
+    if (existing.expense_id && existing.status === 'Pending') {
+      db.prepare("DELETE FROM expenses WHERE id = ? AND status = 'Pending'").run(existing.expense_id);
+    }
+    logAudit(req.authUser!, 'Expenses', 'Deleted Maintenance Log', 'MaintenanceExpense', existing.maintenance_no);
+    db.exec('COMMIT');
+    res.json({ ok: true });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ---------------- INSURANCE EXPENSE RECORDS ----------------
+adminRouter.get('/insurance-policies', requireAuth, requirePermission('expenses', 'view'), (_req, res) => {
+  res.json(db.prepare(`
+    SELECT ip.*, b.name as branch_name, u.full_name as created_by_name
+    FROM insurance_policies ip
+    JOIN branches b ON b.id = ip.branch_id
+    LEFT JOIN users u ON u.id = ip.created_by
+    ORDER BY ip.expiry_date ASC, ip.id DESC
+  `).all());
+});
+
+adminRouter.post('/insurance-policies', requireAuth, requirePermission('expenses', 'create'), (req, res) => {
+  const {
+    policyNo, branchId, insuranceType, providerName, title, insuredTarget,
+    coverageAmount, premiumAmount, paymentFrequency, paymentAccountCode, startDate, expiryDate, status, notes,
+  } = req.body || {};
+  if (!insuranceType || !providerName || !title || !startDate || !expiryDate || Number(premiumAmount) <= 0) {
+    res.status(400).json({ error: 'Insurance type, insurer, title, dates, and positive premium amount are required.' });
+    return;
+  }
+  const cleanPolicyNo = (policyNo && String(policyNo).trim()) || `POL-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 899)}`;
+  const r = db.prepare(`
+    INSERT INTO insurance_policies (
+      policy_no, branch_id, insurance_type, provider_name, title, insured_target,
+      coverage_amount, premium_amount, payment_frequency, payment_account_code,
+      start_date, expiry_date, status, notes, created_by
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    cleanPolicyNo,
+    Number(branchId || 1),
+    String(insuranceType).trim(),
+    String(providerName).trim(),
+    String(title).trim(),
+    insuredTarget ? String(insuredTarget).trim() : String(title).trim(),
+    Math.max(0, Number(coverageAmount || 0)),
+    Number(premiumAmount),
+    paymentFrequency || 'Annual',
+    paymentAccountCode || '1010',
+    startDate,
+    expiryDate,
+    status || 'Active',
+    notes ? String(notes).trim() : null,
+    req.authUser!.id
+  );
+  logAudit(req.authUser!, 'Expenses', 'Added Insurance Policy', 'InsurancePolicy', cleanPolicyNo, `${insuranceType} · ${providerName}`);
+  res.json(db.prepare(`
+    SELECT ip.*, b.name as branch_name, u.full_name as created_by_name
+    FROM insurance_policies ip
+    JOIN branches b ON b.id = ip.branch_id
+    LEFT JOIN users u ON u.id = ip.created_by
+    WHERE ip.id = ?
+  `).get(Number(r.lastInsertRowid)));
+});
+
+adminRouter.put('/insurance-policies/:id', requireAuth, requirePermission('expenses', 'edit'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM insurance_policies WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Insurance policy not found.' });
+    return;
+  }
+  const {
+    policyNo, branchId, insuranceType, providerName, title, insuredTarget,
+    coverageAmount, premiumAmount, paymentFrequency, paymentAccountCode, startDate, expiryDate, status, notes,
+  } = req.body || {};
+
+  db.prepare(`
+    UPDATE insurance_policies SET
+      policy_no = ?, branch_id = ?, insurance_type = ?, provider_name = ?, title = ?, insured_target = ?,
+      coverage_amount = ?, premium_amount = ?, payment_frequency = ?, payment_account_code = ?,
+      start_date = ?, expiry_date = ?, status = ?, notes = ?
+    WHERE id = ?
+  `).run(
+    policyNo ? String(policyNo).trim() : existing.policy_no,
+    branchId ? Number(branchId) : existing.branch_id,
+    insuranceType ? String(insuranceType).trim() : existing.insurance_type,
+    providerName ? String(providerName).trim() : existing.provider_name,
+    title ? String(title).trim() : existing.title,
+    insuredTarget !== undefined ? String(insuredTarget).trim() : existing.insured_target,
+    coverageAmount !== undefined ? Math.max(0, Number(coverageAmount)) : existing.coverage_amount,
+    premiumAmount !== undefined ? Number(premiumAmount) : existing.premium_amount,
+    paymentFrequency || existing.payment_frequency,
+    paymentAccountCode || existing.payment_account_code,
+    startDate || existing.start_date,
+    expiryDate || existing.expiry_date,
+    status || existing.status,
+    notes !== undefined ? (notes ? String(notes).trim() : null) : existing.notes,
+    id
+  );
+  logAudit(req.authUser!, 'Expenses', 'Updated Insurance Policy', 'InsurancePolicy', existing.policy_no);
+  res.json(db.prepare(`
+    SELECT ip.*, b.name as branch_name, u.full_name as created_by_name
+    FROM insurance_policies ip
+    JOIN branches b ON b.id = ip.branch_id
+    LEFT JOIN users u ON u.id = ip.created_by
+    WHERE ip.id = ?
+  `).get(id));
+});
+
+adminRouter.post('/insurance-policies/:id/record-payment', requireAuth, requirePermission('expenses', 'create'), (req, res) => {
+  const id = Number(req.params.id);
+  const ip = db.prepare('SELECT * FROM insurance_policies WHERE id = ?').get(id) as any;
+  if (!ip) {
+    res.status(404).json({ error: 'Insurance policy not found.' });
+    return;
+  }
+  const amount = Number(req.body?.amount ?? ip.premium_amount);
+  if (!(amount > 0)) {
+    res.status(400).json({ error: 'Premium payment amount must be positive.' });
+    return;
+  }
+  const payDate = req.body?.paymentDate || new Date().toISOString().slice(0, 10);
+  const payAcc = req.body?.paymentAccountCode || ip.payment_account_code || '1010';
+  const expNo = `EXP-${payDate.slice(0, 4)}-${Math.floor(300 + Math.random() * 699)}`;
+  const desc = req.body?.description
+    ? String(req.body.description).trim()
+    : `${ip.title} (${ip.policy_no} · ${ip.provider_name})`;
+
+  db.exec('BEGIN');
+  try {
+    const expRes = db.prepare(`
+      INSERT INTO expenses (expense_no, branch_id, category, expense_type, description, amount, payment_account_code, expense_date, status, created_by)
+      VALUES (?, ?, ?, 'Insurance', ?, ?, ?, ?, 'Pending', ?)
+    `).run(expNo, ip.branch_id, ip.insurance_type, desc, amount, payAcc, payDate, req.authUser!.id);
+
+    db.prepare('UPDATE insurance_policies SET last_paid_date = ? WHERE id = ?').run(payDate, id);
+    logAudit(req.authUser!, 'Expenses', 'Recorded Insurance Premium', 'InsurancePolicy', ip.policy_no, `${amount} ETB`);
+    db.exec('COMMIT');
+    res.json(db.prepare('SELECT * FROM expenses WHERE id = ?').get(Number(expRes.lastInsertRowid)));
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
+adminRouter.delete('/insurance-policies/:id', requireAuth, requirePermission('expenses', 'delete'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM insurance_policies WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Insurance policy not found.' });
+    return;
+  }
+  db.prepare('DELETE FROM insurance_policies WHERE id = ?').run(id);
+  logAudit(req.authUser!, 'Expenses', 'Deleted Insurance Policy', 'InsurancePolicy', existing.policy_no);
+  res.json({ ok: true });
 });
 
 // ---------------- BUSINESS INTELLIGENCE REPORTS ----------------
@@ -706,34 +1110,95 @@ adminRouter.post('/branches', requireAuth, requirePermission('branches', 'create
 });
 
 adminRouter.get('/users', requireAuth, requirePermission('users', 'view'), (_req, res) => {
-  res.json(db.prepare(`
+  const rows = db.prepare(`
     SELECT u.id, u.username, u.full_name, u.email, u.role_id, u.branch_id, u.department_id, u.is_active, u.last_login,
+           u.credential_cipher, u.is_temp_password, u.password_changed_at,
            r.name as role_name, r.slug as role_slug, b.name as branch_name, d.name as department_name
     FROM users u
     JOIN roles r ON r.id = u.role_id
     JOIN branches b ON b.id = u.branch_id
     LEFT JOIN departments d ON d.id = u.department_id
     ORDER BY u.id ASC
-  `).all());
+  `).all() as any[];
+
+  res.json(
+    rows.map(({ credential_cipher, is_temp_password, ...u }) => ({
+      ...u,
+      visible_password: decryptCredential(credential_cipher),
+      is_temp_password: Boolean(is_temp_password),
+    }))
+  );
 });
 
 adminRouter.post('/users', requireAuth, requirePermission('users', 'create'), (req, res) => {
-  const { username, fullName, email, password, roleId, branchId, departmentId } = req.body || {};
-  if (!username || !fullName || !email || !password || !roleId) {
-    res.status(400).json({ error: 'Username, full name, email, password, and role are required.' });
+  const { username, fullName, email, password, roleId, branchId, departmentId, autoGenerate } = req.body || {};
+  if (!fullName || !roleId) {
+    res.status(400).json({ error: 'Full name and role are required.' });
     return;
   }
-  const r = db.prepare(`
-    INSERT INTO users (username, full_name, email, password_hash, role_id, branch_id, department_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(username.trim(), fullName.trim(), email.trim(), hashPassword(String(password)), Number(roleId), Number(branchId || 1), departmentId ? Number(departmentId) : null);
-  logAudit(req.authUser!, 'Users', 'Created User Account', 'User', username, `Role ID: ${roleId}`);
-  res.json({ id: Number(r.lastInsertRowid) });
+  const cleanFullName = String(fullName).trim();
+  const desiredUsername = username && String(username).trim()
+    ? String(username).trim().toLowerCase().replace(/[^a-z0-9._-]/g, '')
+    : buildSystemUsername(cleanFullName);
+
+  if (!desiredUsername || desiredUsername.length < 2) {
+    res.status(400).json({ error: 'Valid username (at least 2 characters) is required.' });
+    return;
+  }
+
+  const existingUsername = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1').get(desiredUsername);
+  if (existingUsername) {
+    res.status(409).json({ error: `Username "${desiredUsername}" is already taken.` });
+    return;
+  }
+
+  const rawPassword = !password || autoGenerate ? generateSystemPassword() : String(password);
+  if (rawPassword.length < 6) {
+    res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    return;
+  }
+
+  const cleanEmail = email && String(email).trim() ? String(email).trim().toLowerCase() : buildInternalEmailForUsername(desiredUsername);
+
+  try {
+    const r = db.prepare(`
+      INSERT INTO users (username, full_name, email, password_hash, credential_cipher, is_temp_password, role_id, branch_id, department_id)
+      VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+    `).run(
+      desiredUsername,
+      cleanFullName,
+      cleanEmail,
+      hashPassword(rawPassword),
+      encryptCredential(rawPassword),
+      Number(roleId),
+      Number(branchId || 1),
+      departmentId ? Number(departmentId) : null
+    );
+
+    const newId = Number(r.lastInsertRowid);
+    logAudit(req.authUser!, 'Users', 'Created User Account', 'User', desiredUsername, `Role ID: ${roleId}`);
+    const row = db.prepare(`
+      SELECT u.id, u.username, u.full_name, u.role_id, u.branch_id, r.name as role_name, b.name as branch_name
+      FROM users u
+      JOIN roles r ON r.id = u.role_id
+      JOIN branches b ON b.id = u.branch_id
+      WHERE u.id = ?
+    `).get(newId) as any;
+
+    res.json({
+      ...row,
+      generatedPassword: (!password || autoGenerate) ? rawPassword : null,
+      visible_password: rawPassword,
+      is_temp_password: true,
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 adminRouter.put('/users/:id', requireAuth, requirePermission('users', 'edit'), (req, res) => {
   const id = Number(req.params.id);
-  const { roleId, branchId, isActive, newPassword, email } = req.body || {};
+  const { username, roleId, branchId, isActive, newPassword, email } = req.body || {};
   const targetUser = db.prepare('SELECT id, username FROM users WHERE id = ?').get(id) as { id: number; username: string } | undefined;
   if (!targetUser) {
     res.status(404).json({ error: 'User account not found.' });
@@ -748,24 +1213,210 @@ adminRouter.put('/users/:id', requireAuth, requirePermission('users', 'edit'), (
     res.status(400).json({ error: 'Please provide a valid email address.' });
     return;
   }
+  const cleanUsername =
+    typeof username === 'string' && username.trim() && targetUser.username !== 'owner' && targetUser.username !== 'developer'
+      ? username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '')
+      : null;
+
   try {
     db.prepare(`
       UPDATE users SET
+        username = COALESCE(?, username),
         email = COALESCE(?, email),
         role_id = COALESCE(?, role_id),
         branch_id = COALESCE(?, branch_id),
         is_active = COALESCE(?, is_active)
       WHERE id = ?
-    `).run(cleanEmail, roleId ?? null, branchId ?? null, isActive ?? null, id);
+    `).run(cleanUsername, cleanEmail, roleId ?? null, branchId ?? null, isActive ?? null, id);
   } catch (err: any) {
-    res.status(400).json({ error: err.message?.includes('UNIQUE') ? 'That email address is already assigned to another staff account.' : err.message });
+    res.status(400).json({ error: err.message?.includes('UNIQUE') ? 'That username or email is already assigned to another account.' : err.message });
     return;
   }
   if (newPassword && String(newPassword).length >= 6) {
-    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(newPassword)), id);
+    const pw = String(newPassword);
+    db.prepare('UPDATE users SET password_hash = ?, credential_cipher = ?, is_temp_password = 1, password_changed_at = NULL WHERE id = ?').run(
+      hashPassword(pw),
+      encryptCredential(pw),
+      id
+    );
   }
-  logAudit(req.authUser!, 'Users', 'Updated User Account', 'User', id, cleanEmail ? `Email: ${cleanEmail}` : undefined);
+  logAudit(req.authUser!, 'Users', 'Updated User Account', 'User', id, cleanUsername ? `Username: ${cleanUsername}` : undefined);
   res.json({ ok: true });
+});
+
+adminRouter.post('/users/:id/generate-credentials', requireAuth, requirePermission('users', 'edit'), (req, res) => {
+  const id = Number(req.params.id);
+  const regenerateUsername = Boolean(req.body?.regenerateUsername);
+  const targetUser = db.prepare(`
+    SELECT u.id, u.username, u.full_name, r.name as role_name, b.name as branch_name
+    FROM users u
+    JOIN roles r ON r.id = u.role_id
+    JOIN branches b ON b.id = u.branch_id
+    WHERE u.id = ?
+  `).get(id) as any;
+
+  if (!targetUser) {
+    res.status(404).json({ error: 'User account not found.' });
+    return;
+  }
+
+  const isAnchor = targetUser.username === 'owner' || targetUser.username === 'developer';
+  const nextUsername = !isAnchor && regenerateUsername
+    ? buildSystemUsername(targetUser.full_name, targetUser.id)
+    : targetUser.username;
+  const newPassword = generateSystemPassword();
+
+  db.prepare('UPDATE users SET username = ?, password_hash = ?, credential_cipher = ?, is_temp_password = 1, password_changed_at = NULL WHERE id = ?').run(
+    nextUsername,
+    hashPassword(newPassword),
+    encryptCredential(newPassword),
+    id
+  );
+  logAudit(req.authUser!, 'Users', 'Generated System Credentials', 'User', nextUsername, 'Issued new system temporary username/password');
+
+  res.json({
+    id: targetUser.id,
+    username: nextUsername,
+    full_name: targetUser.full_name,
+    role_name: targetUser.role_name,
+    branch_name: targetUser.branch_name,
+    password: newPassword,
+  });
+});
+
+adminRouter.post('/users/generate-all-credentials', requireAuth, requirePermission('users', 'edit'), (req, res) => {
+  const includeEmployees = Boolean(req.body?.includeEmployees);
+  const includePrivileged = Boolean(req.body?.includePrivileged);
+  const regenerateUsernames = Boolean(req.body?.regenerateUsernames);
+
+  const rolesList = db.prepare('SELECT id, slug, name FROM roles ORDER BY id ASC').all() as Array<{ id: number; slug: string; name: string }>;
+  const rolesBySlug = new Map<string, number>();
+  const roleNameById = new Map<number, string>();
+  for (const r of rolesList) {
+    rolesBySlug.set(r.slug, r.id);
+    roleNameById.set(r.id, r.name);
+  }
+  const fallbackRoleId = rolesBySlug.get('pos_cashier') || rolesList[0]?.id || 1;
+
+  const branchRows = db.prepare('SELECT id, name FROM branches ORDER BY id ASC').all() as Array<{ id: number; name: string }>;
+  const branchNameById = new Map<number, string>();
+  for (const b of branchRows) branchNameById.set(b.id, b.name);
+  const defaultBranchId = branchRows[0]?.id || 1;
+
+  const credentials: Array<{
+    id: number;
+    username: string;
+    full_name: string;
+    role_name: string;
+    branch_name: string;
+    password: string;
+    isNewAccount: boolean;
+  }> = [];
+
+  let createdCount = 0;
+  let updatedCount = 0;
+
+  db.exec('BEGIN');
+  try {
+    // 1. Regenerate temporary credentials for existing active users
+    const existingUsers = db.prepare(`
+      SELECT u.id, u.username, u.full_name, u.role_id, u.branch_id, r.name as role_name, b.name as branch_name
+      FROM users u
+      JOIN roles r ON r.id = u.role_id
+      JOIN branches b ON b.id = u.branch_id
+      WHERE u.is_active = 1
+      ORDER BY u.id ASC
+    `).all() as any[];
+
+    const updateStmt = db.prepare('UPDATE users SET username = ?, password_hash = ?, credential_cipher = ?, is_temp_password = 1, password_changed_at = NULL WHERE id = ?');
+    const existingNameSet = new Set<string>(existingUsers.map((u) => String(u.full_name || '').trim().toLowerCase()));
+
+    for (const u of existingUsers) {
+      const isAnchor = u.username === 'owner' || u.username === 'developer';
+      if (isAnchor && !includePrivileged) {
+        continue;
+      }
+      const nextUsername = !isAnchor && regenerateUsernames
+        ? buildSystemUsername(u.full_name, u.id)
+        : u.username;
+      const newPassword = generateSystemPassword();
+      updateStmt.run(nextUsername, hashPassword(newPassword), encryptCredential(newPassword), u.id);
+      updatedCount += 1;
+      credentials.push({
+        id: u.id,
+        username: nextUsername,
+        full_name: u.full_name,
+        role_name: u.role_name,
+        branch_name: u.branch_name,
+        password: newPassword,
+        isNewAccount: false,
+      });
+    }
+
+    // 2. Provision accounts for all Active Employees who do not yet have a login
+    if (includeEmployees) {
+      const employees = db.prepare(`
+        SELECT e.id, e.emp_code, e.full_name, e.position, e.branch_id, e.department_id,
+               COALESCE(d.name, '') as department_name
+        FROM employees e
+        LEFT JOIN departments d ON d.id = e.department_id
+        WHERE e.status = 'Active'
+        ORDER BY e.id ASC
+      `).all() as any[];
+
+      const insertUserStmt = db.prepare(`
+        INSERT INTO users (username, full_name, email, password_hash, credential_cipher, is_temp_password, role_id, branch_id, department_id, is_active)
+        VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, 1)
+      `);
+
+      for (const emp of employees) {
+        const cleanName = String(emp.full_name || '').trim();
+        if (!cleanName || existingNameSet.has(cleanName.toLowerCase())) continue;
+
+        const username = buildSystemUsername(cleanName);
+        const internalEmail = buildInternalEmailForUsername(username);
+        const password = generateSystemPassword();
+        const roleId = inferRoleIdForEmployee(emp.position, emp.department_name, rolesBySlug, fallbackRoleId);
+        const branchId = emp.branch_id || defaultBranchId;
+
+        const ins = insertUserStmt.run(
+          username,
+          cleanName,
+          internalEmail,
+          hashPassword(password),
+          encryptCredential(password),
+          roleId,
+          branchId,
+          emp.department_id ?? null
+        );
+        existingNameSet.add(cleanName.toLowerCase());
+        createdCount += 1;
+        credentials.push({
+          id: Number(ins.lastInsertRowid),
+          username,
+          full_name: cleanName,
+          role_name: roleNameById.get(roleId) || 'Staff',
+          branch_name: branchNameById.get(branchId) || 'Main Branch',
+          password,
+          isNewAccount: true,
+        });
+      }
+    }
+
+    logAudit(
+      req.authUser!,
+      'Users',
+      'Bulk Generated System Credentials',
+      'Users',
+      `${createdCount + updatedCount}`,
+      `Provisioned ${createdCount} new staff accounts, regenerated ${updatedCount} temporary passwords`
+    );
+    db.exec('COMMIT');
+    res.json({ createdCount, updatedCount, credentials });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
 });
 
 adminRouter.get('/roles', requireAuth, requirePermission('roles', 'view'), (_req, res) => {
@@ -815,17 +1466,30 @@ adminRouter.put('/roles/:id/permissions', requireAuth, requirePermission('roles'
   }
 });
 
-adminRouter.get('/notifications', requireAuth, (_req, res) => {
-  res.json(db.prepare('SELECT * FROM notifications ORDER BY is_read ASC, id DESC LIMIT 40').all());
+adminRouter.get('/notifications', requireAuth, (req, res) => {
+  const roleSlug = req.authUser!.role_slug;
+  res.json(
+    db.prepare(`
+      SELECT * FROM notifications
+      WHERE target_role IS NULL OR target_role = ?
+      ORDER BY is_read ASC, id DESC
+      LIMIT 60
+    `).all(roleSlug)
+  );
 });
 
 adminRouter.post('/notifications/:id/read', requireAuth, (req, res) => {
-  db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ?').run(Number(req.params.id));
+  const roleSlug = req.authUser!.role_slug;
+  db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ? AND (target_role IS NULL OR target_role = ?)').run(
+    Number(req.params.id),
+    roleSlug
+  );
   res.json({ ok: true });
 });
 
-adminRouter.post('/notifications/read-all', requireAuth, (_req, res) => {
-  db.prepare('UPDATE notifications SET is_read = 1').run();
+adminRouter.post('/notifications/read-all', requireAuth, (req, res) => {
+  const roleSlug = req.authUser!.role_slug;
+  db.prepare('UPDATE notifications SET is_read = 1 WHERE target_role IS NULL OR target_role = ?').run(roleSlug);
   res.json({ ok: true });
 });
 

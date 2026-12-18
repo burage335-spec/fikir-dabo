@@ -6,6 +6,7 @@ import { exportRowsToCSV, formatETB, hasModuleAccess, type AuthUser } from '../t
 import { extractShopInfo, type ShopHeaderInfo } from '../utils/orderPdf.ts';
 import type { PrintableReportConfig } from '../utils/reportPdf.ts';
 import { ReportPrintModal } from './ReportPrintModal.tsx';
+import { MaintenanceAndInsuranceSection } from './MaintenanceAndInsuranceSection.tsx';
 
 const PERMANENT_EXPENSE_CATEGORIES = [
   'Staff Meal',
@@ -32,7 +33,7 @@ const PAYMENT_ACCOUNTS = [
   { code: '1030', label: '1030 Telebirr' },
 ];
 
-export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 'expenses' | 'financial_reports' | 'business_reports'; user: AuthUser }) {
+export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 'expenses' | 'maintenance_expenses' | 'insurance_records' | 'financial_reports' | 'business_reports'; user: AuthUser }) {
   const { t } = usePreferences();
   const [accounts, setAccounts] = useState<any[]>([]);
   const [journals, setJournals] = useState<any[]>([]);
@@ -47,6 +48,7 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
   const [printReport, setPrintReport] = useState<PrintableReportConfig | null>(null);
   const [error, setError] = useState('');
   const [okMsg, setOkMsg] = useState('');
+  const [expenseTab, setExpenseTab] = useState<'operating' | 'maintenance' | 'insurance'>('operating');
 
   const [expForm, setExpForm] = useState({
     branchId: '1',
@@ -57,7 +59,7 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
     paymentAccountCode: '1000',
     expenseDate: new Date().toISOString().slice(0, 10),
   });
-  const [expTypeFilter, setExpTypeFilter] = useState<'All' | 'Permanent' | 'One-Off'>('All');
+  const [expTypeFilter, setExpTypeFilter] = useState<'All' | 'Permanent' | 'One-Off' | 'Maintenance' | 'Insurance'>('All');
   const [postAmounts, setPostAmounts] = useState<Record<number, string>>({});
   const [confirmDeletePermId, setConfirmDeletePermId] = useState<number | null>(null);
   const [showPermExpModal, setShowPermExpModal] = useState(false);
@@ -716,8 +718,70 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
         </div>
       )}
 
+      {mode === 'maintenance_expenses' && (
+        <MaintenanceAndInsuranceSection
+          section="maintenance"
+          user={user}
+          branches={branches}
+          onOpenPrintReport={setPrintReport}
+          onDataChanged={() => load().catch(() => {})}
+        />
+      )}
+
+      {mode === 'insurance_records' && (
+        <MaintenanceAndInsuranceSection
+          section="insurance"
+          user={user}
+          branches={branches}
+          onOpenPrintReport={setPrintReport}
+          onDataChanged={() => load().catch(() => {})}
+        />
+      )}
+
       {mode === 'expenses' && (
         <div className="space-y-5">
+          {/* 3-Tab Switcher for Operating/Permanent, Maintenance Log & Insurance Records */}
+          <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-2 no-print">
+            {(
+              [
+                { id: 'operating', label: 'Operating & Permanent Expenses' },
+                { id: 'maintenance', label: 'Maintenance Expense Log' },
+                { id: 'insurance', label: 'Insurance Expense Records' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setExpenseTab(tab.id)}
+                className={`px-3.5 py-2 text-xs font-medium rounded-lg transition-colors ${
+                  expenseTab === tab.id
+                    ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+                    : 'text-[#6B5E53] dark:text-[#B5A89B] hover:bg-[#FAF8F5] dark:hover:bg-[#241C17] hover:text-[#1F1713] dark:hover:text-[#F5EFE6]'
+                }`}
+              >
+                {t(tab.label)}
+              </button>
+            ))}
+          </div>
+
+          {expenseTab === 'maintenance' ? (
+            <MaintenanceAndInsuranceSection
+              section="maintenance"
+              user={user}
+              branches={branches}
+              onOpenPrintReport={setPrintReport}
+              onDataChanged={() => load().catch(() => {})}
+            />
+          ) : expenseTab === 'insurance' ? (
+            <MaintenanceAndInsuranceSection
+              section="insurance"
+              user={user}
+              branches={branches}
+              onOpenPrintReport={setPrintReport}
+              onDataChanged={() => load().catch(() => {})}
+            />
+          ) : (
+          <div className="space-y-5">
           <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 border-b border-[#E8E2D9] dark:border-[#332720] bg-[#FAF8F5] dark:bg-[#241C17]">
               <div className="flex items-start gap-2.5">
@@ -917,8 +981,8 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
           <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#E8E2D9] dark:border-[#332720] bg-[#FAF8F5] dark:bg-[#241C17]">
               <h3 className="text-xs font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Expense Ledger')} ({filteredExpenses.length})</h3>
-              <div className="flex items-center gap-1.5">
-                {(['All', 'Permanent', 'One-Off'] as const).map((typeOpt) => (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['All', 'Permanent', 'One-Off', 'Maintenance', 'Insurance'] as const).map((typeOpt) => (
                   <button
                     key={typeOpt}
                     type="button"
@@ -957,6 +1021,10 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
                           className={`px-2 py-0.5 text-[10px] font-medium rounded border ${
                             (ex.expense_type || 'One-Off') === 'Permanent'
                               ? 'bg-[#FEF3C7] dark:bg-[#3A280A] text-[#92400E] dark:text-[#FCD34D] border-[#FDE68A] dark:border-[#92400E]'
+                              : ex.expense_type === 'Maintenance'
+                              ? 'bg-[#FFF7ED] dark:bg-[#341D0E] text-[#C2410C] dark:text-[#FDBA74] border-[#FED7AA] dark:border-[#9A3412]'
+                              : ex.expense_type === 'Insurance'
+                              ? 'bg-[#ECFDF5] dark:bg-[#112A22] text-[#047857] dark:text-[#6EE7B7] border-[#A7F3D0] dark:border-[#065F46]'
                               : 'bg-[#F4EFE8] dark:bg-[#241C17] text-[#6B5E53] dark:text-[#B5A89B] border-[#E8E2D9] dark:border-[#332720]'
                           }`}
                         >
@@ -1097,6 +1165,8 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
                 </div>
               </form>
             </div>
+          )}
+          </div>
           )}
         </div>
       )}

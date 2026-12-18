@@ -13,6 +13,8 @@ export interface AuthUser {
   branch_id: number;
   branch_name: string;
   department_id: number | null;
+  is_temp_password: boolean;
+  password_changed_at: string | null;
   permissions: Record<string, {
     view: boolean;
     create: boolean;
@@ -48,9 +50,30 @@ export function createSession(userId: number, ip?: string, userAgent?: string): 
   return token;
 }
 
+export function createHandoffCode(userId: number): string {
+  const nowIso = new Date().toISOString();
+  db.prepare('DELETE FROM auth_handoffs WHERE expires_at < ?').run(nowIso);
+  const code = crypto.randomBytes(24).toString('hex');
+  const expiresAt = new Date(Date.now() + 90 * 1000).toISOString();
+  db.prepare('INSERT INTO auth_handoffs (code, user_id, expires_at) VALUES (?, ?, ?)').run(code, userId, expiresAt);
+  return code;
+}
+
+export function consumeHandoffCode(rawCode: unknown): number | null {
+  if (typeof rawCode !== 'string') return null;
+  const code = rawCode.trim();
+  if (!/^[a-f0-9]{48}$/i.test(code)) return null;
+  const row = db.prepare('SELECT user_id, expires_at FROM auth_handoffs WHERE code = ?').get(code) as { user_id: number; expires_at: string } | undefined;
+  db.prepare('DELETE FROM auth_handoffs WHERE code = ?').run(code);
+  if (!row) return null;
+  if (new Date(row.expires_at).getTime() < Date.now()) return null;
+  return row.user_id;
+}
+
 export function loadUserById(userId: number): AuthUser | null {
   const row = db.prepare(`
     SELECT u.id, u.username, u.full_name, u.email, u.role_id, u.branch_id, u.department_id, u.is_active,
+           u.is_temp_password, u.password_changed_at,
            r.slug as role_slug, r.name as role_name, b.name as branch_name
     FROM users u
     JOIN roles r ON r.id = u.role_id
@@ -83,6 +106,8 @@ export function loadUserById(userId: number): AuthUser | null {
     branch_id: row.branch_id,
     branch_name: row.branch_name,
     department_id: row.department_id,
+    is_temp_password: Boolean(row.is_temp_password),
+    password_changed_at: row.password_changed_at ?? null,
     permissions,
   };
 }
@@ -160,8 +185,20 @@ export function logAudit(
   `).run(user.id ?? null, user.username, module, action, entityType ?? null, entityId != null ? String(entityId) : null, details ?? null);
 }
 
-export function createNotification(title: string, message: string, severity: 'Info' | 'Warning' | 'Critical', module: string) {
-  db.prepare('INSERT INTO notifications (title, message, severity, module) VALUES (?, ?, ?, ?)').run(title, message, severity, module);
+export function createNotification(
+  title: string,
+  message: string,
+  severity: 'Info' | 'Warning' | 'Critical',
+  module: string,
+  targetRole: string | null = null
+) {
+  db.prepare('INSERT INTO notifications (title, message, severity, module, target_role) VALUES (?, ?, ?, ?, ?)').run(
+    title,
+    message,
+    severity,
+    module,
+    targetRole
+  );
 }
 
 export interface JournalLineInput {

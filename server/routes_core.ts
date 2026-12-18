@@ -1,54 +1,33 @@
 import { Router } from 'express';
-import crypto from 'node:crypto';
-import { db, verifyPassword, hashPassword } from './db.ts';
-import { createSession, loadUserById, requireAuth, requirePermission, logAudit, createNotification, postJournalEntry } from './security.ts';
-import { adminAuth } from '../src/lib/firebase-admin.ts';
-import { upsertCloudUser } from '../src/db/cloudSync.ts';
+import { db, verifyPassword, hashPassword, encryptCredential } from './db.ts';
+import { createSession, createHandoffCode, consumeHandoffCode, loadUserById, requireAuth, requirePermission, logAudit, createNotification, postJournalEntry } from './security.ts';
 
 export const coreRouter = Router();
 
-async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email: string; name?: string }> {
-  const payload = await adminAuth.verifyIdToken(idToken);
-  if (!payload.email || payload.email_verified !== true) {
-    throw new Error('A verified Google email address is required.');
-  }
-  return {
-    uid: payload.uid,
-    email: payload.email.trim(),
-    name: typeof payload.name === 'string' ? payload.name : undefined,
-  };
-}
-
-function buildUniqueUsernameFromEmail(email: string): string {
-  const baseRaw = email.split('@')[0] || 'staff';
-  const base = baseRaw.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 20) || 'staff';
-  const existsStmt = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1');
-  if (!existsStmt.get(base)) return base;
-  for (let i = 1; i <= 999; i++) {
-    const candidate = `${base}_${i}`;
-    if (!existsStmt.get(candidate)) return candidate;
-  }
-  return `${base}_${crypto.randomBytes(3).toString('hex')}`;
-}
-
-// ---------------- AUTHENTICATION ----------------
+// ---------------- AUTHENTICATION (SYSTEM USERNAME & PASSWORD ONLY) ----------------
 coreRouter.post('/auth/login', (req, res) => {
-  const { email, identifier, username, password } = req.body || {};
-  const loginEmail = String(email || identifier || username || '').trim().toLowerCase();
-  if (!loginEmail || !password) {
-    res.status(400).json({ error: 'Email address and password are required.' });
+  const { username, identifier, email, password } = req.body || {};
+  const rawInput = String(username || identifier || '').trim();
+  if (email && !rawInput) {
+    res.status(400).json({ error: 'Email login is disabled. Please sign in using your system-generated username and password.' });
     return;
   }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(loginEmail)) {
-    res.status(400).json({ error: 'Please sign in using a valid email address.' });
+  if (!rawInput || !password) {
+    res.status(400).json({ error: 'Username and password are required.' });
     return;
   }
+  if (rawInput.includes('@')) {
+    res.status(400).json({ error: 'Email login is disabled. Please sign in using your system-generated username and password.' });
+    return;
+  }
+
+  const loginUsername = rawInput.toLowerCase();
   const userRow = db.prepare(`
     SELECT id, username, email, password_hash, is_active
     FROM users
-    WHERE LOWER(email) = LOWER(?)
+    WHERE LOWER(username) = LOWER(?)
     LIMIT 1
-  `).get(loginEmail) as any;
+  `).get(loginUsername) as any;
   const ip = req.ip || '127.0.0.1';
 
   // Allow ADMIN_PASSCODE override for owner or developer if configured in env
@@ -57,176 +36,49 @@ coreRouter.post('/auth/login', (req, res) => {
 
   if (!userRow || !userRow.is_active || (!isEnvOverride && !verifyPassword(String(password), userRow.password_hash))) {
     db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 0, ?, ?)').run(
-      loginEmail, userRow?.id ?? null, ip, 'Invalid email credentials or inactive account'
+      loginUsername, userRow?.id ?? null, ip, 'Invalid username or password, or inactive account'
     );
-    res.status(401).json({ error: 'Invalid email or password.' });
+    res.status(401).json({ error: 'Invalid username or password.' });
     return;
   }
 
   const token = createSession(userRow.id, ip, req.headers['user-agent']);
   db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 1, ?, ?)').run(
-    userRow.username, userRow.id, ip, `Email login (${userRow.email})`
+    userRow.username, userRow.id, ip, `System username login (${userRow.username})`
   );
-  logAudit({ id: userRow.id, username: userRow.username }, 'Auth', 'User Signed In', 'User', userRow.id, `${userRow.email} · IP ${ip}`);
+  logAudit({ id: userRow.id, username: userRow.username }, 'Auth', 'User Signed In', 'User', userRow.id, `${userRow.username} · IP ${ip}`);
   const user = loadUserById(userRow.id);
-  res.json({ token, user });
+  const handoffCode = req.body?.issueHandoff ? createHandoffCode(userRow.id) : undefined;
+  res.json({ token, user, ...(handoffCode ? { handoffCode } : {}) });
 });
 
-coreRouter.post('/auth/register', (req, res) => {
-  const { fullName, email, password } = req.body || {};
-  const cleanName = String(fullName || '').trim();
-  const cleanEmail = String(email || '').trim().toLowerCase();
-  const rawPass = String(password || '');
-  const ip = req.ip || '127.0.0.1';
-
-  if (cleanName.length < 2) {
-    res.status(400).json({ error: 'Please enter your full name (at least 2 characters).' });
-    return;
-  }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-    res.status(400).json({ error: 'Please enter a valid email address.' });
-    return;
-  }
-  if (rawPass.length < 6) {
-    res.status(400).json({ error: 'Password must be at least 6 characters.' });
-    return;
-  }
-
-  const existing = db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1').get(cleanEmail) as { id: number } | undefined;
-  if (existing) {
-    res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
-    return;
-  }
-
-  // Server-enforced lowest-privilege staff role (never accepts roleId from client)
-  const devRoleNeeded = cleanEmail === 'burage335@gmail.com';
-  const assignedRole = db.prepare('SELECT id FROM roles WHERE slug = ? LIMIT 1').get(devRoleNeeded ? 'developer' : 'pos_cashier') as { id: number } | undefined
-    || (db.prepare('SELECT id FROM roles ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined);
-  if (!assignedRole) {
-    res.status(500).json({ error: 'System roles not initialized.' });
-    return;
-  }
-
-  const matchedEmp = db.prepare('SELECT branch_id, department_id FROM employees WHERE LOWER(email) = LOWER(?) LIMIT 1').get(cleanEmail) as { branch_id: number | null; department_id: number | null } | undefined;
-  const defaultBranch = (db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id || 1;
-  const username = buildUniqueUsernameFromEmail(cleanEmail);
-
-  const ins = db.prepare(`
-    INSERT INTO users (username, full_name, email, password_hash, role_id, branch_id, department_id, is_active)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-  `).run(
-    username,
-    cleanName,
-    cleanEmail,
-    hashPassword(rawPass),
-    assignedRole.id,
-    matchedEmp?.branch_id || defaultBranch,
-    matchedEmp?.department_id ?? null
-  );
-  const newUserId = Number(ins.lastInsertRowid);
-
-  const token = createSession(newUserId, ip, req.headers['user-agent']);
-  db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 1, ?, ?)').run(
-    username, newUserId, ip, `Self-registered via email (${cleanEmail})`
-  );
-  logAudit({ id: newUserId, username }, 'Auth', 'User Registered with Email', 'User', newUserId, `${cleanEmail} · IP ${ip}`);
-  const user = loadUserById(newUserId);
-  res.json({ token, user });
+coreRouter.post('/auth/register', (_req, res) => {
+  res.status(403).json({
+    error: 'Self-registration is disabled. Ask an administrator to generate your username and password in User Management.',
+  });
 });
 
-coreRouter.post('/auth/firebase-login', async (req, res) => {
-  const { idToken } = req.body || {};
+coreRouter.post('/auth/firebase-login', (_req, res) => {
+  res.status(403).json({
+    error: 'Email and Google sign-in are disabled. Sign in using your system-generated username and password.',
+  });
+});
+
+coreRouter.post('/auth/handoff-exchange', (req, res) => {
+  const { code } = req.body || {};
+  const userId = consumeHandoffCode(code);
+  if (!userId) {
+    res.status(401).json({ error: 'Login portal ticket expired or already used. Please sign in again.' });
+    return;
+  }
+  const user = loadUserById(userId);
+  if (!user) {
+    res.status(401).json({ error: 'Account inactive or not found.' });
+    return;
+  }
   const ip = req.ip || '127.0.0.1';
-  if (!idToken || typeof idToken !== 'string' || idToken.trim().length < 20) {
-    res.status(400).json({ error: 'A valid Firebase ID token is required.' });
-    return;
-  }
-
-  let claims: { uid: string; email: string; name?: string };
-  try {
-    claims = await verifyFirebaseIdToken(idToken.trim());
-  } catch (err: any) {
-    db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, NULL, 0, ?, ?)').run(
-      'google-oauth', ip, `Firebase token verification failed: ${err.message}`
-    );
-    res.status(401).json({ error: err.message || 'Invalid Firebase authentication token.' });
-    return;
-  }
-
-  const normalizedEmail = claims.email.trim().toLowerCase();
-  let userRow = db.prepare(`
-    SELECT id, username, email, is_active FROM users
-    WHERE LOWER(email) = LOWER(?)
-    LIMIT 1
-  `).get(normalizedEmail) as { id: number; username: string; email: string; is_active: number } | undefined;
-
-  if (userRow && !userRow.is_active) {
-    db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 0, ?, ?)').run(
-      normalizedEmail, userRow.id, ip, 'Google Sign-In blocked: account suspended'
-    );
-    res.status(403).json({ error: `Account for ${claims.email} is currently suspended. Contact your administrator.` });
-    return;
-  }
-
-  if (!userRow && normalizedEmail === 'burage335@gmail.com') {
-    userRow = db.prepare(`
-      SELECT id, username, email, is_active FROM users
-      WHERE username IN ('developer', 'owner') AND is_active = 1
-      ORDER BY CASE WHEN username = 'developer' THEN 0 ELSE 1 END
-      LIMIT 1
-    `).get() as { id: number; username: string; email: string; is_active: number } | undefined;
-  }
-
-  if (!userRow) {
-    const staffRole = db.prepare("SELECT id FROM roles WHERE slug = 'pos_cashier' LIMIT 1").get() as { id: number } | undefined
-      || (db.prepare('SELECT id FROM roles ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined);
-    if (!staffRole) {
-      res.status(500).json({ error: 'System roles not initialized.' });
-      return;
-    }
-    const matchedEmp = db.prepare('SELECT full_name, branch_id, department_id FROM employees WHERE LOWER(email) = LOWER(?) LIMIT 1').get(normalizedEmail) as { full_name?: string; branch_id?: number; department_id?: number } | undefined;
-    const defaultBranch = (db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id || 1;
-    const username = buildUniqueUsernameFromEmail(normalizedEmail);
-    const displayName = (claims.name || matchedEmp?.full_name || normalizedEmail.split('@')[0]).trim();
-    const randomOAuthPass = hashPassword(crypto.randomBytes(24).toString('hex'));
-
-    const ins = db.prepare(`
-      INSERT INTO users (username, full_name, email, password_hash, role_id, branch_id, department_id, is_active)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-    `).run(
-      username,
-      displayName,
-      normalizedEmail,
-      randomOAuthPass,
-      staffRole.id,
-      matchedEmp?.branch_id || defaultBranch,
-      matchedEmp?.department_id ?? null
-    );
-    userRow = {
-      id: Number(ins.lastInsertRowid),
-      username,
-      email: normalizedEmail,
-      is_active: 1,
-    };
-  }
-
-  const token = createSession(userRow.id, ip, req.headers['user-agent']);
-  db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 1, ?, ?)').run(
-    userRow.username, userRow.id, ip, `Google Sign-In (${claims.email})`
-  );
-  logAudit({ id: userRow.id, username: userRow.username }, 'Auth', 'Google Sign-In via Firebase', 'User', userRow.id, `${claims.email} · IP ${ip}`);
-  const user = loadUserById(userRow.id);
-  if (user) {
-    upsertCloudUser({
-      uid: claims.uid,
-      username: user.username,
-      fullName: user.full_name,
-      email: user.email,
-      roleSlug: user.role_slug,
-      branchId: user.branch_id,
-      isActive: true,
-    }).catch(() => {});
-  }
+  const token = createSession(userId, ip, req.headers['user-agent']);
+  logAudit({ id: user.id, username: user.username }, 'Auth', 'WordPress Portal Handoff Sign-In', 'User', user.id, `${user.username} · IP ${ip}`);
   res.json({ token, user });
 });
 
@@ -244,18 +96,48 @@ coreRouter.post('/auth/logout', requireAuth, (req, res) => {
 
 coreRouter.post('/auth/change-password', requireAuth, (req, res) => {
   const { currentPassword, newPassword } = req.body || {};
-  if (!newPassword || String(newPassword).length < 6) {
+  const lastPass = typeof currentPassword === 'string' ? currentPassword : '';
+  const nextPass = typeof newPassword === 'string' ? newPassword : '';
+
+  if (!lastPass.trim()) {
+    res.status(400).json({ error: 'Last / current password is required.' });
+    return;
+  }
+  if (nextPass.length < 6) {
     res.status(400).json({ error: 'New password must be at least 6 characters.' });
     return;
   }
-  const userRow = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.authUser!.id) as { password_hash: string };
-  if (currentPassword && !verifyPassword(String(currentPassword), userRow.password_hash)) {
-    res.status(400).json({ error: 'Current password is incorrect.' });
+  if (nextPass === lastPass) {
+    res.status(400).json({ error: 'New password must be different from your last password.' });
     return;
   }
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(newPassword)), req.authUser!.id);
-  logAudit(req.authUser!, 'Auth', 'Changed Password', 'User', req.authUser!.id);
-  res.json({ ok: true });
+
+  const authUser = req.authUser!;
+  const userRow = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(authUser.id) as { password_hash: string } | undefined;
+  if (!userRow || !verifyPassword(lastPass, userRow.password_hash)) {
+    res.status(400).json({ error: 'Last / current password is incorrect.' });
+    return;
+  }
+
+  db.prepare(`
+    UPDATE users
+    SET password_hash = ?, credential_cipher = ?, is_temp_password = 0, password_changed_at = datetime('now')
+    WHERE id = ?
+  `).run(hashPassword(nextPass), encryptCredential(nextPass), authUser.id);
+
+  const notifTitle = 'User Password Changed';
+  const notifMessage = `${authUser.full_name} (Username: ${authUser.username} · Role: ${authUser.role_name}) changed their password using their previous password.`;
+  for (const recipientRole of ['owner', 'general_manager', 'developer']) {
+    createNotification(notifTitle, notifMessage, 'Info', 'Security', recipientRole);
+  }
+
+  logAudit(authUser, 'Auth', 'Changed Password', 'User', authUser.username, `${authUser.full_name} updated password (Owner, GM & Developer notified)`);
+  const updated = db.prepare('SELECT password_changed_at FROM users WHERE id = ?').get(authUser.id) as { password_changed_at: string | null } | undefined;
+  res.json({
+    ok: true,
+    is_temp_password: false,
+    password_changed_at: updated?.password_changed_at ?? new Date().toISOString(),
+  });
 });
 
 // ---------------- EXECUTIVE DASHBOARD ----------------

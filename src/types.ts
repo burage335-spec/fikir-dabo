@@ -25,6 +25,8 @@ export type PageId =
   | 'payroll'
   | 'accounting'
   | 'expenses'
+  | 'maintenance_expenses'
+  | 'insurance_records'
   | 'financial_reports'
   | 'business_reports'
   | 'branches'
@@ -56,6 +58,8 @@ export interface AuthUser {
   branch_id: number;
   branch_name: string;
   department_id: number | null;
+  is_temp_password?: boolean;
+  password_changed_at?: string | null;
   permissions: Record<string, PermissionSet>;
 }
 
@@ -122,6 +126,8 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'accounting', label: 'Accounting' },
       { id: 'expenses', label: 'Expenses' },
+      { id: 'maintenance_expenses', label: 'Maintenance Log' },
+      { id: 'insurance_records', label: 'Insurance Records' },
       { id: 'financial_reports', label: 'Financial Reports' },
       { id: 'business_reports', label: 'Business Reports' },
     ],
@@ -143,10 +149,18 @@ export const NAV_GROUPS: NavGroup[] = [
 
 export function hasModuleAccess(user: AuthUser, moduleId: PageId, action: keyof PermissionSet = 'view'): boolean {
   if (user.role_slug === 'owner' || user.role_slug === 'developer') return true;
-  if (user.role_slug === 'it_admin' && action === 'approve' && ['accounting', 'payroll', 'expenses', 'purchasing'].includes(moduleId)) {
+  if (
+    user.role_slug === 'it_admin' &&
+    action === 'approve' &&
+    ['accounting', 'payroll', 'expenses', 'maintenance_expenses', 'insurance_records', 'purchasing'].includes(moduleId)
+  ) {
     return false;
   }
-  return Boolean(user.permissions?.[moduleId]?.[action]);
+  const effectiveModule =
+    moduleId === 'maintenance_expenses' || moduleId === 'insurance_records'
+      ? (user.permissions?.[moduleId] ? moduleId : 'expenses')
+      : moduleId;
+  return Boolean(user.permissions?.[effectiveModule]?.[action]);
 }
 
 export function formatETB(amount: number | string | null | undefined): string {

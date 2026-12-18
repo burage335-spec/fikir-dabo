@@ -43,6 +43,37 @@ export default function App() {
   const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
   const [pwMsg, setPwMsg] = useState('');
   const [pwErr, setPwErr] = useState('');
+  const [dismissTempBanner, setDismissTempBanner] = useState(false);
+  const [handoffLoading, setHandoffLoading] = useState(false);
+  const [handoffError, setHandoffError] = useState('');
+
+  const isLoginPortal =
+    typeof window !== 'undefined' &&
+    (window.location.pathname === '/login' ||
+      window.location.pathname === '/login/' ||
+      new URLSearchParams(window.location.search).get('portal') === 'login');
+
+  useEffect(() => {
+    if (isLoginPortal || typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    const code = url.searchParams.get('handoff');
+    if (!code) return;
+    url.searchParams.delete('handoff');
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    setHandoffLoading(true);
+    apiFetch<{ token: string; user: AuthUser }>('/api/auth/handoff-exchange', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    })
+      .then((res) => {
+        setAuthToken(res.token);
+        setUser(res.user);
+      })
+      .catch((err: any) => {
+        setHandoffError(err?.message || 'Portal sign-in link expired. Please sign in again.');
+      })
+      .finally(() => setHandoffLoading(false));
+  }, [isLoginPortal]);
 
   const refreshNotifications = async () => {
     try {
@@ -71,6 +102,7 @@ export default function App() {
 
   useEffect(() => {
     if (user) {
+      setDismissTempBanner(false);
       refreshNotifications();
       // Land Cashier directly on POS if they don't have Dashboard access
       if (!hasModuleAccess(user, 'dashboard')) {
@@ -78,8 +110,12 @@ export default function App() {
       } else {
         setActivePage('dashboard');
       }
+      const nTimer = setInterval(() => {
+        refreshNotifications();
+      }, 30000);
+      return () => clearInterval(nTimer);
     }
-  }, [user]);
+  }, [user?.id]);
 
   const handleLogout = async () => {
     try {
@@ -97,31 +133,60 @@ export default function App() {
     e.preventDefault();
     setPwErr('');
     setPwMsg('');
+    if (!pwForm.currentPassword.trim()) {
+      setPwErr(t('Last / current password is required.'));
+      return;
+    }
     if (pwForm.newPassword.length < 6) {
-      setPwErr('New password must be at least 6 characters.');
+      setPwErr(t('New password must be at least 6 characters.'));
+      return;
+    }
+    if (pwForm.newPassword === pwForm.currentPassword) {
+      setPwErr(t('New password must be different from your last password.'));
       return;
     }
     if (pwForm.newPassword !== pwForm.confirmPassword) {
-      setPwErr('New passwords do not match.');
+      setPwErr(t('New passwords do not match.'));
       return;
     }
     try {
-      await apiFetch('/api/auth/change-password', {
+      const res = await apiFetch<{ ok: boolean; is_temp_password?: boolean; password_changed_at?: string }>('/api/auth/change-password', {
         method: 'POST',
         body: JSON.stringify({
-          currentPassword: pwForm.currentPassword || undefined,
+          currentPassword: pwForm.currentPassword,
           newPassword: pwForm.newPassword,
         }),
       });
-      setPwMsg('Password updated successfully.');
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              is_temp_password: false,
+              password_changed_at: res.password_changed_at ?? new Date().toISOString(),
+            }
+          : prev
+      );
+      setPwMsg(t('Password updated successfully. Owner, General Manager & Developer have been notified.'));
       setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      refreshNotifications();
     } catch (err: any) {
       setPwErr(err.message);
     }
   };
 
-  if (!user) {
-    return <LoginScreen onLogin={setUser} />;
+  if (handoffLoading) {
+    return (
+      <div className="min-h-screen bg-[#FAF8F5] dark:bg-[#120E0C] text-[#1F1713] dark:text-[#F5EFE6] flex items-center justify-center p-6">
+        <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl px-8 py-6 text-center space-y-2">
+          <div className="font-display text-xl font-bold text-[#4A2C1D] dark:text-[#D9A441]">{t('FIKIR Bakery & Pastry')}</div>
+          <div className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">{t('Completing secure portal sign-in...')}</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isLoginPortal || !user) {
+    return <LoginScreen onLogin={setUser} portalOnly={isLoginPortal} externalError={handoffError} />;
   }
 
   const authorizedGroups = NAV_GROUPS.map((g) => ({
@@ -188,6 +253,8 @@ export default function App() {
         return <HrAndPayrollView mode={activePage} user={user} />;
       case 'accounting':
       case 'expenses':
+      case 'maintenance_expenses':
+      case 'insurance_records':
       case 'financial_reports':
       case 'business_reports':
         return <AccountingAndReportsView mode={activePage} user={user} />;
@@ -472,7 +539,16 @@ export default function App() {
             <button
               type="button"
               onClick={() => { setPwErr(''); setPwMsg(''); setShowPwModal(true); }}
-              className="hidden sm:block text-right pl-2 border-l border-[#E8E2D9] dark:border-[#332720] hover:opacity-80"
+              className="px-2.5 py-1.5 text-xs font-medium bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#4A2C1D] dark:text-[#E5B966] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              title={t('Change Password')}
+            >
+              <KeyRound className="w-3.5 h-3.5 text-[#B47B2B]" />
+              <span className="hidden sm:inline">{t('Change Password')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { setPwErr(''); setPwMsg(''); setShowPwModal(true); }}
+              className="hidden md:block text-right pl-2 border-l border-[#E8E2D9] dark:border-[#332720] hover:opacity-80"
               title={t('Change Password')}
             >
               <div className="text-xs font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{user.full_name}</div>
@@ -518,7 +594,34 @@ export default function App() {
         </div>
 
         {/* Active Module Viewport */}
-        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto space-y-4">
+          {user.is_temp_password && !dismissTempBanner && (
+            <div className="no-print bg-[#FFFBEB] dark:bg-[#2A2110] border border-[#FDE68A] dark:border-[#78350F] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs text-[#92400E] dark:text-[#FDE68A]">
+                <KeyRound className="w-4 h-4 shrink-0 text-[#B45309] dark:text-[#FBBF24]" />
+                <span>
+                  {t('You are currently using a temporary password. You can set your own personal password anytime using your last password.')}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => { setPwErr(''); setPwMsg(''); setShowPwModal(true); }}
+                  className="px-3 py-1.5 text-xs font-semibold bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg"
+                >
+                  {t('Change Password Now')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissTempBanner(true)}
+                  className="p-1 text-[#92400E] dark:text-[#FDE68A] hover:opacity-75"
+                  aria-label="Dismiss"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
           {renderPage()}
         </main>
       </div>
@@ -531,33 +634,46 @@ export default function App() {
               <h3 className="text-sm font-semibold">{t('Change Password')} · {user.username}</h3>
               <button type="button" onClick={() => setShowPwModal(false)}><X className="w-4 h-4" /></button>
             </div>
+            <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+              {t('Enter your last password to set a new personal password. Owner, General Manager, and Developer will be notified.')}
+            </p>
             {pwErr && <div className="p-2.5 bg-[#FEF2F2] dark:bg-[#2B1414] border border-[#FECACA] dark:border-[#7F1D1D] rounded-lg text-xs text-[#B91C1C] dark:text-[#FCA5A5]">{pwErr}</div>}
             {pwMsg && <div className="p-2.5 bg-[#F0FDF4] dark:bg-[#112618] border border-[#BBF7D0] dark:border-[#166534] rounded-lg text-xs text-[#15803D] dark:text-[#86EFAC]">{pwMsg}</div>}
-            <input
-              type="password"
-              placeholder={t('Current Password')}
-              value={pwForm.currentPassword}
-              onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
-              className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#3A2C24] rounded-lg"
-            />
-            <input
-              type="password"
-              required
-              minLength={6}
-              placeholder={t('New Password (min 6 characters)')}
-              value={pwForm.newPassword}
-              onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
-              className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#3A2C24] rounded-lg"
-            />
-            <input
-              type="password"
-              required
-              minLength={6}
-              placeholder={t('Confirm New Password')}
-              value={pwForm.confirmPassword}
-              onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
-              className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#3A2C24] rounded-lg"
-            />
+            <div>
+              <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Last / Current Password')}</label>
+              <input
+                type="password"
+                required
+                placeholder={t('Enter your last password')}
+                value={pwForm.currentPassword}
+                onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
+                className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#3A2C24] rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('New Password (min 6 characters)')}</label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                placeholder={t('New Password (min 6 characters)')}
+                value={pwForm.newPassword}
+                onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
+                className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#3A2C24] rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Confirm New Password')}</label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                placeholder={t('Confirm New Password')}
+                value={pwForm.confirmPassword}
+                onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
+                className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#3A2C24] rounded-lg"
+              />
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowPwModal(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">{t('Close')}</button>
               <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">{t('Update Password')}</button>

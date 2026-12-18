@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import type { User as FirebaseUser } from 'firebase/auth';
-import { Plus, Download, Database, ShieldAlert, Check, ArchiveRestore, Cloud, RefreshCw, LogOut, Pencil } from 'lucide-react';
+import { Plus, Download, Database, ShieldAlert, Check, ArchiveRestore, Cloud, RefreshCw, LogOut, Copy, Globe, KeyRound, UserCheck, X, Search, Eye, EyeOff } from 'lucide-react';
 import { apiFetch, downloadProtectedFile } from '../api.ts';
+import { firebaseConfig } from '../firebase.ts';
 import {
   formatFirebaseActionError,
   loadFirestoreWorkspaceStatus,
@@ -14,7 +15,7 @@ import {
   type FirestoreWorkspaceStatus,
 } from '../firebaseSync.ts';
 import { usePreferences } from '../i18n.tsx';
-import { formatETB, NAV_GROUPS, type AuthUser } from '../types.ts';
+import { exportRowsToCSV, formatETB, NAV_GROUPS, type AuthUser } from '../types.ts';
 
 type Mode = 'branches' | 'users' | 'roles' | 'notifications' | 'settings' | 'it_admin' | 'backup_restore' | 'audit_logs';
 
@@ -32,12 +33,26 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
   const [okMsg, setOkMsg] = useState('');
 
   const [brForm, setBrForm] = useState({ code: '', name: '', address: '', phone: '', managerName: '' });
-  const [uForm, setUForm] = useState({ username: '', fullName: '', email: '', password: '', roleId: '3', branchId: '1' });
+  const [uForm, setUForm] = useState({ username: '', fullName: '', password: '', roleId: '3', branchId: '1', autoGenerate: true });
   const [roleForm, setRoleForm] = useState({ name: '', description: '' });
   const [selectedRole, setSelectedRole] = useState<any>(null);
   const [backupNotes, setBackupNotes] = useState('');
-  const [editingUserId, setEditingUserId] = useState<number | null>(null);
-  const [editingEmail, setEditingEmail] = useState('');
+  const [userSearch, setUserSearch] = useState('');
+  const [showPasswords, setShowPasswords] = useState(true);
+  const [bulkIncludeEmployees, setBulkIncludeEmployees] = useState(false);
+  const [bulkIncludePrivileged, setBulkIncludePrivileged] = useState(false);
+  const [bulkRegenUsernames, setBulkRegenUsernames] = useState(false);
+  const [credBusy, setCredBusy] = useState(false);
+  const [generatedCreds, setGeneratedCreds] = useState<Array<{
+    id: number;
+    username: string;
+    full_name: string;
+    role_name: string;
+    branch_name: string;
+    password: string;
+    isNewAccount?: boolean;
+  }> | null>(null);
+  const [credModalTitle, setCredModalTitle] = useState('');
 
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [cloudSummary, setCloudSummary] = useState<FirestoreWorkspaceStatus | null>(null);
@@ -169,9 +184,31 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
     e.preventDefault();
     setError(''); setOkMsg('');
     try {
-      await apiFetch('/api/users', { method: 'POST', body: JSON.stringify(uForm) });
-      setUForm({ username: '', fullName: '', email: '', password: '', roleId: '3', branchId: '1' });
-      setOkMsg('Staff user account created.');
+      const created = await apiFetch<any>('/api/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: uForm.username.trim() || undefined,
+          fullName: uForm.fullName.trim(),
+          password: uForm.password || undefined,
+          roleId: Number(uForm.roleId),
+          branchId: Number(uForm.branchId || 1),
+          autoGenerate: uForm.autoGenerate || !uForm.password,
+        }),
+      });
+      setUForm({ username: '', fullName: '', password: '', roleId: '3', branchId: '1', autoGenerate: true });
+      if (created.generatedPassword) {
+        setCredModalTitle(`New User Account Generated · ${created.full_name}`);
+        setGeneratedCreds([{
+          id: created.id,
+          username: created.username,
+          full_name: created.full_name,
+          role_name: created.role_name,
+          branch_name: created.branch_name,
+          password: created.generatedPassword,
+          isNewAccount: true,
+        }]);
+      }
+      setOkMsg(`User account "${created.username}" created.`);
       await load();
     } catch (e: any) { setError(e.message); }
   };
@@ -181,17 +218,43 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
     await load();
   };
 
-  const saveUserEmail = async (uId: number) => {
-    setError('');
-    setOkMsg('');
+  const generateSingleCredentials = async (u: any) => {
+    setError(''); setOkMsg(''); setCredBusy(true);
     try {
-      await apiFetch(`/api/users/${uId}`, { method: 'PUT', body: JSON.stringify({ email: editingEmail }) });
-      setEditingUserId(null);
-      setEditingEmail('');
-      setOkMsg('Staff Google email updated.');
+      const res = await apiFetch<any>(`/api/users/${u.id}/generate-credentials`, {
+        method: 'POST',
+        body: JSON.stringify({ regenerateUsername: false }),
+      });
+      setCredModalTitle(`System Credentials Generated · ${res.full_name}`);
+      setGeneratedCreds([res]);
+      setOkMsg(`Generated new password for username "${res.username}".`);
       await load();
     } catch (e: any) {
       setError(e.message);
+    } finally {
+      setCredBusy(false);
+    }
+  };
+
+  const generateAllCredentials = async () => {
+    setError(''); setOkMsg(''); setCredBusy(true);
+    try {
+      const res = await apiFetch<{ createdCount: number; updatedCount: number; credentials: any[] }>('/api/users/generate-all-credentials', {
+        method: 'POST',
+        body: JSON.stringify({
+          includeEmployees: bulkIncludeEmployees,
+          includePrivileged: bulkIncludePrivileged,
+          regenerateUsernames: bulkRegenUsernames,
+        }),
+      });
+      setCredModalTitle(`Generated Credentials for ${res.credentials.length} Users (${res.createdCount} New Staff + ${res.updatedCount} Updated)`);
+      setGeneratedCreds(res.credentials);
+      setOkMsg(`Provisioned ${res.createdCount} new user accounts and generated passwords for ${res.updatedCount} existing accounts.`);
+      await load();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setCredBusy(false);
     }
   };
 
@@ -242,6 +305,64 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
     } catch (e: any) { setError(e.message); }
   };
 
+  const sharedAppUrl = 'https://ais-pre-z2bedx6ghaob5k3w75xtqr-955361579419.europe-west2.run.app';
+  const erpBaseUrl =
+    typeof window !== 'undefined' && !window.location.hostname.startsWith('ais-dev-')
+      ? window.location.origin
+      : sharedAppUrl;
+  const wordpressIframeSnippet = `<iframe src="${erpBaseUrl}/login?embed=1" title="FIKIR Bakery Staff Login" style="width:100%;min-height:640px;border:0;border-radius:12px;" allow="popup"></iframe>`;
+  const wordpressHtmlSnippet = `<!-- WordPress Custom HTML Block for fikitbakery.com (Username & Password Login Only) -->
+<div id="fikir-wp-login" style="max-width:440px;margin:24px auto;padding:28px;background:#fff;border:1px solid #e8e2d9;border-radius:12px;font-family:system-ui,sans-serif;color:#1f1713;box-shadow:0 4px 20px rgba(28,20,16,.06);">
+  <div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#b47b2b;margin-bottom:4px;">FIKIR Bakery &amp; Pastry</div>
+  <h2 style="margin:0 0 6px;font-size:20px;color:#4a2c1d;">Staff ERP Login</h2>
+  <p style="margin:0 0 18px;font-size:13px;color:#6b5e53;">Sign in with your system-generated username and password to launch the ERP workspace.</p>
+  <div id="fikir-login-err" style="display:none;margin-bottom:12px;padding:10px;border-radius:8px;background:#fef2f2;color:#b91c1c;font-size:12px;"></div>
+  <form id="fikir-user-form" style="display:grid;gap:12px;">
+    <input id="fikir-username" type="text" required autocomplete="username" placeholder="Username (e.g. abebe.bikila)" style="padding:10px 12px;border:1px solid #e8e2d9;border-radius:8px;font-size:14px;width:100%;box-sizing:border-box;" />
+    <input id="fikir-pass" type="password" required autocomplete="current-password" placeholder="Password" style="padding:10px 12px;border:1px solid #e8e2d9;border-radius:8px;font-size:14px;width:100%;box-sizing:border-box;" />
+    <button type="submit" style="padding:11px;border:0;border-radius:8px;background:#4a2c1d;color:#fff;font-weight:600;cursor:pointer;">Sign In to FIKIR ERP</button>
+  </form>
+  <div style="margin-top:14px;text-align:center;font-size:12px;color:#6b5e53;">
+    Or <a href="${erpBaseUrl}/login" target="_blank" rel="noopener noreferrer" style="color:#b47b2b;font-weight:600;">open direct ERP login window</a>
+  </div>
+</div>
+<script>
+  (function () {
+    var ERP_URL = '${erpBaseUrl}';
+    var errBox = document.getElementById('fikir-login-err');
+    var showErr = function (m) { errBox.textContent = m; errBox.style.display = 'block'; };
+    document.getElementById('fikir-user-form').addEventListener('submit', async function (e) {
+      e.preventDefault(); errBox.style.display = 'none';
+      var username = document.getElementById('fikir-username').value.trim();
+      var password = document.getElementById('fikir-pass').value;
+      try {
+        var r = await fetch(ERP_URL + '/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: username, password: password, issueHandoff: true })
+        });
+        var ct = r.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) { window.location.href = ERP_URL + '/login'; return; }
+        var d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Sign in failed');
+        window.location.href = ERP_URL + '/?handoff=' + encodeURIComponent(d.handoffCode);
+      } catch (err) {
+        if (err && err.name === 'TypeError') { window.location.href = ERP_URL + '/login'; return; }
+        showErr(err.message);
+      }
+    });
+  })();
+</script>`;
+
+  const copySnippet = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setOkMsg(`${label} copied to clipboard.`);
+    } catch {
+      setError('Clipboard permission denied. Please select and copy manually.');
+    }
+  };
+
   const allModuleIds = NAV_GROUPS.flatMap((g) => g.items);
 
   return (
@@ -279,79 +400,340 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
 
       {mode === 'users' && (
         <div className="space-y-4">
-          <form onSubmit={createUser} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
-            <input required placeholder={t('Username')} value={uForm.username} onChange={(e) => setUForm({ ...uForm, username: e.target.value })} className="px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            <input required placeholder={t('Full Name')} value={uForm.fullName} onChange={(e) => setUForm({ ...uForm, fullName: e.target.value })} className="px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            <input required type="email" placeholder="Email" value={uForm.email} onChange={(e) => setUForm({ ...uForm, email: e.target.value })} className="px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            <input required type="password" placeholder={t('Password')} value={uForm.password} onChange={(e) => setUForm({ ...uForm, password: e.target.value })} className="px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            <select value={uForm.roleId} onChange={(e) => setUForm({ ...uForm, roleId: e.target.value })} className="px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-              {roles.map((r) => <option key={r.id} value={r.id}>{t(r.name)}</option>)}
-            </select>
-            <button type="submit" className="px-3 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">{t('Create User')}</button>
-          </form>
-          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead className="bg-[#F4EFE8] dark:bg-[#241C17] border-b border-[#E8E2D9] dark:border-[#332720]">
-                <tr>
-                  <th className="text-left px-4 py-3">{t('Username')}</th>
-                  <th className="text-left px-4 py-3">{t('Full Name')}</th>
-                  <th className="text-left px-4 py-3">{t('Role')}</th>
-                  <th className="text-left px-4 py-3">{t('Branch')}</th>
-                  <th className="text-left px-4 py-3">{t('Status')}</th>
-                  <th className="text-right px-4 py-3">{t('Action')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
-                {users.map((u) => (
-                  <tr key={u.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
-                    <td className="px-4 py-2.5 font-mono-num font-semibold">{u.username}</td>
-                    <td className="px-4 py-2.5">
-                      <div>{u.full_name}</div>
-                      {editingUserId === u.id ? (
-                        <div className="mt-1 flex items-center gap-1.5">
-                          <input
-                            type="email"
-                            value={editingEmail}
-                            onChange={(e) => setEditingEmail(e.target.value)}
-                            className="px-2 py-1 text-[11px] border border-[#B47B2B] rounded bg-[#FAF8F5] dark:bg-[#241C17]"
-                            placeholder="staff@gmail.com"
-                          />
-                          <button type="button" onClick={() => saveUserEmail(u.id)} className="px-2 py-1 text-[11px] bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded">
-                            {t('Save')}
-                          </button>
-                          <button type="button" onClick={() => setEditingUserId(null)} className="px-2 py-1 text-[11px] border border-[#E8E2D9] dark:border-[#332720] rounded">
-                            {t('Cancel')}
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] flex items-center gap-1.5">
-                          <span>{u.email}</span>
-                          <button
-                            type="button"
-                            onClick={() => { setEditingUserId(u.id); setEditingEmail(u.email || ''); }}
-                            className="text-[#B47B2B] hover:underline inline-flex items-center gap-0.5"
-                            title={t('Edit Google Email')}
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-2.5">{t(u.role_name)}</td>
-                    <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{u.branch_name}</td>
-                    <td className="px-4 py-2.5 font-medium">{u.is_active ? t('Active') : t('Suspended')}</td>
-                    <td className="px-4 py-2.5 text-right">
-                      {u.username !== 'owner' && u.username !== 'developer' && (
-                        <button onClick={() => toggleUserActive(u)} className="px-2.5 py-1 text-[11px] border border-[#E8E2D9] dark:border-[#332720] rounded">
-                          {u.is_active ? t('Suspend') : t('Activate')}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          {/* System Username & Password Generator Banner */}
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="p-2.5 rounded-xl bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] text-[#B47B2B]">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
+                    {t('System Username & Password Generator')}
+                  </h2>
+                  <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B] mt-0.5">
+                    {t('Email sign-in is disabled. Generate unique system usernames and random passwords for every user and employee, then download or copy their login sheet.')}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={credBusy}
+                onClick={generateAllCredentials}
+                className="px-4 py-2.5 text-xs font-semibold bg-[#4A2C1D] hover:bg-[#382115] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg inline-flex items-center gap-2 disabled:opacity-60"
+              >
+                <UserCheck className="w-4 h-4" />
+                {credBusy ? t('Generating Credentials...') : t('Generate Username & Password for All Users')}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-[#F1ECE4] dark:border-[#2A201A] text-xs text-[#4A3E35] dark:text-[#D6CEC3]">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bulkIncludeEmployees}
+                  onChange={(e) => setBulkIncludeEmployees(e.target.checked)}
+                  className="accent-[#4A2C1D]"
+                />
+                <span>{t('Also create login accounts for all active employees without a user login')}</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bulkRegenUsernames}
+                  onChange={(e) => setBulkRegenUsernames(e.target.checked)}
+                  className="accent-[#4A2C1D]"
+                />
+                <span>{t('Standardize staff usernames (first.last)')}</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bulkIncludePrivileged}
+                  onChange={(e) => setBulkIncludePrivileged(e.target.checked)}
+                  className="accent-[#4A2C1D]"
+                />
+                <span>{t('Also reset Owner & Developer passwords')}</span>
+              </label>
+            </div>
           </div>
+
+          {/* Create Single User Form (Auto Username & Password Optional) */}
+          <form onSubmit={createUser} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
+            <div>
+              <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Full Name')} *</label>
+              <input required placeholder="e.g. Abebe Bikila" value={uForm.fullName} onChange={(e) => setUForm({ ...uForm, fullName: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Username')} (auto if blank)</label>
+              <input placeholder="Auto-generated" value={uForm.username} onChange={(e) => setUForm({ ...uForm, username: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Password')} (auto if blank)</label>
+              <input type="text" placeholder="Auto-generated" value={uForm.password} onChange={(e) => setUForm({ ...uForm, password: e.target.value, autoGenerate: !e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Role')}</label>
+              <select value={uForm.roleId} onChange={(e) => setUForm({ ...uForm, roleId: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                {roles.map((r) => <option key={r.id} value={r.id}>{t(r.name)}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Branch')}</label>
+              <select value={uForm.branchId} onChange={(e) => setUForm({ ...uForm, branchId: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+              </select>
+            </div>
+            <button type="submit" className="px-3 py-2 text-xs font-medium bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">{t('Create User')}</button>
+          </form>
+
+          {/* Users Directory Table */}
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#E8E2D9] dark:border-[#332720] bg-[#FAF8F5] dark:bg-[#241C17] flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
+                {t('System Users')} ({users.length})
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPasswords((v) => !v)}
+                  className="px-2.5 py-1.5 text-xs bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1.5"
+                >
+                  {showPasswords ? <EyeOff className="w-3.5 h-3.5 text-[#B47B2B]" /> : <Eye className="w-3.5 h-3.5 text-[#B47B2B]" />}
+                  <span>{showPasswords ? t('Hide Passwords') : t('Show Passwords')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportRowsToCSV(
+                      `fikir-all-user-credentials-${new Date().toISOString().slice(0, 10)}.csv`,
+                      users.map((u) => ({
+                        FullName: u.full_name,
+                        Username: u.username,
+                        Password: u.visible_password || '',
+                        PasswordStatus: u.is_temp_password ? 'Temporary' : 'User Changed',
+                        Role: u.role_name,
+                        Branch: u.branch_name,
+                        Department: u.department_name || '',
+                        AccountStatus: u.is_active ? 'Active' : 'Suspended',
+                      }))
+                    )
+                  }
+                  className="px-2.5 py-1.5 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" /> {t('Export All Credentials CSV')}
+                </button>
+                <div className="relative w-60">
+                  <Search className="w-3.5 h-3.5 text-[#6B5E53] dark:text-[#B5A89B] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="Filter username, name, role..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-[#F4EFE8] dark:bg-[#241C17] border-b border-[#E8E2D9] dark:border-[#332720]">
+                  <tr>
+                    <th className="text-left px-4 py-3">{t('Username')}</th>
+                    <th className="text-left px-4 py-3">{t('Password')}</th>
+                    <th className="text-left px-4 py-3">{t('Full Name')}</th>
+                    <th className="text-left px-4 py-3">{t('Role')}</th>
+                    <th className="text-left px-4 py-3">{t('Branch')}</th>
+                    <th className="text-left px-4 py-3">{t('Status')}</th>
+                    <th className="text-right px-4 py-3">{t('Actions')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+                  {users
+                    .filter((u) => {
+                      const q = userSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return `${u.username} ${u.full_name} ${u.role_name} ${u.branch_name}`.toLowerCase().includes(q);
+                    })
+                    .map((u) => (
+                      <tr key={u.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+                        <td className="px-4 py-2.5">
+                          <div className="inline-flex items-center gap-1.5">
+                            <span className="font-mono-num font-semibold text-[#4A2C1D] dark:text-[#E5B966] select-all">{u.username}</span>
+                            <button
+                              type="button"
+                              onClick={() => copySnippet(u.username, `Username ${u.username}`)}
+                              className="p-1 text-[#6B5E53] hover:text-[#4A2C1D] dark:text-[#B5A89B] dark:hover:text-[#E5B966]"
+                              title="Copy username"
+                            >
+                              <Copy className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {u.visible_password ? (
+                              <>
+                                <span className="font-mono-num font-semibold text-[#1F1713] dark:text-[#F5EFE6] select-all">
+                                  {showPasswords ? u.visible_password : '••••••••••'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => copySnippet(u.visible_password, `Password for ${u.username}`)}
+                                  className="p-1 text-[#6B5E53] hover:text-[#15803D] dark:text-[#B5A89B] dark:hover:text-[#4ADE80]"
+                                  title="Copy password"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                </button>
+                              </>
+                            ) : (
+                              <span className="text-[#6B5E53] dark:text-[#B5A89B] italic">Click Generate</span>
+                            )}
+                            <span
+                              className={`px-1.5 py-0.5 text-[10px] font-medium rounded border ${
+                                u.is_temp_password
+                                  ? 'bg-[#FFFBEB] dark:bg-[#2A2110] text-[#B45309] dark:text-[#FBBF24] border-[#FDE68A] dark:border-[#78350F]'
+                                  : 'bg-[#F0FDF4] dark:bg-[#112618] text-[#15803D] dark:text-[#86EFAC] border-[#BBF7D0] dark:border-[#166534]'
+                              }`}
+                            >
+                              {u.is_temp_password ? t('Temporary') : t('Changed')}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{u.full_name}</div>
+                          {u.department_name && (
+                            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{u.department_name}</div>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5">{t(u.role_name)}</td>
+                        <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{u.branch_name}</td>
+                        <td className="px-4 py-2.5 font-medium">
+                          <span className={u.is_active ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#B91C1C] dark:text-[#F87171]'}>
+                            {u.is_active ? t('Active') : t('Suspended')}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={credBusy}
+                              onClick={() => generateSingleCredentials(u)}
+                              className="px-2.5 py-1 text-[11px] bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#4A2C1D] dark:text-[#E5B966] rounded inline-flex items-center gap-1"
+                              title="Generate new temporary password for this user"
+                            >
+                              <KeyRound className="w-3 h-3" /> {t('Generate Password')}
+                            </button>
+                            {u.username !== 'owner' && u.username !== 'developer' && (
+                              <button onClick={() => toggleUserActive(u)} className="px-2.5 py-1 text-[11px] border border-[#E8E2D9] dark:border-[#332720] rounded">
+                                {u.is_active ? t('Suspend') : t('Activate')}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* One-Time Generated Credentials Sheet Modal */}
+          {generatedCreds && (
+            <div className="fixed inset-0 bg-black/55 z-50 flex items-center justify-center p-4 overflow-y-auto">
+              <div className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden my-4">
+                <div className="px-5 py-4 border-b border-[#E8E2D9] dark:border-[#332720] bg-[#FAF8F5] dark:bg-[#241C17] flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{credModalTitle}</h3>
+                    <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5">
+                      Share each staff member&apos;s username and temporary password. Authorized User Management viewers can also inspect or export current passwords anytime in the table below.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const text = generatedCreds
+                          .map((c) => `${c.full_name} | Username: ${c.username} | Password: ${c.password} | ${c.role_name} (${c.branch_name})`)
+                          .join('\n');
+                        copySnippet(text, 'Credential list');
+                      }}
+                      className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1.5"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> {t('Copy All')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportRowsToCSV(
+                          `fikir-user-credentials-${new Date().toISOString().slice(0, 10)}.csv`,
+                          generatedCreds.map((c) => ({
+                            FullName: c.full_name,
+                            Username: c.username,
+                            Password: c.password,
+                            Role: c.role_name,
+                            Branch: c.branch_name,
+                            AccountType: c.isNewAccount ? 'New Account' : 'Password Reset',
+                          }))
+                        )
+                      }
+                      className="px-3 py-1.5 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg inline-flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" /> {t('Download Credentials CSV')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGeneratedCreds(null)}
+                      className="p-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+                      aria-label="Close"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="overflow-y-auto flex-1">
+                  <table className="w-full text-xs">
+                    <thead className="bg-[#F4EFE8] dark:bg-[#241C17] sticky top-0 border-b border-[#E8E2D9] dark:border-[#332720]">
+                      <tr>
+                        <th className="text-left px-4 py-2.5">{t('Full Name')}</th>
+                        <th className="text-left px-4 py-2.5">{t('Username')}</th>
+                        <th className="text-left px-4 py-2.5">{t('Password')}</th>
+                        <th className="text-left px-4 py-2.5">{t('Role')} / {t('Branch')}</th>
+                        <th className="text-right px-4 py-2.5">{t('Copy')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+                      {generatedCreds.map((c) => (
+                        <tr key={`${c.id}-${c.username}`} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+                          <td className="px-4 py-2 font-medium">
+                            {c.full_name}
+                            {c.isNewAccount && (
+                              <span className="ml-2 px-1.5 py-0.5 text-[10px] rounded bg-[#F0FDF4] dark:bg-[#112618] text-[#15803D] dark:text-[#86EFAC] border border-[#BBF7D0] dark:border-[#166534]">
+                                New
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2 font-mono-num font-bold text-[#4A2C1D] dark:text-[#E5B966]">{c.username}</td>
+                          <td className="px-4 py-2 font-mono-num font-bold text-[#15803D] dark:text-[#4ADE80] select-all">{c.password}</td>
+                          <td className="px-4 py-2 text-[#6B5E53] dark:text-[#B5A89B]">{c.role_name} · {c.branch_name}</td>
+                          <td className="px-4 py-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() => copySnippet(`Username: ${c.username}\nPassword: ${c.password}`, c.username)}
+                              className="px-2 py-1 text-[11px] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded inline-flex items-center gap-1"
+                            >
+                              <Copy className="w-3 h-3" /> {t('Copy')}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -447,7 +829,10 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
             {notifications.map((n) => (
               <div key={n.id} className={`py-3 flex items-start justify-between gap-4 ${n.is_read ? 'opacity-65' : ''}`}>
                 <div>
-                  <div className="font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{n.severity} · {n.title} ({n.module})</div>
+                  <div className="font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
+                    {n.severity} · {n.title} ({n.module})
+                    {n.created_at && <span className="ml-2 font-normal text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{n.created_at}</span>}
+                  </div>
                   <div className="text-[#6B5E53] dark:text-[#B5A89B] mt-0.5">{n.message}</div>
                 </div>
                 {!n.is_read && (
@@ -657,6 +1042,64 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
                 )}
               </>
             )}
+          </div>
+
+          {/* WordPress Login Portal (fikitbakery.com) & Firebase Database Map */}
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="p-2 rounded-lg bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720]">
+                  <Globe className="w-5 h-5 text-[#B47B2B]" />
+                </div>
+                <div>
+                  <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
+                    {t('WordPress Login Portal (fikitbakery.com) & Firebase Architecture')}
+                  </h2>
+                  <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B] mt-0.5">
+                    Host only the login screen on WordPress while keeping all 35 ERP modules secured on your backend &amp; Firebase/Cloud SQL databases.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => copySnippet(wordpressHtmlSnippet, 'WordPress Custom HTML Block')}
+                  className="px-3 py-1.5 text-xs font-medium bg-[#4A2C1D] hover:bg-[#382115] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg inline-flex items-center gap-1.5"
+                >
+                  <Copy className="w-3.5 h-3.5" /> {t('Copy WordPress HTML')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copySnippet(wordpressIframeSnippet, 'WordPress Login Iframe')}
+                  className="px-3 py-1.5 text-xs font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1.5"
+                >
+                  <Copy className="w-3.5 h-3.5" /> {t('Copy /login Embed')}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div className="p-3.5 rounded-lg bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] space-y-1.5">
+                <div className="font-semibold text-[#1F1713] dark:text-[#F5EFE6]">Firebase Project &amp; Firestore Collections</div>
+                <div className="text-[#6B5E53] dark:text-[#B5A89B] font-mono-num">Project: {firebaseConfig.projectId}</div>
+                <div className="text-[#6B5E53] dark:text-[#B5A89B] font-mono-num break-all">DB ID: {firebaseConfig.firestoreDatabaseId}</div>
+                <ul className="list-disc pl-4 pt-1 space-y-0.5 text-[#6B5E53] dark:text-[#B5A89B] font-mono-num">
+                  <li>/admins/{'{uid}'} — role directory</li>
+                  <li>/erpWorkspaces/{'{uid}'} — company &amp; totals</li>
+                  <li>/erpWorkspaces/{'{uid}'}/snapshots/{'{id}'}</li>
+                  <li>/erpWorkspaces/{'{uid}'}/catalog/{'{itemId}'}</li>
+                  <li>/erpWorkspaces/{'{uid}'}/expenses/{'{id}'}</li>
+                </ul>
+              </div>
+              <div className="p-3.5 rounded-lg bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] space-y-1.5">
+                <div className="font-semibold text-[#1F1713] dark:text-[#F5EFE6]">Domain Setup for fikitbakery.com</div>
+                <ol className="list-decimal pl-4 space-y-1 text-[#6B5E53] dark:text-[#B5A89B]">
+                  <li>In Firebase Console → Authentication → Settings → <strong>Authorized domains</strong>, add <span className="font-mono-num">fikitbakery.com</span> and <span className="font-mono-num">www.fikitbakery.com</span>.</li>
+                  <li>Use <strong>Copy WordPress HTML</strong> inside a WordPress <strong>Custom HTML</strong> block on <span className="font-mono-num">fikitbakery.com/login</span> (AI Studio preview URLs block external iframes, whereas the Custom HTML block renders directly on your WordPress page).</li>
+                  <li>Signing in redirects to the full ERP workspace without exposing any ERP modules on WordPress.</li>
+                </ol>
+              </div>
+            </div>
           </div>
 
           <form onSubmit={createBackup} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 flex flex-wrap items-center gap-3">

@@ -67,6 +67,116 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
+let _cachedCredentialKey: Buffer | null = null;
+
+function getCredentialCipherKey(): Buffer {
+  if (_cachedCredentialKey) return _cachedCredentialKey;
+  const envSecret = process.env.CREDENTIAL_CIPHER_KEY || process.env.SESSION_SECRET;
+  if (envSecret && envSecret.trim()) {
+    _cachedCredentialKey = crypto.createHash('sha256').update(envSecret.trim()).digest();
+    return _cachedCredentialKey;
+  }
+  const existing = db.prepare("SELECT value FROM system_settings WHERE key = 'credential_cipher_key'").get() as { value: string } | undefined;
+  let hexKey = existing?.value?.trim();
+  if (!hexKey || !/^[a-f0-9]{64}$/i.test(hexKey)) {
+    hexKey = crypto.randomBytes(32).toString('hex');
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('credential_cipher_key', ?)").run(hexKey);
+  }
+  _cachedCredentialKey = Buffer.from(hexKey, 'hex');
+  return _cachedCredentialKey;
+}
+
+export function encryptCredential(plainText: string): string {
+  const key = getCredentialCipherKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plainText, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+export function decryptCredential(cipherText: string | null | undefined): string | null {
+  if (!cipherText || typeof cipherText !== 'string') return null;
+  const parts = cipherText.split(':');
+  if (parts.length !== 4 || parts[0] !== 'v1') return null;
+  try {
+    const key = getCredentialCipherKey();
+    const iv = Buffer.from(parts[1], 'hex');
+    const tag = Buffer.from(parts[2], 'hex');
+    const encrypted = Buffer.from(parts[3], 'hex');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+const SYSTEM_PASSWORD_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+
+export function generateSystemPassword(): string {
+  let token = '';
+  for (let i = 0; i < 8; i++) {
+    token += SYSTEM_PASSWORD_CHARS[crypto.randomInt(0, SYSTEM_PASSWORD_CHARS.length)];
+  }
+  return `Fkr-${token}`;
+}
+
+export function buildSystemUsername(fullName: string, excludeUserId?: number): string {
+  const cleaned = String(fullName || '')
+    .replace(/\([^)]*\)/g, ' ')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .trim();
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  const rawBase = parts.length >= 2 ? `${parts[0]}.${parts[1]}` : (parts[0] || 'staff');
+  const base = rawBase.slice(0, 22) || 'staff';
+  const existsStmt = excludeUserId
+    ? db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ? LIMIT 1')
+    : db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1');
+  const checkTaken = (candidate: string) =>
+    excludeUserId ? Boolean(existsStmt.get(candidate, excludeUserId)) : Boolean(existsStmt.get(candidate));
+
+  if (!checkTaken(base)) return base;
+  for (let i = 2; i <= 999; i++) {
+    const candidate = `${base.slice(0, 18)}${i}`;
+    if (!checkTaken(candidate)) return candidate;
+  }
+  return `${base.slice(0, 14)}.${crypto.randomBytes(2).toString('hex')}`;
+}
+
+export function buildInternalEmailForUsername(username: string): string {
+  const clean = username.toLowerCase().replace(/[^a-z0-9._-]/g, '');
+  const candidate = `${clean}@staff.fikirbakery.local`;
+  const check = db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1');
+  if (!check.get(candidate)) return candidate;
+  return `${clean}.${crypto.randomBytes(2).toString('hex')}@staff.fikirbakery.local`;
+}
+
+export function inferRoleIdForEmployee(
+  position: string,
+  departmentName: string,
+  rolesBySlug: Map<string, number>,
+  fallbackRoleId: number
+): number {
+  const text = `${position || ''} ${departmentName || ''}`.toLowerCase();
+  const pick = (slug: string) => rolesBySlug.get(slug);
+  if (text.includes('owner')) return pick('owner') ?? fallbackRoleId;
+  if (text.includes('general manager') || text.includes('manager')) return pick('general_manager') ?? fallbackRoleId;
+  if (text.includes('cashier') || text.includes('sales') || text.includes('counter')) return pick('pos_cashier') ?? fallbackRoleId;
+  if (text.includes('store') || text.includes('inventory') || text.includes('warehouse')) return pick('inventory_manager') ?? fallbackRoleId;
+  if (text.includes('purchas') || text.includes('procure')) return pick('purchasing_officer') ?? fallbackRoleId;
+  if (text.includes('baker') || text.includes('injera') || text.includes('pastry') || text.includes('chef') || text.includes('dough') || text.includes('flour') || text.includes('mill')) {
+    return pick('production_manager') ?? fallbackRoleId;
+  }
+  if (text.includes('hr') || text.includes('human')) return pick('hr_manager') ?? fallbackRoleId;
+  if (text.includes('accountant') || text.includes('finance')) return pick('accountant') ?? fallbackRoleId;
+  if (text.includes('expense') || text.includes('payroll')) return pick('expense_payroll_officer') ?? fallbackRoleId;
+  if (text.includes('it ') || text.includes('system')) return pick('it_admin') ?? fallbackRoleId;
+  if (text.includes('supervisor') || text.includes('head') || text.includes('lead')) return pick('supervisor') ?? fallbackRoleId;
+  return pick('pos_cashier') ?? fallbackRoleId;
+}
+
 export function initDatabase() {
   db.exec(`
     CREATE TABLE IF NOT EXISTS branches (
@@ -125,6 +235,9 @@ export function initDatabase() {
       full_name TEXT NOT NULL,
       email TEXT NOT NULL UNIQUE,
       password_hash TEXT NOT NULL,
+      credential_cipher TEXT,
+      is_temp_password INTEGER NOT NULL DEFAULT 1,
+      password_changed_at TEXT,
       role_id INTEGER NOT NULL REFERENCES roles(id),
       branch_id INTEGER NOT NULL REFERENCES branches(id),
       department_id INTEGER REFERENCES departments(id),
@@ -138,6 +251,13 @@ export function initDatabase() {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       ip_address TEXT,
       user_agent TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS auth_handoffs (
+      code TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       expires_at TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -565,6 +685,50 @@ export function initDatabase() {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS maintenance_expenses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      maintenance_no TEXT NOT NULL UNIQUE,
+      branch_id INTEGER NOT NULL REFERENCES branches(id),
+      category TEXT NOT NULL,
+      asset_name TEXT NOT NULL,
+      maintenance_type TEXT NOT NULL DEFAULT 'Repair',
+      vendor_name TEXT,
+      technician_phone TEXT,
+      service_date TEXT NOT NULL,
+      next_service_date TEXT,
+      warranty_until TEXT,
+      description TEXT NOT NULL,
+      amount REAL NOT NULL DEFAULT 0,
+      payment_account_code TEXT NOT NULL DEFAULT '1000',
+      expense_id INTEGER REFERENCES expenses(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'Pending',
+      notes TEXT,
+      created_by INTEGER REFERENCES users(id),
+      approved_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS insurance_policies (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      policy_no TEXT NOT NULL UNIQUE,
+      branch_id INTEGER NOT NULL REFERENCES branches(id),
+      insurance_type TEXT NOT NULL,
+      provider_name TEXT NOT NULL,
+      title TEXT NOT NULL,
+      insured_target TEXT NOT NULL,
+      coverage_amount REAL NOT NULL DEFAULT 0,
+      premium_amount REAL NOT NULL DEFAULT 0,
+      payment_frequency TEXT NOT NULL DEFAULT 'Annual',
+      payment_account_code TEXT NOT NULL DEFAULT '1010',
+      start_date TEXT NOT NULL,
+      expiry_date TEXT NOT NULL,
+      last_paid_date TEXT,
+      status TEXT NOT NULL DEFAULT 'Active',
+      notes TEXT,
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS employees (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       emp_code TEXT NOT NULL UNIQUE,
@@ -663,6 +827,7 @@ export function initDatabase() {
       message TEXT NOT NULL,
       severity TEXT NOT NULL DEFAULT 'Info',
       module TEXT NOT NULL,
+      target_role TEXT,
       is_read INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -713,6 +878,14 @@ export function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_je_date ON journal_entries(entry_date);
     CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_logs(created_at);
   `);
+
+  const userCols = (db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name);
+  if (!userCols.includes('credential_cipher')) db.exec('ALTER TABLE users ADD COLUMN credential_cipher TEXT');
+  if (!userCols.includes('is_temp_password')) db.exec('ALTER TABLE users ADD COLUMN is_temp_password INTEGER NOT NULL DEFAULT 1');
+  if (!userCols.includes('password_changed_at')) db.exec('ALTER TABLE users ADD COLUMN password_changed_at TEXT');
+
+  const notifCols = (db.prepare('PRAGMA table_info(notifications)').all() as { name: string }[]).map((c) => c.name);
+  if (!notifCols.includes('target_role')) db.exec('ALTER TABLE notifications ADD COLUMN target_role TEXT');
 
   const posShiftCols = (db.prepare('PRAGMA table_info(pos_shifts)').all() as { name: string }[]).map((c) => c.name);
   if (!posShiftCols.includes('cashier_employee_id')) db.exec('ALTER TABLE pos_shifts ADD COLUMN cashier_employee_id INTEGER REFERENCES employees(id)');
@@ -1022,6 +1195,217 @@ export function initDatabase() {
 
   // Ensure demo quick-login is permanently disabled so all users authenticate via email
   db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('demo_mode_enabled', '0')").run();
+
+  // Idempotent GL accounts + initial Maintenance Logs & Insurance Expense Records
+  db.prepare(`INSERT OR IGNORE INTO accounts (code, name, account_type, normal_balance, balance) VALUES
+    ('6220', 'Vehicle, Generator, Machinery, IT & Building Maintenance', 'Expense', 'Debit', 0),
+    ('6320', 'Insurance Expense (Health, Fire, Company & Motor)', 'Expense', 'Debit', 0)
+  `).run();
+
+  const maintSeeded = db.prepare("SELECT value FROM system_settings WHERE key = 'maintenance_v1_seeded'").get() as { value: string } | undefined;
+  if (maintSeeded?.value !== '1') {
+    const cnt = (db.prepare('SELECT COUNT(*) as c FROM maintenance_expenses').get() as { c: number }).c;
+    if (cnt === 0) {
+      const firstBranch = (db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id || 1;
+      const secondBranch = (db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1 OFFSET 1').get() as { id: number } | undefined)?.id || firstBranch;
+      const insMaint = db.prepare(`
+        INSERT INTO maintenance_expenses (
+          maintenance_no, branch_id, category, asset_name, maintenance_type, vendor_name, technician_phone,
+          service_date, next_service_date, warranty_until, description, amount, payment_account_code, status, notes, created_by, approved_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)
+      `);
+      insMaint.run(
+        'MNT-2026-101', firstBranch, 'Car / Vehicle Maintenance', 'Delivery Van (Plate AA-3-44812)',
+        'Preventive Service', 'Gambella Auto Garage', '+251 91 220 4410',
+        '2026-12-02', '2027-03-02', '2027-01-15',
+        'Engine oil, oil filter, brake pad replacement, and front wheel alignment', 11500, '1000', 'Approved', 'Bread delivery van 5,000 km service'
+      );
+      insMaint.run(
+        'MNT-2026-102', firstBranch, 'Generator Maintenance', 'Standby Diesel Generator (60 kVA)',
+        'Preventive Service', 'Abyssinia Power Engineering', '+251 91 180 7721',
+        '2026-12-05', '2027-02-05', '2027-03-05',
+        'AVR voltage regulator tuning, fuel separator filter, and 15W40 diesel oil change', 14200, '1010', 'Approved', 'Critical backup power for deck ovens'
+      );
+      insMaint.run(
+        'MNT-2026-103', firstBranch, 'Baking & Kitchen Machinery', '3-Deck Commercial Oven, Spiral Mixer & Display Fridge',
+        'Repair', 'Ethio Bakery Tech Services', '+251 91 315 8900',
+        '2026-12-08', '2027-03-08', '2027-06-08',
+        'Deck oven thermostat calibration, spiral dough mixer V-belt tensioning, display fridge gas recharge, and deep freezer door gasket replacement',
+        18600, '1010', 'Approved', 'Includes spare thermostat and R404A refrigerant'
+      );
+      insMaint.run(
+        'MNT-2026-104', secondBranch, 'IT & POS Systems', 'CCTV DVR, POS Computers, Networking & Wi-Fi Routers',
+        'Upgrade', 'Gilo Net & Security Systems', '+251 91 445 6120',
+        '2026-12-11', '2027-06-11', '2027-12-11',
+        'Dual-band Wi-Fi router upgrade, Cat6 network cabling, 2TB CCTV NVR drive, and POS terminal SSD upgrade',
+        16400, '1030', 'Approved', 'Upgraded Gilo Adebabay counter Wi-Fi & camera retention'
+      );
+      insMaint.run(
+        'MNT-2026-105', firstBranch, 'Building & House Restoration', 'Gonder Sefer Bakery Front Facade & Production Wall',
+        'Restoration', 'Abay Building & Painting Crew', '+251 91 552 3318',
+        '2026-12-14', null, null,
+        'Interior food-grade washable wall repainting, exterior storefront fascia restoration, and floor tile grouting',
+        28500, '1010', 'Pending', 'Awaiting management sign-off for final labor payment'
+      );
+    }
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('maintenance_v1_seeded', '1')").run();
+  }
+
+  const insSeeded = db.prepare("SELECT value FROM system_settings WHERE key = 'insurance_v1_seeded'").get() as { value: string } | undefined;
+  if (insSeeded?.value !== '1') {
+    const cnt = (db.prepare('SELECT COUNT(*) as c FROM insurance_policies').get() as { c: number }).c;
+    if (cnt === 0) {
+      const firstBranch = (db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id || 1;
+      const insPol = db.prepare(`
+        INSERT INTO insurance_policies (
+          policy_no, branch_id, insurance_type, provider_name, title, insured_target,
+          coverage_amount, premium_amount, payment_frequency, payment_account_code,
+          start_date, expiry_date, last_paid_date, status, notes, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+      `);
+      insPol.run(
+        'POL-HLTH-2026-01', firstBranch, 'Health Insurance', 'Ethiopian Insurance Corporation',
+        'Staff Group Health & Medical Policy', 'All 77 Bakery & Injera Production Staff',
+        2500000, 96000, 'Annual', '1010',
+        '2026-01-15', '2027-01-14', '2026-01-15', 'Expiring Soon', 'Annual outpatient & hospitalization medical coverage'
+      );
+      insPol.run(
+        'POL-FIRE-2026-02', firstBranch, 'Fire & Property Insurance', 'Awash Insurance S.C.',
+        'Bakery Building, Ovens & Stock Fire Insurance', 'Gonder Sefer Main Bakery, Ovens, Mixers & Raw Inventory',
+        8500000, 64500, 'Annual', '1010',
+        '2026-03-01', '2027-02-28', '2026-03-01', 'Active', 'Covers fire, electrical surge, and oven hazard'
+      );
+      insPol.run(
+        'POL-COMP-2026-03', firstBranch, 'Company Liability Insurance', 'Nyala Insurance S.C.',
+        'FIKIR Bakery & Pastry Commercial Liability', 'Customer Premises, Product & Third-Party Company Liability',
+        4000000, 38000, 'Annual', '1010',
+        '2026-05-01', '2027-04-30', '2026-05-01', 'Active', 'Covers all 3 Gambella branches'
+      );
+      insPol.run(
+        'POL-MTR-2026-04', firstBranch, 'Vehicle / Motor Insurance', 'Oromia Insurance S.C.',
+        'Delivery Vans Comprehensive Motor Cover', '2 Bakery Distribution Vans & Standby Mobile Fleet',
+        3200000, 42000, 'Annual', '1010',
+        '2026-07-01', '2027-06-30', '2026-07-01', 'Active', 'Comprehensive & third-party road coverage'
+      );
+    }
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('insurance_v1_seeded', '1')").run();
+  }
+
+  // Ensure temporary encrypted credentials exist for seeded accounts (without bulk-creating 77 employee logins)
+  const tempCredsSeeded = db.prepare("SELECT value FROM system_settings WHERE key = 'temp_credentials_v1_seeded'").get() as { value: string } | undefined;
+  if (tempCredsSeeded?.value !== '1') {
+    db.exec('BEGIN');
+    try {
+      const existingUsers = db.prepare('SELECT id, username, password_hash, credential_cipher FROM users ORDER BY id ASC').all() as any[];
+      const updExistingStmt = db.prepare('UPDATE users SET password_hash = ?, credential_cipher = ?, is_temp_password = 1 WHERE id = ?');
+      const updCipherOnlyStmt = db.prepare('UPDATE users SET credential_cipher = ?, is_temp_password = 1 WHERE id = ?');
+
+      for (const u of existingUsers) {
+        if (u.credential_cipher) continue;
+        const isAnchor = u.username === 'owner' || u.username === 'developer';
+        if (isAnchor && verifyPassword('Fikir@2026', u.password_hash)) {
+          updCipherOnlyStmt.run(encryptCredential('Fikir@2026'), u.id);
+        } else if (!isAnchor) {
+          const tempPw = generateSystemPassword();
+          updExistingStmt.run(hashPassword(tempPw), encryptCredential(tempPw), u.id);
+        }
+      }
+
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('temp_credentials_v1_seeded', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Curate user directory to the exact 16 requested accounts (remove auto-provisioned @staff.fikirbakery.local accounts)
+  const curatedDone = db.prepare("SELECT value FROM system_settings WHERE key = 'curated_users_16_v1'").get() as { value: string } | undefined;
+  if (curatedDone?.value !== '1') {
+    const rolesList = db.prepare('SELECT id, slug FROM roles ORDER BY id ASC').all() as Array<{ id: number; slug: string }>;
+    const rolesBySlug = new Map<string, number>();
+    for (const r of rolesList) rolesBySlug.set(r.slug, r.id);
+    const cashierRoleId = rolesBySlug.get('pos_cashier') || rolesList[0]?.id || 1;
+    const mainBranchId = (db.prepare("SELECT id FROM branches WHERE is_main = 1 ORDER BY id ASC LIMIT 1").get() as { id: number } | undefined)?.id
+      || (db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id
+      || 1;
+    const defaultDeptId = (db.prepare("SELECT id FROM departments WHERE code = 'DEPT-BFM'").get() as { id: number } | undefined)?.id || null;
+
+    db.exec('BEGIN');
+    try {
+      // Remove bulk auto-generated employee accounts while keeping all core & named user accounts
+      db.prepare("DELETE FROM users WHERE email LIKE '%@staff.fikirbakery.local'").run();
+
+      const namedAccounts: Array<{
+        username: string;
+        fullName: string;
+        email: string;
+        isActive: number;
+      }> = [
+        { username: 'birhanuja', fullName: 'Birhanu Ageze', email: 'birhanuja@gmail.com', isActive: 0 },
+        { username: 'wwwhtg38', fullName: 'hailemikal tilahun', email: 'www.htg38@gmail.com', isActive: 1 },
+        { username: 'abebeasradew841', fullName: 'Abebe Asradew', email: 'abebeasradew841@gmail.com', isActive: 1 },
+        { username: 'abebeasradew69', fullName: 'Abebe Asradew', email: 'abebeasradew69@gmail.com', isActive: 1 },
+      ];
+
+      const findByUserOrEmail = db.prepare('SELECT id, credential_cipher FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?) LIMIT 1');
+      const insUser = db.prepare(`
+        INSERT INTO users (username, full_name, email, password_hash, credential_cipher, is_temp_password, role_id, branch_id, department_id, is_active)
+        VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+      `);
+      const updStatus = db.prepare('UPDATE users SET is_active = ?, full_name = ? WHERE id = ?');
+
+      for (const acc of namedAccounts) {
+        const existing = findByUserOrEmail.get(acc.username, acc.email) as { id: number; credential_cipher: string | null } | undefined;
+        if (!existing) {
+          const tempPw = generateSystemPassword();
+          insUser.run(
+            acc.username,
+            acc.fullName,
+            acc.email,
+            hashPassword(tempPw),
+            encryptCredential(tempPw),
+            cashierRoleId,
+            mainBranchId,
+            defaultDeptId,
+            acc.isActive
+          );
+        } else {
+          updStatus.run(acc.isActive, acc.fullName, existing.id);
+          if (!existing.credential_cipher) {
+            const tempPw = generateSystemPassword();
+            db.prepare('UPDATE users SET password_hash = ?, credential_cipher = ?, is_temp_password = 1 WHERE id = ?').run(
+              hashPassword(tempPw),
+              encryptCredential(tempPw),
+              existing.id
+            );
+          }
+        }
+      }
+
+      // Ensure every remaining user has a visible encrypted credential
+      const allRemaining = db.prepare('SELECT id, username, password_hash, credential_cipher FROM users').all() as any[];
+      for (const u of allRemaining) {
+        if (u.credential_cipher) continue;
+        if ((u.username === 'owner' || u.username === 'developer') && verifyPassword('Fikir@2026', u.password_hash)) {
+          db.prepare('UPDATE users SET credential_cipher = ?, is_temp_password = 1 WHERE id = ?').run(encryptCredential('Fikir@2026'), u.id);
+        } else {
+          const tempPw = generateSystemPassword();
+          db.prepare('UPDATE users SET password_hash = ?, credential_cipher = ?, is_temp_password = 1 WHERE id = ?').run(
+            hashPassword(tempPw),
+            encryptCredential(tempPw),
+            u.id
+          );
+        }
+      }
+
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('curated_users_16_v1', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
 }
 
 export const MASTER_CATALOG_ITEMS_39: Array<{
@@ -1187,8 +1571,9 @@ function seedMasterCatalog39(rawWarehouseId: number, firstBranchId: number) {
   }
 }
 
-function replaceProductCatalogWith39Items() {
-  db.exec('BEGIN');
+function replaceProductCatalogWith39Items(useTransaction = true) {
+  const ownTx = useTransaction && !(_db as any).isTransaction;
+  if (ownTx) db.exec('BEGIN');
   try {
     db.exec(`
       UPDATE supplier_invoices SET grn_id = NULL;
@@ -1229,9 +1614,9 @@ function replaceProductCatalogWith39Items() {
     `).run();
 
     db.prepare("INSERT INTO system_settings (key, value) VALUES ('product_catalog_v2_39', '1') ON CONFLICT(key) DO UPDATE SET value = '1'").run();
-    db.exec('COMMIT');
+    if (ownTx) db.exec('COMMIT');
   } catch (err) {
-    db.exec('ROLLBACK');
+    if (ownTx) db.exec('ROLLBACK');
     throw err;
   }
 }
@@ -1297,8 +1682,9 @@ export const SELLABLE_PRODUCTS_30: Array<{
   { code: 'FBP-030', barcode: makeEan13('200100000130'), name: 'Danish Pastry', amharic: 'ዴኒሽ ፓስትሪ', categoryKey: 'Pastries', unit: 'pcs', costPrice: 48, sellingPrice: 90, reorderLevel: 12, initialQty: 38, imageUrl: '/src/assets/images/product_fruit_tart_1796897332541.jpg' },
 ];
 
-function seedSellableCatalog30() {
-  db.exec('BEGIN');
+function seedSellableCatalog30(useTransaction = true) {
+  const ownTx = useTransaction && !(_db as any).isTransaction;
+  if (ownTx) db.exec('BEGIN');
   try {
     const upsertCat = db.prepare(`
       INSERT INTO categories (name, type, description) VALUES (?, 'Finished Good', ?)
@@ -1381,9 +1767,9 @@ function seedSellableCatalog30() {
     }
 
     db.prepare("INSERT INTO system_settings (key, value) VALUES ('sellable_catalog_v1_30', '1') ON CONFLICT(key) DO UPDATE SET value = '1'").run();
-    db.exec('COMMIT');
+    if (ownTx) db.exec('COMMIT');
   } catch (err) {
-    db.exec('ROLLBACK');
+    if (ownTx) db.exec('ROLLBACK');
     throw err;
   }
 }
@@ -1488,11 +1874,15 @@ function computeEthTaxForSeed(taxable: number): number {
 }
 
 function seedMasterEmployees77(firstBranchId: number): { injDeptId: number; bfmDeptId: number; payrollNetTotal: number } {
-  const insDept = db.prepare('INSERT INTO departments (code, name, name_am, supervisor_name) VALUES (?, ?, ?, ?)');
-  const rInj = insDept.run('DEPT-INJ', 'Injera Production Department', 'የእንጀራ ምርት ክፍል', 'Dese Goshu');
-  const rBfm = insDept.run('DEPT-BFM', 'Bakery and Flour Mill Department', 'የዳቦ እና የዱቄት ወፍጮ ክፍል', 'Mitiku Shume');
-  const injDeptId = Number(rInj.lastInsertRowid);
-  const bfmDeptId = Number(rBfm.lastInsertRowid);
+  const insDept = db.prepare(`
+    INSERT INTO departments (code, name, name_am, supervisor_name)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(code) DO UPDATE SET name = excluded.name, name_am = excluded.name_am, supervisor_name = excluded.supervisor_name
+  `);
+  insDept.run('DEPT-INJ', 'Injera Production Department', 'የእንጀራ ምርት ክፍል', 'Dese Goshu');
+  insDept.run('DEPT-BFM', 'Bakery and Flour Mill Department', 'የዳቦ እና የዱቄት ወፍጮ ክፍል', 'Mitiku Shume');
+  const injDeptId = (db.prepare("SELECT id FROM departments WHERE code = 'DEPT-INJ'").get() as { id: number }).id;
+  const bfmDeptId = (db.prepare("SELECT id FROM departments WHERE code = 'DEPT-BFM'").get() as { id: number }).id;
 
   const insEmp = db.prepare(`
     INSERT INTO employees (
@@ -1593,8 +1983,9 @@ function seedMasterEmployees77(firstBranchId: number): { injDeptId: number; bfmD
   return { injDeptId, bfmDeptId, payrollNetTotal: roundedNet };
 }
 
-function replaceEmployeeListWith77() {
-  db.exec('BEGIN');
+function replaceEmployeeListWith77(useTransaction = true) {
+  const ownTx = useTransaction && !(_db as any).isTransaction;
+  if (ownTx) db.exec('BEGIN');
   try {
     db.exec(`
       UPDATE users SET department_id = NULL;
@@ -1618,9 +2009,9 @@ function replaceEmployeeListWith77() {
     `).run();
 
     db.prepare("INSERT INTO system_settings (key, value) VALUES ('employee_payroll_v2_77', '1') ON CONFLICT(key) DO UPDATE SET value = '1'").run();
-    db.exec('COMMIT');
+    if (ownTx) db.exec('COMMIT');
   } catch (err) {
-    db.exec('ROLLBACK');
+    if (ownTx) db.exec('ROLLBACK');
     throw err;
   }
 }
@@ -1730,7 +2121,7 @@ function seedInitialData() {
 
     // 6 & 7 & 8 & 10. Categories, 39-Item Master Catalog, 30 Sellable Bakery Products, Inventory, Kitchen Consumption & Purchase Orders
     seedMasterCatalog39(2, 1);
-    seedSellableCatalog30();
+    seedSellableCatalog30(false);
 
     // 9. Suppliers
     db.prepare(`INSERT INTO suppliers (code, name, contact_person, phone, email, address, tin_number, payment_terms, balance, rating) VALUES
@@ -1847,7 +2238,6 @@ function seedInitialData() {
     `).run();
 
     // 17. Employees, Attendance, Leave, Payroll (77 bilingual employees across 2 departments)
-    db.exec('DELETE FROM departments');
     seedMasterEmployees77(1);
 
     // 18. Notifications
@@ -1860,7 +2250,7 @@ function seedInitialData() {
     `).run();
 
     // 19. System Settings
-    db.prepare(`INSERT INTO system_settings (key, value) VALUES
+    db.prepare(`INSERT OR REPLACE INTO system_settings (key, value) VALUES
       ('company_name', 'FIKIR Bakery & Pastry'),
       ('company_tin', '0049182736'),
       ('company_phone', '+251 47 551 4210'),

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { eq, sql } from 'drizzle-orm';
+import { eq, notInArray, sql } from 'drizzle-orm';
 import { pgDb } from './index.ts';
 import {
   branches,
@@ -121,17 +121,19 @@ async function syncRelationalMirrors(): Promise<void> {
           updatedAt: new Date(),
         }))
       )
-      .onConflictDoUpdate({
-        target: users.email,
-        set: {
-          username: sql`excluded.username`,
-          fullName: sql`excluded.full_name`,
-          roleSlug: sql`excluded.role_slug`,
-          branchId: sql`excluded.branch_id`,
-          isActive: sql`excluded.is_active`,
-          updatedAt: sql`excluded.updated_at`,
-        },
-      });
+        .onConflictDoUpdate({
+          target: users.email,
+          set: {
+            username: sql`excluded.username`,
+            fullName: sql`excluded.full_name`,
+            roleSlug: sql`excluded.role_slug`,
+            branchId: sql`excluded.branch_id`,
+            isActive: sql`excluded.is_active`,
+            updatedAt: sql`excluded.updated_at`,
+          },
+        });
+    const activeEmails = userRows.map((u) => String(u.email).trim().toLowerCase());
+    await pgDb.delete(users).where(notInArray(users.email, activeEmails));
   }
 
   const branchRows = sqliteDb.prepare('SELECT * FROM branches').all() as any[];
