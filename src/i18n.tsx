@@ -903,6 +903,8 @@ const AMHARIC_TRANSLATIONS: Record<string, string> = {
     'የይለፍ ቃል በተሳካ ሁኔታ ተቀይሯል። ለባለቤቱ፣ ለዋና ስራ አስኪያጁ እና ለገንቢው ማሳወቂያ ተልኳል።',
   'Copy All': 'ሁሉንም ቅዳ',
   'Copy': 'ቅዳ',
+  'Manual (PDF)': 'መመሪያ (PDF)',
+  'Downloading Manual...': 'መመሪያ በማውረድ ላይ...',
 };
 
 interface PreferencesContextValue {

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { db, verifyPassword, hashPassword, encryptCredential } from './db.ts';
 import { createSession, createHandoffCode, consumeHandoffCode, loadUserById, requireAuth, requirePermission, logAudit, createNotification, postJournalEntry } from './security.ts';
+import { buildBilingualManualPdfBuffer } from './manualPdf.ts';
 
 export const coreRouter = Router();
 
@@ -1680,5 +1681,18 @@ coreRouter.post('/customers/:id/payment', requireAuth, requirePermission('custom
   } catch (err: any) {
     db.exec('ROLLBACK');
     res.status(400).json({ error: err.message });
+  }
+});
+
+// ---------------- BILINGUAL ERP USER MANUAL (PDF: EN & AM) ----------------
+coreRouter.get('/manual/pdf', requireAuth, (_req, res) => {
+  try {
+    const pdfBuffer = buildBilingualManualPdfBuffer();
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'attachment; filename="FIKIR-ERP-User-Manual-EN-AM.pdf"');
+    res.setHeader('Content-Length', String(pdfBuffer.length));
+    res.send(pdfBuffer);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to generate bilingual manual PDF.' });
   }
 });

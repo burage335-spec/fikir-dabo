@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Bell,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   KeyRound,
@@ -14,7 +15,7 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { apiFetch, setAuthToken } from './api.ts';
+import { apiFetch, downloadProtectedFile, setAuthToken } from './api.ts';
 import { signOutFirebase } from './firebaseSync.ts';
 import { usePreferences } from './i18n.tsx';
 import { hasModuleAccess, NAV_GROUPS, type AuthUser, type PageId } from './types.ts';
@@ -46,6 +47,7 @@ export default function App() {
   const [dismissTempBanner, setDismissTempBanner] = useState(false);
   const [handoffLoading, setHandoffLoading] = useState(false);
   const [handoffError, setHandoffError] = useState('');
+  const [downloadingManual, setDownloadingManual] = useState(false);
 
   const isLoginPortal =
     typeof window !== 'undefined' &&
@@ -127,6 +129,18 @@ export default function App() {
     setMobileMenuOpen(false);
     setAuthToken(null);
     setUser(null);
+  };
+
+  const handleDownloadManual = async () => {
+    if (downloadingManual) return;
+    setDownloadingManual(true);
+    try {
+      await downloadProtectedFile('/api/manual/pdf', 'FIKIR-ERP-User-Manual-EN-AM.pdf');
+    } catch {
+      // ignore download error
+    } finally {
+      setDownloadingManual(false);
+    }
   };
 
   const handleChangePassword = async (e: React.FormEvent) => {
@@ -415,6 +429,14 @@ export default function App() {
               </div>
               <button
                 type="button"
+                onClick={handleDownloadManual}
+                disabled={downloadingManual}
+                className="w-full px-3 py-2 rounded-lg text-xs font-medium text-[#D6CEC3] hover:bg-[#2E211B] flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                <BookOpen className="w-4 h-4 text-[#D9A441]" /> {downloadingManual ? t('Downloading Manual...') : t('Manual (PDF)')}
+              </button>
+              <button
+                type="button"
                 onClick={() => { setMobileMenuOpen(false); setPwErr(''); setPwMsg(''); setShowPwModal(true); }}
                 className="w-full px-3 py-2 rounded-lg text-xs font-medium text-[#D6CEC3] hover:bg-[#2E211B] flex items-center justify-center gap-2"
               >
@@ -490,6 +512,18 @@ export default function App() {
             >
               <Languages className="w-3.5 h-3.5 text-[#B47B2B]" />
               <span>{lang === 'en' ? 'አማርኛ' : 'EN'}</span>
+            </button>
+
+            {/* Bilingual Manual (PDF) Download */}
+            <button
+              type="button"
+              onClick={handleDownloadManual}
+              disabled={downloadingManual}
+              title={t('Manual (PDF)')}
+              className="px-2.5 py-1.5 text-xs font-medium bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-[#B47B2B]" />
+              <span className="hidden xl:inline">{downloadingManual ? t('Downloading Manual...') : t('Manual (PDF)')}</span>
             </button>
 
             {/* Dark / Light Screen Mode Toggle */}
