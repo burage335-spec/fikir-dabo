@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { Router } from 'express';
 import { db, verifyPassword, hashPassword, encryptCredential } from './db.ts';
 import { createSession, createHandoffCode, consumeHandoffCode, loadUserById, requireAuth, requirePermission, logAudit, createNotification, postJournalEntry } from './security.ts';
@@ -1690,7 +1692,24 @@ coreRouter.post('/customers/:id/payment', requireAuth, requirePermission('custom
 // ---------------- BILINGUAL ERP USER MANUAL (PDF: EN & AM) ----------------
 coreRouter.get('/manual/pdf', requireAuth, (_req, res) => {
   try {
-    const pdfBuffer = buildBilingualManualPdfBuffer();
+    let pdfBuffer: Buffer | null = null;
+    try {
+      pdfBuffer = buildBilingualManualPdfBuffer();
+    } catch {
+      const candidates = [
+        path.resolve(process.cwd(), 'public', 'FIKIR-ERP-User-Manual-EN-AM.pdf'),
+        path.resolve(process.cwd(), 'dist', 'FIKIR-ERP-User-Manual-EN-AM.pdf'),
+      ];
+      for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) {
+          pdfBuffer = fs.readFileSync(candidate);
+          break;
+        }
+      }
+    }
+    if (!pdfBuffer) {
+      throw new Error('Bilingual manual PDF is not available.');
+    }
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', 'attachment; filename="FIKIR-ERP-User-Manual-EN-AM.pdf"');
     res.setHeader('Content-Length', String(pdfBuffer.length));

@@ -21,7 +21,11 @@ export function LoginScreen({ onLogin, portalOnly = false, externalError = '' }:
 
   const isCompactEmbed = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('embed') === '1';
 
-  const completeLogin = (res: { token: string; user: AuthUser; handoffCode?: string }) => {
+  const completeLogin = (res: { token: string; user: AuthUser; handoffCode?: string } | null | undefined) => {
+    if (!res || typeof res !== 'object' || !res.user) {
+      setError(t('Sign in failed: server returned an empty or invalid login response.'));
+      return;
+    }
     if (portalOnly && res.handoffCode) {
       const targetUrl = `${window.location.origin}/?handoff=${encodeURIComponent(res.handoffCode)}`;
       setPortalLaunch({ name: res.user.full_name, role: res.user.role_name, url: targetUrl });
@@ -34,6 +38,10 @@ export function LoginScreen({ onLogin, portalOnly = false, externalError = '' }:
       } catch {
         // Cross-origin iframe top navigation blocked by host; user can click the launch button
       }
+      return;
+    }
+    if (!res.token) {
+      setError(t('Sign in failed: missing session token from server response.'));
       return;
     }
     setAuthToken(res.token);

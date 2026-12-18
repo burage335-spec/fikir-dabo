@@ -12,13 +12,14 @@ import {
   users,
 } from './schema.ts';
 import {
+  DATA_DIR,
   db as sqliteDb,
   exportSnapshotBuffer,
   hadExistingLocalDb,
   importSnapshotBuffer,
 } from '../../server/db.ts';
 
-const VERSION_FILE = path.resolve(process.cwd(), 'data', '.cloudsql_version');
+const VERSION_FILE = path.resolve(DATA_DIR, '.cloudsql_version');
 
 let readyPromise: Promise<void> | null = null;
 let cloudReady = false;
@@ -38,10 +39,12 @@ let writeQueue: Promise<void> = Promise.resolve();
 
 export function isCloudSqlConfigured(): boolean {
   return Boolean(
-    process.env['SQL_HOST'] &&
+    (process.env['SQL_HOST'] &&
       process.env['SQL_USER'] &&
       process.env['SQL_PASSWORD'] &&
-      process.env['SQL_DB_NAME']
+      process.env['SQL_DB_NAME']) ||
+      process.env['POSTGRES_URL'] ||
+      process.env['DATABASE_URL']
   );
 }
 

@@ -68,6 +68,9 @@ export default function App() {
       body: JSON.stringify({ code }),
     })
       .then((res) => {
+        if (!res || !res.token || !res.user) {
+          throw new Error('Portal sign-in response was incomplete.');
+        }
         setAuthToken(res.token);
         setUser(res.user);
       })

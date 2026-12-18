@@ -1,10 +1,16 @@
 import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+export const IS_SERVERLESS = Boolean(
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NETLIFY
+);
+export const DATA_DIR = IS_SERVERLESS
+  ? path.join(os.tmpdir(), 'fikir_erp_data')
+  : path.resolve(process.cwd(), 'data');
 export const BACKUP_DIR = path.resolve(DATA_DIR, 'backups');
 export const DB_PATH = path.resolve(DATA_DIR, 'fikir_erp.db');
 
@@ -1407,6 +1413,16 @@ export function initDatabase() {
       db.exec('ROLLBACK');
       throw err;
     }
+  }
+
+  const hasRemotePg = Boolean(
+    (process.env['SQL_HOST'] && process.env['SQL_USER'] && process.env['SQL_PASSWORD'] && process.env['SQL_DB_NAME']) ||
+    process.env['POSTGRES_URL'] ||
+    process.env['DATABASE_URL']
+  );
+  const zeroDone = db.prepare("SELECT value FROM system_settings WHERE key = 'trial_zero_reset_v1'").get() as { value: string } | undefined;
+  if (IS_SERVERLESS && !hasRemotePg && zeroDone?.value !== '1') {
+    resetOperationalDataToZero({ keepSessions: false });
   }
 }
 

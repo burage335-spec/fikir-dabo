@@ -1,16 +1,10 @@
-// Optional remote backend URL when frontend is hosted statically (e.g. Vercel)
-const SHARED_BACKEND_URL = 'https://ais-pre-z2bedx6ghaob5k3w75xtqr-955361579419.europe-west2.run.app';
+// Optional remote backend URL if frontend is served separately from the Express/Serverless API
 const API_BASE_URL = String((import.meta as any).env?.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
-function resolveApiUrl(path: string, baseOverride?: string): string {
+function resolveApiUrl(path: string): string {
   if (/^https?:\/\//i.test(path)) return path;
-  const base = (baseOverride ?? API_BASE_URL).replace(/\/+$/, '');
-  if (!base) return path;
-  return `${base}${path.startsWith('/') ? path : `/${path}`}`;
-}
-
-function isVercelStaticHost(): boolean {
-  return typeof window !== 'undefined' && window.location.hostname.endsWith('.vercel.app');
+  if (!API_BASE_URL) return path;
+  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
 }
 
 // In-memory session token (kept out of localStorage/sessionStorage for security)
@@ -33,34 +27,46 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
     headers['Authorization'] = `Bearer ${authToken}`;
   }
 
-  let res = await fetch(resolveApiUrl(path), { ...options, headers });
-  if (res.status === 404 && !API_BASE_URL && path.startsWith('/api/') && isVercelStaticHost()) {
-    res = await fetch(resolveApiUrl(path, SHARED_BACKEND_URL), { ...options, headers });
+  const res = await fetch(resolveApiUrl(path), { ...options, headers });
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const text = await res.text();
+
+  if (res.status === 204) {
+    return undefined as T;
   }
 
-  const text = await res.text();
   let data: any = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = null;
+  let parsedOk = false;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+      parsedOk = true;
+    } catch {
+      parsedOk = false;
+    }
   }
+
   if (!res.ok) {
     if (res.status === 404 && !data?.error && path.startsWith('/api/')) {
-      throw new Error('Backend API not reachable (404). Make sure the Shared ERP backend is published/accessible or open the Shared App URL.');
+      throw new Error('Backend API endpoint not found (404). Redeploy the Vercel app so the /api serverless backend is active.');
     }
     throw new Error(data?.error || `Request failed (${res.status})`);
   }
+
+  const looksLikeHtml = contentType.includes('text/html') || /^\s*</.test(text);
+  if (looksLikeHtml || !parsedOk || data === null) {
+    throw new Error(
+      `Invalid response from ${path} (received ${looksLikeHtml ? 'HTML' : 'non-JSON'} instead of JSON). Please redeploy the Vercel backend API.`
+    );
+  }
+
   return data as T;
 }
 
 export async function downloadProtectedFile(path: string, fallbackFilename: string) {
   const headers: Record<string, string> = {};
   if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-  let res = await fetch(resolveApiUrl(path), { headers });
-  if (res.status === 404 && !API_BASE_URL && path.startsWith('/api/') && isVercelStaticHost()) {
-    res = await fetch(resolveApiUrl(path, SHARED_BACKEND_URL), { headers });
-  }
+  const res = await fetch(resolveApiUrl(path), { headers });
   if (!res.ok) {
     throw new Error(`Download failed (${res.status})`);
   }
