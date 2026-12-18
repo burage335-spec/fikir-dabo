@@ -1,9 +1,16 @@
 // Optional remote backend URL when frontend is hosted statically (e.g. Vercel)
+const SHARED_BACKEND_URL = 'https://ais-pre-z2bedx6ghaob5k3w75xtqr-955361579419.europe-west2.run.app';
 const API_BASE_URL = String((import.meta as any).env?.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
-function resolveApiUrl(path: string): string {
-  if (/^https?:\/\//i.test(path) || !API_BASE_URL) return path;
-  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+function resolveApiUrl(path: string, baseOverride?: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const base = (baseOverride ?? API_BASE_URL).replace(/\/+$/, '');
+  if (!base) return path;
+  return `${base}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+function isVercelStaticHost(): boolean {
+  return typeof window !== 'undefined' && window.location.hostname.endsWith('.vercel.app');
 }
 
 // In-memory session token (kept out of localStorage/sessionStorage for security)
@@ -26,7 +33,11 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
     headers['Authorization'] = `Bearer ${authToken}`;
   }
 
-  const res = await fetch(resolveApiUrl(path), { ...options, headers });
+  let res = await fetch(resolveApiUrl(path), { ...options, headers });
+  if (res.status === 404 && !API_BASE_URL && path.startsWith('/api/') && isVercelStaticHost()) {
+    res = await fetch(resolveApiUrl(path, SHARED_BACKEND_URL), { ...options, headers });
+  }
+
   const text = await res.text();
   let data: any = null;
   try {
@@ -36,7 +47,7 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
   }
   if (!res.ok) {
     if (res.status === 404 && !data?.error && path.startsWith('/api/')) {
-      throw new Error('Backend API not reachable (404). Redeploy with vercel.json / VITE_API_BASE_URL pointing to your running ERP server, or open the Shared App URL.');
+      throw new Error('Backend API not reachable (404). Make sure the Shared ERP backend is published/accessible or open the Shared App URL.');
     }
     throw new Error(data?.error || `Request failed (${res.status})`);
   }
@@ -46,7 +57,10 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
 export async function downloadProtectedFile(path: string, fallbackFilename: string) {
   const headers: Record<string, string> = {};
   if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-  const res = await fetch(resolveApiUrl(path), { headers });
+  let res = await fetch(resolveApiUrl(path), { headers });
+  if (res.status === 404 && !API_BASE_URL && path.startsWith('/api/') && isVercelStaticHost()) {
+    res = await fetch(resolveApiUrl(path, SHARED_BACKEND_URL), { headers });
+  }
   if (!res.ok) {
     throw new Error(`Download failed (${res.status})`);
   }

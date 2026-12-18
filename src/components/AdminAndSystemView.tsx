@@ -1094,9 +1094,9 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
                 </ul>
               </div>
               <div className="p-3.5 rounded-lg bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] space-y-1.5">
-                <div className="font-semibold text-[#1F1713] dark:text-[#F5EFE6]">Domain Setup for fikitbakery.com</div>
+                <div className="font-semibold text-[#1F1713] dark:text-[#F5EFE6]">Domain Setup for fikitbakery.com &amp; Vercel</div>
                 <ol className="list-decimal pl-4 space-y-1 text-[#6B5E53] dark:text-[#B5A89B]">
-                  <li>In Firebase Console → Authentication → Settings → <strong>Authorized domains</strong>, add <span className="font-mono-num">fikitbakery.com</span> and <span className="font-mono-num">www.fikitbakery.com</span>.</li>
+                  <li>In Firebase Console → Authentication → Settings → <strong>Authorized domains</strong>, add <span className="font-mono-num">fikir-bakeryerp.vercel.app</span>, <span className="font-mono-num">fikitbakery.com</span>, and <span className="font-mono-num">www.fikitbakery.com</span>.</li>
                   <li>Use <strong>Copy WordPress HTML</strong> inside a WordPress <strong>Custom HTML</strong> block on <span className="font-mono-num">fikitbakery.com/login</span> (AI Studio preview URLs block external iframes, whereas the Custom HTML block renders directly on your WordPress page).</li>
                   <li>Signing in redirects to the full ERP workspace without exposing any ERP modules on WordPress.</li>
                 </ol>

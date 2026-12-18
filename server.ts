@@ -16,6 +16,7 @@ async function startServer() {
   app.use(express.json({ limit: '10mb' }));
 
   const ALLOWED_PORTAL_ORIGINS = new Set([
+    'https://fikir-bakeryerp.vercel.app',
     'https://fikitbakery.com',
     'https://www.fikitbakery.com',
     'http://fikitbakery.com',
