@@ -2,6 +2,7 @@ export type PageId =
   | 'dashboard'
   | 'pos'
   | 'sales'
+  | 'credit_orders'
   | 'products'
   | 'categories'
   | 'product_images'
@@ -78,6 +79,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'pos', label: 'Point of Sale' },
       { id: 'sales', label: 'Sales Management' },
+      { id: 'credit_orders', label: 'Credit Orders' },
       { id: 'customers', label: 'Customers' },
     ],
   },

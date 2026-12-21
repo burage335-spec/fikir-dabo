@@ -16,6 +16,8 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
   const [warehouses, setWarehouses] = useState<any[]>([]);
   const [inventory, setInventory] = useState<any[]>([]);
   const [consumptions, setConsumptions] = useState<any[]>([]);
+  const [creditDemand, setCreditDemand] = useState<any>(null);
+  const [demandDate, setDemandDate] = useState('');
   const [shopInfo, setShopInfo] = useState<ShopHeaderInfo>(() => extractShopInfo({}));
   const [printReport, setPrintReport] = useState<PrintableReportConfig | null>(null);
   const [error, setError] = useState('');
@@ -55,8 +57,14 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
   const [kcDateFilter, setKcDateFilter] = useState('');
   const [kcSearch, setKcSearch] = useState('');
 
+  const refreshDemand = async (dateVal: string) => {
+    const qs = dateVal ? `?date=${encodeURIComponent(dateVal)}` : '';
+    const sum = await apiFetch(`/api/credit-orders/production-summary${qs}`).catch(() => null);
+    setCreditDemand(sum);
+  };
+
   const load = async () => {
-    const [o, r, p, b, w, inv, kc, cfg] = await Promise.all([
+    const [o, r, p, b, w, inv, kc, cfg, sum] = await Promise.all([
       apiFetch('/api/production-orders'),
       apiFetch('/api/recipes'),
       apiFetch('/api/products'),
@@ -65,6 +73,7 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
       apiFetch('/api/inventory'),
       apiFetch('/api/kitchen-consumptions').catch(() => []),
       apiFetch('/api/settings').catch(() => ({})),
+      apiFetch(`/api/credit-orders/production-summary${demandDate ? `?date=${encodeURIComponent(demandDate)}` : ''}`).catch(() => null),
     ]);
     setOrders(o);
     setRecipes(r);
@@ -73,6 +82,7 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
     setWarehouses(w);
     setInventory(inv);
     setConsumptions(Array.isArray(kc) ? kc : []);
+    setCreditDemand(sum);
     setShopInfo(extractShopInfo(cfg || {}));
 
     const rawWh = (w as any[]).find((wh) => String(wh.type || '').toLowerCase().includes('raw')) || (w as any[])[0];
@@ -565,6 +575,75 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
       </div>
       {error && <div className="p-3 bg-[#FEF2F2] dark:bg-[#2B1414] border border-[#FECACA] dark:border-[#7F1D1D] rounded-lg text-xs text-[#B91C1C] dark:text-[#FCA5A5]">{error}</div>}
       {okMsg && <div className="p-3 bg-[#F0FDF4] dark:bg-[#112618] border border-[#BBF7D0] dark:border-[#166534] rounded-lg text-xs text-[#15803D] dark:text-[#86EFAC]">{okMsg}</div>}
+
+      {/* B2B Credit Order Demand for Production */}
+      {creditDemand && (
+        <section className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
+                B2B Credit Order Demand (Total to Produce)
+              </h3>
+              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+                {creditDemand.activeOrderCount} open order(s) from {creditDemand.clientCount} client(s) ·{' '}
+                <strong className="font-mono-num text-[#4A2C1D] dark:text-[#D9A441]">{creditDemand.totalUnitsOrdered} total units</strong>
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="date"
+                value={demandDate}
+                onChange={(e) => { setDemandDate(e.target.value); refreshDemand(e.target.value); }}
+                className="px-2.5 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+              />
+              {demandDate && (
+                <button
+                  type="button"
+                  onClick={() => { setDemandDate(''); refreshDemand(''); }}
+                  className="px-2.5 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+                >
+                  All Dates
+                </button>
+              )}
+            </div>
+          </div>
+
+          {!creditDemand.products?.length ? (
+            <div className="text-xs text-[#6B5E53] dark:text-[#B5A89B] py-2">
+              No pending B2B credit orders for {demandDate || 'upcoming deliveries'}.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-[#F4EFE8] dark:bg-[#241C17] text-[#4A2C1D] dark:text-[#E5B966]">
+                  <tr>
+                    <th className="text-left px-3 py-2 font-semibold">Product</th>
+                    <th className="text-right px-3 py-2 font-semibold">Pending</th>
+                    <th className="text-right px-3 py-2 font-semibold">In Production</th>
+                    <th className="text-right px-3 py-2 font-semibold">Ready</th>
+                    <th className="text-right px-3 py-2 font-semibold">Total Ordered</th>
+                    <th className="text-left px-3 py-2 font-semibold">Clients</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+                  {creditDemand.products.map((p: any) => (
+                    <tr key={p.product_id}>
+                      <td className="px-3 py-2 font-medium">{p.product_name}</td>
+                      <td className="px-3 py-2 text-right font-mono-num">{p.pending_qty} {p.unit}</td>
+                      <td className="px-3 py-2 text-right font-mono-num">{p.in_production_qty} {p.unit}</td>
+                      <td className="px-3 py-2 text-right font-mono-num">{p.ready_qty} {p.unit}</td>
+                      <td className="px-3 py-2 text-right font-mono-num font-bold text-[#4A2C1D] dark:text-[#D9A441]">{p.total_qty} {p.unit}</td>
+                      <td className="px-3 py-2 text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                        {(p.clients || []).map((c: any) => `${c.customer_name} (${c.qty})`).join(', ')}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
 
       <form onSubmit={scheduleOrder} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
         <div className="sm:col-span-2">

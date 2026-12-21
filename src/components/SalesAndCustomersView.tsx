@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { RotateCcw, Plus, Download, Wallet, QrCode, X, Printer } from 'lucide-react';
+import { RotateCcw, Plus, Download, Wallet, QrCode, X, Printer, UserPen, ExternalLink } from 'lucide-react';
 import { apiFetch } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import { exportRowsToCSV, formatETB, hasModuleAccess, type AuthUser } from '../types.ts';
@@ -15,7 +15,29 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
   const [search, setSearch] = useState('');
   const [error, setError] = useState('');
   const [showNewCust, setShowNewCust] = useState(false);
-  const [custForm, setCustForm] = useState({ name: '', customerType: 'Corporate', phone: '', email: '', address: '', creditLimit: '50000' });
+  const [custForm, setCustForm] = useState({
+    name: '',
+    customerType: 'Credit Client',
+    tinNumber: '',
+    contactPerson: '',
+    phone: '',
+    email: '',
+    address: '',
+    creditLimit: '50000',
+    isCreditClient: true,
+  });
+  const [editProfile, setEditProfile] = useState<any>(null);
+  const [profileForm, setProfileForm] = useState({
+    name: '',
+    tinNumber: '',
+    contactPerson: '',
+    phone: '',
+    email: '',
+    address: '',
+    creditLimit: '50000',
+    isCreditClient: true,
+    portalEnabled: true,
+  });
   const [payModal, setPayModal] = useState<any>(null);
   const [payAmount, setPayAmount] = useState('');
   const [slipModal, setSlipModal] = useState<BillSlipData | null>(null);
@@ -58,7 +80,48 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
         body: JSON.stringify({ ...custForm, creditLimit: Number(custForm.creditLimit) }),
       });
       setShowNewCust(false);
-      setCustForm({ name: '', customerType: 'Corporate', phone: '', email: '', address: '', creditLimit: '50000' });
+      setCustForm({
+        name: '',
+        customerType: 'Credit Client',
+        tinNumber: '',
+        contactPerson: '',
+        phone: '',
+        email: '',
+        address: '',
+        creditLimit: '50000',
+        isCreditClient: true,
+      });
+      await load();
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
+
+  const openEditProfile = (c: any) => {
+    setEditProfile(c);
+    setProfileForm({
+      name: c.name || '',
+      tinNumber: c.tin_number || '',
+      contactPerson: c.contact_person || '',
+      phone: c.phone || '',
+      email: c.email || '',
+      address: c.address || '',
+      creditLimit: String(c.credit_limit ?? 50000),
+      isCreditClient: Boolean(c.is_credit_client),
+      portalEnabled: c.portal_enabled !== false,
+    });
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editProfile) return;
+    setError('');
+    try {
+      await apiFetch(`/api/customers/${editProfile.id}/profile`, {
+        method: 'PUT',
+        body: JSON.stringify({ ...profileForm, creditLimit: Number(profileForm.creditLimit || 0) }),
+      });
+      setEditProfile(null);
       await load();
     } catch (e: any) {
       setError(e.message);
@@ -327,6 +390,12 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
           >
             <Printer className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Print Receivables Report')}
           </button>
+          <a
+            href="/client-portal"
+            className="px-3 py-2 text-xs font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#4A2C1D] dark:text-[#E5B966] rounded-lg flex items-center gap-1.5"
+          >
+            <ExternalLink className="w-3.5 h-3.5" /> Client Portal
+          </a>
           {hasModuleAccess(user, 'customers', 'create') && (
             <button
               type="button"
@@ -349,11 +418,12 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
             <tr>
               <th className="text-left px-4 py-3 font-semibold">{t('Code')}</th>
               <th className="text-left px-4 py-3 font-semibold">{t('Customer Name')}</th>
+              <th className="text-left px-4 py-3 font-semibold">TIN / Contact</th>
               <th className="text-left px-4 py-3 font-semibold">{t('Type')}</th>
               <th className="text-left px-4 py-3 font-semibold">{t('Phone')}</th>
               <th className="text-right px-4 py-3 font-semibold">{t('Credit Limit')}</th>
+              <th className="text-right px-4 py-3 font-semibold">Pending Orders</th>
               <th className="text-right px-4 py-3 font-semibold">{t('Outstanding Balance')}</th>
-              <th className="text-right px-4 py-3 font-semibold">{t('Loyalty Pts')}</th>
               <th className="text-right px-4 py-3 font-semibold">{t('Action')}</th>
             </tr>
           </thead>
@@ -361,13 +431,35 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
             {customers.map((c) => (
               <tr key={c.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
                 <td className="px-4 py-2.5 font-mono-num">{c.code}</td>
-                <td className="px-4 py-2.5 font-medium text-[#1F1713] dark:text-[#F5EFE6]">{c.name}</td>
+                <td className="px-4 py-2.5 font-medium text-[#1F1713] dark:text-[#F5EFE6]">
+                  {c.name}
+                  {c.portal_enabled && (
+                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] text-[10px] text-[#B47B2B]">
+                      Portal
+                    </span>
+                  )}
+                </td>
+                <td className="px-4 py-2.5 text-[11px]">
+                  <div className="font-mono-num">TIN: {c.tin_number || '—'}</div>
+                  <div className="text-[#6B5E53] dark:text-[#B5A89B]">{c.contact_person || 'No contact'}</div>
+                </td>
                 <td className="px-4 py-2.5">{c.customer_type}</td>
-                <td className="px-4 py-2.5 font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{c.phone}</td>
+                <td className="px-4 py-2.5 font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{c.phone || '—'}</td>
                 <td className="px-4 py-2.5 text-right font-mono-num">{formatETB(c.credit_limit)}</td>
+                <td className="px-4 py-2.5 text-right font-mono-num text-[#B45309] dark:text-[#FBBF24]">
+                  {formatETB(c.pending_orders_total || 0)}
+                </td>
                 <td className="px-4 py-2.5 text-right font-mono-num font-semibold text-[#B45309] dark:text-[#FBBF24]">{formatETB(c.balance)}</td>
-                <td className="px-4 py-2.5 text-right font-mono-num">{c.loyalty_points}</td>
-                <td className="px-4 py-2.5 text-right">
+                <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-1.5">
+                  {hasModuleAccess(user, 'customers', 'edit') && (
+                    <button
+                      type="button"
+                      onClick={() => openEditProfile(c)}
+                      className="px-2 py-1 text-[11px] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded inline-flex items-center gap-1"
+                    >
+                      <UserPen className="w-3 h-3" /> Profile
+                    </button>
+                  )}
                   {c.balance > 0 && (
                     <button
                       type="button"
@@ -390,18 +482,78 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
             <h3 className="text-sm font-semibold">{t('New Customer Account')}</h3>
             <input required placeholder="Full Name or Company" value={custForm.name} onChange={(e) => setCustForm({ ...custForm, name: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
             <div className="grid grid-cols-2 gap-2">
-              <select value={custForm.customerType} onChange={(e) => setCustForm({ ...custForm, customerType: e.target.value })} className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+              <select value={custForm.customerType} onChange={(e) => setCustForm({ ...custForm, customerType: e.target.value, isCreditClient: e.target.value === 'Credit Client' })} className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                <option value="Credit Client">Credit Client</option>
                 <option value="Corporate">Corporate</option>
                 <option value="VIP Retail">VIP Retail</option>
                 <option value="Retail">Retail</option>
               </select>
               <input required placeholder="Phone (+251...)" value={custForm.phone} onChange={(e) => setCustForm({ ...custForm, phone: e.target.value })} className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
             </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input placeholder="TIN Number" value={custForm.tinNumber} onChange={(e) => setCustForm({ ...custForm, tinNumber: e.target.value })} className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+              <input placeholder="Contact Person" value={custForm.contactPerson} onChange={(e) => setCustForm({ ...custForm, contactPerson: e.target.value })} className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            </div>
             <input placeholder="Email" value={custForm.email} onChange={(e) => setCustForm({ ...custForm, email: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
             <input type="number" placeholder="Credit Limit (ETB)" value={custForm.creditLimit} onChange={(e) => setCustForm({ ...custForm, creditLimit: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowNewCust(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">{t('Cancel')}</button>
               <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">{t('Save Customer')}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {editProfile && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+          <form onSubmit={handleSaveProfile} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-lg space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Edit Client Profile · {editProfile.code}</h3>
+              <button type="button" onClick={() => setEditProfile(null)}><X className="w-4 h-4" /></button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] mb-1">Client Name *</label>
+                <input required value={profileForm.name} onChange={(e) => setProfileForm({ ...profileForm, name: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] mb-1">TIN Number</label>
+                <input value={profileForm.tinNumber} onChange={(e) => setProfileForm({ ...profileForm, tinNumber: e.target.value })} className="w-full px-3 py-2 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] mb-1">Contact Person</label>
+                <input value={profileForm.contactPerson} onChange={(e) => setProfileForm({ ...profileForm, contactPerson: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] mb-1">Contact Phone</label>
+                <input value={profileForm.phone} onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })} className="w-full px-3 py-2 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] mb-1">Email</label>
+                <input type="email" value={profileForm.email} onChange={(e) => setProfileForm({ ...profileForm, email: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] mb-1">Credit Limit (ETB)</label>
+                <input type="number" step="0.01" value={profileForm.creditLimit} onChange={(e) => setProfileForm({ ...profileForm, creditLimit: e.target.value })} className="w-full px-3 py-2 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#6B5E53] mb-1">Address</label>
+              <input value={profileForm.address} onChange={(e) => setProfileForm({ ...profileForm, address: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            </div>
+            <div className="flex gap-4 text-xs pt-1">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" checked={profileForm.isCreditClient} onChange={(e) => setProfileForm({ ...profileForm, isCreditClient: e.target.checked })} />
+                <span>Credit Client</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" checked={profileForm.portalEnabled} onChange={(e) => setProfileForm({ ...profileForm, portalEnabled: e.target.checked })} />
+                <span>Portal Enabled</span>
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditProfile(null)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">{t('Cancel')}</button>
+              <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">Save Profile</button>
             </div>
           </form>
         </div>

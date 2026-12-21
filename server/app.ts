@@ -3,35 +3,18 @@ import { initDatabase, IS_SERVERLESS } from './db.ts';
 import { coreRouter } from './routes_core.ts';
 import { opsRouter } from './routes_ops.ts';
 import { adminRouter } from './routes_admin.ts';
+import { creditRouter } from './routes_credit.ts';
 import {
   ensureCloudSqlReady,
+  getLastDbError,
   isCloudSqlConfigured,
+  isCloudSqlReady,
   pushErpSnapshotToCloudSql,
 } from '../src/db/cloudSync.ts';
+import { getDbConnectionDiagnostics } from '../src/db/index.ts';
 
-const ALLOWED_PORTAL_ORIGINS = new Set([
-  'https://fikir-bakeryerp.vercel.app',
-  'https://fikitbakery.com',
-  'https://www.fikitbakery.com',
-  'http://fikitbakery.com',
-  'http://www.fikitbakery.com',
-  'https://fikirbakery.com',
-  'https://www.fikirbakery.com',
-  'http://fikirbakery.com',
-  'http://www.fikirbakery.com',
-]);
-
-function isAllowedOrigin(origin?: string): boolean {
-  if (!origin) return false;
-  if (ALLOWED_PORTAL_ORIGINS.has(origin)) return true;
-  try {
-    const parsed = new URL(origin);
-    return parsed.protocol === 'https:' && parsed.hostname.endsWith('.vercel.app');
-  } catch {
-    return false;
-  }
-}
-
+// All API authentication uses explicit Bearer tokens (no ambient cookies),
+// so requests and logins are allowed from any origin, domain, or device.
 let initialized = false;
 function ensureLocalDbInitialized() {
   if (!initialized) {
@@ -48,26 +31,54 @@ export function createApiApp(): Express {
   app.use(express.json({ limit: '10mb' }));
 
   app.use('/api', (req, res, next) => {
-    const origin = req.headers.origin;
-    if (origin && isAllowedOrigin(origin)) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-      if (req.method === 'OPTIONS') {
-        res.status(204).end();
-        return;
-      }
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
     }
     next();
   });
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (req, res) => {
+    const dbDiag = getDbConnectionDiagnostics();
+    if (req.query.checkDb === '1' && isCloudSqlConfigured()) {
+      try {
+        await ensureCloudSqlReady();
+        res.json({
+          status: 'ok',
+          system: 'FIKIR Bakery & Pastry ERP',
+          runtime: IS_SERVERLESS ? 'serverless' : 'server',
+          cloudSql: true,
+          dbOk: true,
+          db: dbDiag,
+        });
+        return;
+      } catch (error) {
+        const last = getLastDbError();
+        res.status(503).json({
+          status: 'error',
+          system: 'FIKIR Bakery & Pastry ERP',
+          runtime: IS_SERVERLESS ? 'serverless' : 'server',
+          cloudSql: true,
+          dbOk: false,
+          db: dbDiag,
+          errorCode: last?.code || 'DB_ERROR',
+          error: error instanceof Error ? error.message : 'Database connection failed.',
+        });
+        return;
+      }
+    }
+
     res.json({
       status: 'ok',
       system: 'FIKIR Bakery & Pastry ERP',
       runtime: IS_SERVERLESS ? 'serverless' : 'server',
       cloudSql: isCloudSqlConfigured(),
+      cloudReady: isCloudSqlReady(),
+      db: dbDiag,
+      ...(getLastDbError() ? { lastDbErrorCode: getLastDbError()!.code } : {}),
     });
   });
 
@@ -82,7 +93,7 @@ export function createApiApp(): Express {
     }
 
     if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
-      const syncMirrors = /\/(users|branches|products|employees|pos|auth)/.test(req.path);
+      const syncMirrors = /\/(users|branches|products|employees|pos|auth|customers|credit-orders|client-portal)/.test(req.path);
       if (IS_SERVERLESS && isCloudSqlConfigured()) {
         const origJson = res.json.bind(res);
         const origSend = res.send.bind(res);
@@ -96,7 +107,7 @@ export function createApiApp(): Express {
         const flushSync = async () => {
           if (synced || res.statusCode >= 400) return;
           synced = true;
-          const actor = req.authUser?.username || 'api';
+          const actor = req.authUser?.username || req.clientProfile?.portal_username || 'api';
           try {
             await pushErpSnapshotToCloudSql(actor, syncMirrors);
           } catch {
@@ -117,7 +128,7 @@ export function createApiApp(): Express {
           return res;
         }) as typeof res.send;
       } else {
-        const actor = req.authUser?.username || 'api';
+        const actor = req.authUser?.username || req.clientProfile?.portal_username || 'api';
         res.on('finish', () => {
           if (res.statusCode < 400) {
             pushErpSnapshotToCloudSql(actor, syncMirrors).catch(() => {});
@@ -132,6 +143,7 @@ export function createApiApp(): Express {
   app.use('/api', coreRouter);
   app.use('/api', opsRouter);
   app.use('/api', adminRouter);
+  app.use('/api', creditRouter);
 
   return app;
 }

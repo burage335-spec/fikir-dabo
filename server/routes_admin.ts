@@ -19,6 +19,7 @@ import {
   inferRoleIdForEmployee,
   resetOperationalDataToZero,
 } from './db.ts';
+import { evaluatePasswordPolicy } from '../src/passwordPolicy.ts';
 import { requireAuth, requirePermission, logAudit, postJournalEntry } from './security.ts';
 import { pushErpSnapshotToCloudSql } from '../src/db/cloudSync.ts';
 
@@ -1155,8 +1156,9 @@ adminRouter.post('/users', requireAuth, requirePermission('users', 'create'), (r
   }
 
   const rawPassword = !password || autoGenerate ? generateSystemPassword() : String(password);
-  if (rawPassword.length < 6) {
-    res.status(400).json({ error: 'Password must be at least 6 characters.' });
+  const pwCheck = evaluatePasswordPolicy(rawPassword);
+  if (!pwCheck.valid) {
+    res.status(400).json({ error: pwCheck.error || 'Password does not meet security requirements.' });
     return;
   }
 
@@ -1234,8 +1236,13 @@ adminRouter.put('/users/:id', requireAuth, requirePermission('users', 'edit'), (
     res.status(400).json({ error: err.message?.includes('UNIQUE') ? 'That username or email is already assigned to another account.' : err.message });
     return;
   }
-  if (newPassword && String(newPassword).length >= 6) {
+  if (typeof newPassword === 'string' && newPassword.length > 0) {
     const pw = String(newPassword);
+    const pwCheck = evaluatePasswordPolicy(pw);
+    if (!pwCheck.valid) {
+      res.status(400).json({ error: pwCheck.error || 'Password does not meet security requirements.' });
+      return;
+    }
     db.prepare('UPDATE users SET password_hash = ?, credential_cipher = ?, is_temp_password = 1, password_changed_at = NULL WHERE id = ?').run(
       hashPassword(pw),
       encryptCredential(pw),

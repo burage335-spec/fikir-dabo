@@ -15,6 +15,7 @@ import {
   type FirestoreWorkspaceStatus,
 } from '../firebaseSync.ts';
 import { usePreferences } from '../i18n.tsx';
+import { evaluatePasswordPolicy } from '../passwordPolicy.ts';
 import { exportRowsToCSV, formatETB, NAV_GROUPS, type AuthUser } from '../types.ts';
 
 type Mode = 'branches' | 'users' | 'roles' | 'notifications' | 'settings' | 'it_admin' | 'backup_restore' | 'audit_logs';
@@ -185,6 +186,13 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
   const createUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(''); setOkMsg('');
+    if (uForm.password) {
+      const check = evaluatePasswordPolicy(uForm.password);
+      if (!check.valid) {
+        setError(check.error || 'Password does not meet security requirements.');
+        return;
+      }
+    }
     try {
       const created = await apiFetch<any>('/api/users', {
         method: 'POST',
@@ -415,6 +423,9 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
                   </h2>
                   <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B] mt-0.5">
                     {t('Email sign-in is disabled. Generate unique system usernames and random passwords for every user and employee, then download or copy their login sheet.')}
+                  </p>
+                  <p className="text-[11px] text-[#4A2C1D] dark:text-[#E5B966] mt-1 font-medium">
+                    {t('Password Policy: Min 8 characters · Uppercase (A-Z) · Lowercase (a-z) · Number (0-9) · Special (!@#$%&*-_?)')}
                   </p>
                 </div>
               </div>

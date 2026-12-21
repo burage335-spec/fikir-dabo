@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, ArrowRight, Languages, Moon, Sun, KeyRound, Eye, EyeOff } from 'lucide-react';
+import { Lock, ArrowRight, Languages, Moon, Sun, KeyRound, Eye, EyeOff, Building2 } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import type { AuthUser } from '../types.ts';
@@ -268,6 +268,16 @@ export function LoginScreen({ onLogin, portalOnly = false, externalError = '' }:
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>
+
+            <div className="mt-5 pt-4 border-t border-[#E8E2D9] dark:border-[#332720] text-center">
+              <a
+                href="/client-portal"
+                className="w-full py-2 px-4 bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#4A2C1D] dark:text-[#E5B966] text-xs font-medium rounded-lg transition-colors inline-flex items-center justify-center gap-2"
+              >
+                <Building2 className="w-3.5 h-3.5 text-[#B47B2B]" />
+                <span>{t('B2B Client Ordering Portal')}</span>
+              </a>
+            </div>
           </div>
         </div>
       </div>

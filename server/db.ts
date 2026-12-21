@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { evaluatePasswordPolicy } from '../src/passwordPolicy.ts';
 
 export const IS_SERVERLESS = Boolean(
   process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NETLIFY
@@ -44,12 +45,24 @@ export function importSnapshotBuffer(gzipBuf: Buffer): void {
   const tmpPath = `${DB_PATH}.restore.tmp`;
   fs.writeFileSync(tmpPath, raw);
   _db.close();
-  for (const suffix of ['-wal', '-shm']) {
-    if (fs.existsSync(DB_PATH + suffix)) {
-      fs.unlinkSync(DB_PATH + suffix);
+  try {
+    for (const suffix of ['-wal', '-shm']) {
+      if (fs.existsSync(DB_PATH + suffix)) {
+        fs.unlinkSync(DB_PATH + suffix);
+      }
     }
+    fs.renameSync(tmpPath, DB_PATH);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+    _db = new DatabaseSync(DB_PATH);
+    _db.exec('PRAGMA journal_mode = WAL;');
+    _db.exec('PRAGMA foreign_keys = ON;');
+    throw err;
   }
-  fs.renameSync(tmpPath, DB_PATH);
   _db = new DatabaseSync(DB_PATH);
   _db.exec('PRAGMA journal_mode = WAL;');
   _db.exec('PRAGMA foreign_keys = ON;');
@@ -118,14 +131,35 @@ export function decryptCredential(cipherText: string | null | undefined): string
   }
 }
 
-const SYSTEM_PASSWORD_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+const PASSWORD_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const PASSWORD_LOWER = 'abcdefghjkmnpqrstuvwxyz';
+const PASSWORD_DIGITS = '23456789';
+const PASSWORD_SPECIAL = '!@#$%&*-_?';
+const PASSWORD_ALL = PASSWORD_UPPER + PASSWORD_LOWER + PASSWORD_DIGITS + PASSWORD_SPECIAL;
 
-export function generateSystemPassword(): string {
-  let token = '';
-  for (let i = 0; i < 8; i++) {
-    token += SYSTEM_PASSWORD_CHARS[crypto.randomInt(0, SYSTEM_PASSWORD_CHARS.length)];
+export function generateSystemPassword(length = 10): string {
+  const targetLen = Math.max(8, length);
+  const chars: string[] = [
+    PASSWORD_UPPER[crypto.randomInt(0, PASSWORD_UPPER.length)],
+    PASSWORD_UPPER[crypto.randomInt(0, PASSWORD_UPPER.length)],
+    PASSWORD_LOWER[crypto.randomInt(0, PASSWORD_LOWER.length)],
+    PASSWORD_LOWER[crypto.randomInt(0, PASSWORD_LOWER.length)],
+    PASSWORD_LOWER[crypto.randomInt(0, PASSWORD_LOWER.length)],
+    PASSWORD_DIGITS[crypto.randomInt(0, PASSWORD_DIGITS.length)],
+    PASSWORD_DIGITS[crypto.randomInt(0, PASSWORD_DIGITS.length)],
+    PASSWORD_SPECIAL[crypto.randomInt(0, PASSWORD_SPECIAL.length)],
+  ];
+  while (chars.length < targetLen) {
+    chars.push(PASSWORD_ALL[crypto.randomInt(0, PASSWORD_ALL.length)]);
   }
-  return `Fkr-${token}`;
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+  const candidate = chars.join('');
+  return evaluatePasswordPolicy(candidate).valid ? candidate : generateSystemPassword(targetLen);
 }
 
 export function buildSystemUsername(fullName: string, excludeUserId?: number): string {
@@ -877,18 +911,83 @@ export function initDatabase() {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS client_portal_sessions (
+      token TEXT PRIMARY KEY,
+      customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+      ip_address TEXT,
+      user_agent TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS credit_orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_no TEXT NOT NULL UNIQUE,
+      customer_id INTEGER NOT NULL REFERENCES customers(id),
+      branch_id INTEGER REFERENCES branches(id),
+      delivery_date TEXT NOT NULL,
+      total_amount REAL NOT NULL DEFAULT 0,
+      paid_amount REAL NOT NULL DEFAULT 0,
+      delivery_status TEXT NOT NULL DEFAULT 'Pending',
+      payment_status TEXT NOT NULL DEFAULT 'Unpaid',
+      notes TEXT,
+      submitted_via TEXT NOT NULL DEFAULT 'Portal',
+      created_by_user_id INTEGER REFERENCES users(id),
+      delivered_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS credit_order_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL REFERENCES credit_orders(id) ON DELETE CASCADE,
+      product_id INTEGER NOT NULL REFERENCES products(id),
+      product_name TEXT NOT NULL,
+      unit TEXT NOT NULL,
+      qty REAL NOT NULL,
+      unit_price REAL NOT NULL,
+      line_total REAL NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS credit_order_payments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL REFERENCES credit_orders(id) ON DELETE CASCADE,
+      customer_id INTEGER NOT NULL REFERENCES customers(id),
+      amount REAL NOT NULL,
+      payment_method TEXT NOT NULL DEFAULT 'Bank Transfer',
+      payment_account_code TEXT NOT NULL DEFAULT '1010',
+      reference_no TEXT,
+      notes TEXT,
+      recorded_by_user_id INTEGER REFERENCES users(id),
+      recorded_by_name TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE INDEX IF NOT EXISTS idx_inv_prod ON inventory(product_id);
     CREATE INDEX IF NOT EXISTS idx_inv_exp ON inventory(expiry_date);
     CREATE INDEX IF NOT EXISTS idx_pos_date ON pos_transactions(created_at);
     CREATE INDEX IF NOT EXISTS idx_pos_z_date ON pos_z_reports(report_date, branch_id);
     CREATE INDEX IF NOT EXISTS idx_je_date ON journal_entries(entry_date);
     CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_logs(created_at);
+    CREATE INDEX IF NOT EXISTS idx_credit_orders_date ON credit_orders(delivery_date, delivery_status);
+    CREATE INDEX IF NOT EXISTS idx_credit_orders_cust ON credit_orders(customer_id);
   `);
 
   const userCols = (db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name);
   if (!userCols.includes('credential_cipher')) db.exec('ALTER TABLE users ADD COLUMN credential_cipher TEXT');
   if (!userCols.includes('is_temp_password')) db.exec('ALTER TABLE users ADD COLUMN is_temp_password INTEGER NOT NULL DEFAULT 1');
   if (!userCols.includes('password_changed_at')) db.exec('ALTER TABLE users ADD COLUMN password_changed_at TEXT');
+
+  const custCols = (db.prepare('PRAGMA table_info(customers)').all() as { name: string }[]).map((c) => c.name);
+  if (!custCols.includes('tin_number')) db.exec('ALTER TABLE customers ADD COLUMN tin_number TEXT');
+  if (!custCols.includes('contact_person')) db.exec('ALTER TABLE customers ADD COLUMN contact_person TEXT');
+  if (!custCols.includes('portal_username')) db.exec('ALTER TABLE customers ADD COLUMN portal_username TEXT');
+  if (!custCols.includes('portal_password_hash')) db.exec('ALTER TABLE customers ADD COLUMN portal_password_hash TEXT');
+  if (!custCols.includes('portal_credential_cipher')) db.exec('ALTER TABLE customers ADD COLUMN portal_credential_cipher TEXT');
+  if (!custCols.includes('portal_enabled')) db.exec('ALTER TABLE customers ADD COLUMN portal_enabled INTEGER NOT NULL DEFAULT 0');
+  if (!custCols.includes('is_credit_client')) db.exec('ALTER TABLE customers ADD COLUMN is_credit_client INTEGER NOT NULL DEFAULT 0');
+  if (!custCols.includes('profile_submitted_at')) db.exec('ALTER TABLE customers ADD COLUMN profile_submitted_at TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_portal_user ON customers(portal_username) WHERE portal_username IS NOT NULL');
 
   const notifCols = (db.prepare('PRAGMA table_info(notifications)').all() as { name: string }[]).map((c) => c.name);
   if (!notifCols.includes('target_role')) db.exec('ALTER TABLE notifications ADD COLUMN target_role TEXT');
@@ -1415,10 +1514,495 @@ export function initDatabase() {
     }
   }
 
+  // Enforce strong 8+ character password policy (uppercase, lowercase, numeric, special) and regenerate non-compliant / staff passwords
+  const policyMigrated = db.prepare("SELECT value FROM system_settings WHERE key = 'password_policy_v2_8char'").get() as { value: string } | undefined;
+  if (policyMigrated?.value !== '1') {
+    db.exec('BEGIN');
+    try {
+      const allUsers = db.prepare('SELECT id, username, credential_cipher FROM users ORDER BY id ASC').all() as Array<{
+        id: number;
+        username: string;
+        credential_cipher: string | null;
+      }>;
+      const updStmt = db.prepare(
+        'UPDATE users SET password_hash = ?, credential_cipher = ?, is_temp_password = 1, password_changed_at = NULL WHERE id = ?'
+      );
+      for (const u of allUsers) {
+        const currentPlain = decryptCredential(u.credential_cipher);
+        const passes = currentPlain ? evaluatePasswordPolicy(currentPlain).valid : false;
+        const isAnchor = u.username === 'owner' || u.username === 'developer';
+        if (!passes || !isAnchor) {
+          const freshPw = generateSystemPassword();
+          updStmt.run(hashPassword(freshPw), encryptCredential(freshPw), u.id);
+        }
+      }
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('password_policy_v2_8char', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Idempotent seed of the 6 requested Point of Sale (POS) stations and paired retail warehouses
+  const posStationsSeeded = db.prepare("SELECT value FROM system_settings WHERE key = 'pos_stations_6_v1'").get() as { value: string } | undefined;
+  if (posStationsSeeded?.value !== '1') {
+    const stations: Array<{ code: string; name: string; address: string; whCode: string; whName: string }> = [
+      {
+        code: 'POS-GILO',
+        name: 'Gilo Adebabay Point of Sale (POS)',
+        address: 'Gilo Adebabay, Gambella',
+        whCode: 'WH-POS-GILO',
+        whName: 'Gilo Adebabay POS Store',
+      },
+      {
+        code: 'POS-GOND',
+        name: 'Gonder Sefer Point of Sale (POS)',
+        address: 'Gonder Sefer, Gambella',
+        whCode: 'WH-POS-GOND',
+        whName: 'Gonder Sefer POS Store',
+      },
+      {
+        code: 'POS-NEWL',
+        name: 'Newland Point of Sale (POS)',
+        address: 'Newland, Gambella',
+        whCode: 'WH-POS-NEWL',
+        whName: 'Newland POS Store',
+      },
+      {
+        code: 'POS-METU',
+        name: 'Metu Adebabay Point of Sale (POS)',
+        address: 'Metu Adebabay, Gambella',
+        whCode: 'WH-POS-METU',
+        whName: 'Metu Adebabay POS Store',
+      },
+      {
+        code: 'POS-AYER',
+        name: 'Ayer Tena Point of Sale (POS)',
+        address: 'Ayer Tena, Gambella',
+        whCode: 'WH-POS-AYER',
+        whName: 'Ayer Tena POS Store',
+      },
+      {
+        code: 'POS-RRS',
+        name: 'RRS Point of Sale (POS)',
+        address: 'RRS, Gambella',
+        whCode: 'WH-POS-RRS',
+        whName: 'RRS POS Store',
+      },
+    ];
+
+    db.exec('BEGIN');
+    try {
+      const findBranch = db.prepare('SELECT id FROM branches WHERE UPPER(code) = UPPER(?) OR LOWER(name) = LOWER(?) LIMIT 1');
+      const insBranch = db.prepare('INSERT INTO branches (code, name, address, phone, manager_name, is_main, is_active) VALUES (?, ?, ?, ?, ?, 0, 1)');
+      const findWh = db.prepare('SELECT id FROM warehouses WHERE UPPER(code) = UPPER(?) OR (branch_id = ? AND type LIKE ?) LIMIT 1');
+      const insWh = db.prepare('INSERT INTO warehouses (branch_id, code, name, type, is_active) VALUES (?, ?, ?, ?, 1)');
+
+      for (const s of stations) {
+        let br = findBranch.get(s.code, s.name) as { id: number } | undefined;
+        let branchId = br?.id;
+        if (!branchId) {
+          const r = insBranch.run(s.code, s.name, s.address, '', '');
+          branchId = Number(r.lastInsertRowid);
+        }
+        const existingWh = findWh.get(s.whCode, branchId, '%Retail%') as { id: number } | undefined;
+        if (!existingWh) {
+          insWh.run(branchId, s.whCode, s.whName, 'Retail & Finished');
+        }
+      }
+
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('pos_stations_6_v1', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Idempotent seed of the 22 B2B Credit Clients with isolated client portal logins
+  const creditClientsSeeded = db.prepare("SELECT value FROM system_settings WHERE key = 'credit_clients_22_v1'").get() as { value: string } | undefined;
+  if (creditClientsSeeded?.value !== '1') {
+    const creditClients: Array<{ code: string; name: string; username: string }> = [
+      { code: 'CRED-001', name: 'Gambella University', username: 'gambella.univ' },
+      { code: 'CRED-002', name: 'Abnet Hotel', username: 'abnet.hotel' },
+      { code: 'CRED-003', name: 'Jinina Hotel', username: 'jinina.hotel' },
+      { code: 'CRED-004', name: 'Ejigayehu Hotel', username: 'ejigayehu.hotel' },
+      { code: 'CRED-005', name: 'Captain Hotel', username: 'captain.hotel' },
+      { code: 'CRED-006', name: 'Hana Cafe', username: 'hana.cafe' },
+      { code: 'CRED-007', name: 'Ghiwa Hotel', username: 'ghiwa.hotel' },
+      { code: 'CRED-008', name: 'Awili Cafe', username: 'awili.cafe' },
+      { code: 'CRED-009', name: 'Rosa Hotel', username: 'rosa.hotel' },
+      { code: 'CRED-010', name: 'Gebremedihin Cafe', username: 'gebremedihin.cafe' },
+      { code: 'CRED-011', name: 'Sami Hotel', username: 'sami.hotel' },
+      { code: 'CRED-012', name: 'Genet Cafe', username: 'genet.cafe' },
+      { code: 'CRED-013', name: 'Amada Hotel', username: 'amada.hotel' },
+      { code: 'CRED-014', name: 'Ergoye Hotel', username: 'ergoye.hotel' },
+      { code: 'CRED-015', name: 'Ayu Special Tibs Hotel', username: 'ayu.hotel' },
+      { code: 'CRED-016', name: 'Mantegbosh Hotel', username: 'mantegbosh.hotel' },
+      { code: 'CRED-017', name: 'Ehtimamachoch Hotel', username: 'ehtimamachoch.hotel' },
+      { code: 'CRED-018', name: 'Delina Hotel', username: 'delina.hotel' },
+      { code: 'CRED-019', name: 'Mekebo Hotel', username: 'mekebo.hotel' },
+      { code: 'CRED-020', name: 'Sami Restaurant / Tenaw', username: 'sami.tenaw' },
+      { code: 'CRED-021', name: 'Metadel Hotel', username: 'metadel.hotel' },
+      { code: 'CRED-022', name: 'Grand Hotel', username: 'grand.hotel' },
+    ];
+
+    db.exec('BEGIN');
+    try {
+      const findCust = db.prepare('SELECT id, portal_username, portal_credential_cipher FROM customers WHERE UPPER(code) = UPPER(?) OR LOWER(name) = LOWER(?) LIMIT 1');
+      const insCust = db.prepare(`
+        INSERT INTO customers (
+          code, name, customer_type, phone, email, address, credit_limit, balance, loyalty_points,
+          is_active, is_credit_client, portal_enabled, portal_username, portal_password_hash, portal_credential_cipher
+        ) VALUES (?, ?, 'Credit Client', '', NULL, 'Gambella', 50000, 0, 0, 1, 1, 1, ?, ?, ?)
+      `);
+      const updCust = db.prepare(`
+        UPDATE customers
+        SET customer_type = 'Credit Client',
+            is_credit_client = 1,
+            portal_enabled = 1,
+            portal_username = COALESCE(portal_username, ?),
+            portal_password_hash = COALESCE(portal_password_hash, ?),
+            portal_credential_cipher = COALESCE(portal_credential_cipher, ?)
+        WHERE id = ?
+      `);
+
+      for (const c of creditClients) {
+        const existing = findCust.get(c.code, c.name) as { id: number; portal_username: string | null; portal_credential_cipher: string | null } | undefined;
+        const tempPw = generateSystemPassword();
+        if (!existing) {
+          insCust.run(c.code, c.name, c.username, hashPassword(tempPw), encryptCredential(tempPw));
+        } else {
+          updCust.run(c.username, hashPassword(tempPw), encryptCredential(tempPw), existing.id);
+        }
+      }
+
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('credit_clients_22_v1', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Idempotent Head of Sales RBAC role & credit_orders permissions
+  const hosSeeded = db.prepare("SELECT value FROM system_settings WHERE key = 'head_of_sales_v1'").get() as { value: string } | undefined;
+  if (hosSeeded?.value !== '1') {
+    db.exec('BEGIN');
+    try {
+      let hosRole = db.prepare("SELECT id FROM roles WHERE slug = 'head_of_sales'").get() as { id: number } | undefined;
+      if (!hosRole) {
+        const r = db.prepare('INSERT INTO roles (slug, name, description, is_system) VALUES (?, ?, ?, 1)').run(
+          'head_of_sales',
+          'Head of Sales',
+          'Manages B2B credit clients, client profiles, credit orders, delivery status, payment status, and submitting collected payments'
+        );
+        hosRole = { id: Number(r.lastInsertRowid) };
+      }
+
+      const chkPerm = db.prepare('SELECT id FROM role_permissions WHERE role_id = ? AND module = ?');
+      const upsertPerm = db.prepare(`
+        INSERT INTO role_permissions (role_id, module, can_view, can_create, can_edit, can_approve, can_delete, can_export)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const setPerm = (roleId: number, mod: string, v: number, c: number, e: number, a: number, d: number, x: number) => {
+        if (chkPerm.get(roleId, mod)) {
+          db.prepare('UPDATE role_permissions SET can_view = ?, can_create = ?, can_edit = ?, can_approve = ?, can_delete = ?, can_export = ? WHERE role_id = ? AND module = ?').run(
+            v, c, e, a, d, x, roleId, mod
+          );
+        } else {
+          upsertPerm.run(roleId, mod, v, c, e, a, d, x);
+        }
+      };
+
+      // Head of Sales permissions
+      setPerm(hosRole.id, 'dashboard', 1, 0, 0, 0, 0, 1);
+      setPerm(hosRole.id, 'pos', 1, 1, 0, 0, 0, 1);
+      setPerm(hosRole.id, 'sales', 1, 1, 1, 0, 0, 1);
+      setPerm(hosRole.id, 'customers', 1, 1, 1, 1, 0, 1);
+      setPerm(hosRole.id, 'credit_orders', 1, 1, 1, 1, 0, 1);
+      setPerm(hosRole.id, 'production', 1, 0, 0, 0, 0, 0);
+      setPerm(hosRole.id, 'business_reports', 1, 0, 0, 0, 0, 1);
+      setPerm(hosRole.id, 'notifications', 1, 0, 0, 0, 0, 0);
+
+      // Grant credit_orders permissions to existing roles
+      const roleRows = db.prepare('SELECT id, slug FROM roles').all() as Array<{ id: number; slug: string }>;
+      for (const rr of roleRows) {
+        if (rr.slug === 'owner' || rr.slug === 'developer') setPerm(rr.id, 'credit_orders', 1, 1, 1, 1, 1, 1);
+        else if (rr.slug === 'general_manager') setPerm(rr.id, 'credit_orders', 1, 1, 1, 1, 0, 1);
+        else if (rr.slug === 'accountant') setPerm(rr.id, 'credit_orders', 1, 0, 1, 1, 0, 1);
+        else if (rr.slug === 'production_manager') setPerm(rr.id, 'credit_orders', 1, 0, 0, 0, 0, 1);
+        else if (rr.slug === 'supervisor') setPerm(rr.id, 'credit_orders', 1, 0, 1, 0, 0, 0);
+      }
+
+      // Assign Abebe Asradew (abebeasradew841) as Head of Sales
+      const abebeUser = db.prepare("SELECT id FROM users WHERE LOWER(username) = 'abebeasradew841' LIMIT 1").get() as { id: number } | undefined;
+      if (abebeUser) {
+        db.prepare('UPDATE users SET role_id = ?, is_active = 1 WHERE id = ?').run(hosRole.id, abebeUser.id);
+      }
+
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('head_of_sales_v1', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Idempotent migration: remove non-employee user access (keeping owner & developer admin anchors)
+  // and generate login accounts for managing positions from the real employee list with one shared password
+  const managersOnlyDone = db.prepare("SELECT value FROM system_settings WHERE key = 'managers_only_users_v1'").get() as { value: string } | undefined;
+  if (managersOnlyDone?.value !== '1') {
+    const SHARED_MANAGER_PASSWORD = process.env['DEFAULT_MANAGER_PASSWORD']?.trim() || 'Fikir@2026';
+    const targetManagers: Array<{
+      empCode: string;
+      username: string;
+      email: string;
+      roleSlug: string;
+    }> = [
+      { empCode: 'EMP-001', username: 'dese.goshu', email: 'dese.goshu@fikirbakery.et', roleSlug: 'general_manager' },
+      { empCode: 'EMP-035', username: 'mitiku.shume', email: 'mitiku.shume@fikirbakery.et', roleSlug: 'general_manager' },
+      { empCode: 'EMP-002', username: 'desta.tareqegn', email: 'desta.tareqegn@fikirbakery.et', roleSlug: 'supervisor' },
+      { empCode: 'EMP-036', username: 'zemene.fentaw', email: 'zemene.fentaw@fikirbakery.et', roleSlug: 'supervisor' },
+      { empCode: 'EMP-039', username: 'samuel.tadesse', email: 'samuel.tadesse@fikirbakery.et', roleSlug: 'supervisor' },
+      { empCode: 'EMP-037', username: 'abebe.asrade', email: 'abebe.asrade@fikirbakery.et', roleSlug: 'accountant' },
+      { empCode: 'EMP-038', username: 'eyerusalem.dereje', email: 'eyerusalem.dereje@fikirbakery.et', roleSlug: 'accountant' },
+    ];
+
+    db.exec('BEGIN');
+    try {
+      const keepUsernames = new Set<string>([
+        'owner',
+        'developer',
+        ...targetManagers.map((m) => m.username.toLowerCase()),
+      ]);
+
+      // Ensure accountant role can also create credit orders (for Abebe Asrade / EMP-037)
+      const accRole = db.prepare("SELECT id FROM roles WHERE slug = 'accountant'").get() as { id: number } | undefined;
+      if (accRole) {
+        const existingPerm = db.prepare("SELECT id FROM role_permissions WHERE role_id = ? AND module = 'credit_orders'").get(accRole.id) as { id: number } | undefined;
+        if (existingPerm) {
+          db.prepare("UPDATE role_permissions SET can_view = 1, can_create = 1, can_edit = 1, can_approve = 1, can_export = 1 WHERE id = ?").run(existingPerm.id);
+        } else {
+          db.prepare("INSERT INTO role_permissions (role_id, module, can_view, can_create, can_edit, can_approve, can_delete, can_export) VALUES (?, 'credit_orders', 1, 1, 1, 1, 0, 1)").run(accRole.id);
+        }
+      }
+
+      // Remove or revoke access for every user not on the employee list (except owner/developer Super Admin anchors)
+      const existingUsers = db.prepare('SELECT id, username, email FROM users').all() as Array<{ id: number; username: string; email: string }>;
+      const refTables: Array<[string, string]> = [
+        ['audit_logs', 'user_id'],
+        ['login_history', 'user_id'],
+        ['stock_movements', 'created_by'],
+        ['stock_transfers', 'created_by'],
+        ['stock_adjustments', 'created_by'],
+        ['stock_issue_orders', 'requested_by'],
+        ['stock_issue_orders', 'approved_by'],
+        ['purchase_orders', 'created_by'],
+        ['purchase_orders', 'approved_by'],
+        ['goods_received_notes', 'received_by'],
+        ['production_orders', 'created_by'],
+        ['kitchen_consumptions', 'created_by'],
+        ['pos_shifts', 'cashier_id'],
+        ['pos_transactions', 'cashier_id'],
+        ['journal_entries', 'created_by'],
+        ['expenses', 'created_by'],
+        ['expenses', 'approved_by'],
+        ['leave_requests', 'approved_by'],
+        ['payroll_runs', 'created_by'],
+        ['payroll_runs', 'approved_by'],
+        ['pos_z_reports', 'generated_by'],
+        ['maintenance_expenses', 'created_by'],
+        ['insurance_policies', 'created_by'],
+        ['credit_orders', 'created_by_user_id'],
+        ['credit_order_payments', 'recorded_by_user_id'],
+      ];
+
+      for (const u of existingUsers) {
+        const isAnchor = u.username.toLowerCase() === 'owner'
+          || u.username.toLowerCase() === 'developer'
+          || u.email.toLowerCase() === 'burage335@gmail.com';
+        if (isAnchor || keepUsernames.has(u.username.toLowerCase())) continue;
+
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+        db.prepare('DELETE FROM auth_handoffs WHERE user_id = ?').run(u.id);
+
+        let isReferenced = false;
+        for (const [tbl, col] of refTables) {
+          try {
+            const hit = db.prepare(`SELECT 1 as ok FROM ${tbl} WHERE ${col} = ? LIMIT 1`).get(u.id);
+            if (hit) {
+              isReferenced = true;
+              break;
+            }
+          } catch {
+            // ignore missing table/column
+          }
+        }
+
+        if (!isReferenced) {
+          db.prepare('DELETE FROM users WHERE id = ?').run(u.id);
+        } else {
+          const lockPw = generateSystemPassword();
+          db.prepare('UPDATE users SET is_active = 0, password_hash = ?, credential_cipher = NULL WHERE id = ?').run(hashPassword(lockPw), u.id);
+        }
+      }
+
+      // Create / update logins for the managing-position employees with the same shared password
+      const findRole = db.prepare('SELECT id FROM roles WHERE slug = ? LIMIT 1');
+      const findEmp = db.prepare('SELECT id, full_name, email, branch_id, department_id FROM employees WHERE emp_code = ? LIMIT 1');
+      const findUser = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1');
+      const sharedHash = hashPassword(SHARED_MANAGER_PASSWORD);
+      const sharedCipher = encryptCredential(SHARED_MANAGER_PASSWORD);
+      const fallbackBranch = (db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id || 1;
+
+      for (const m of targetManagers) {
+        const emp = findEmp.get(m.empCode) as { id: number; full_name: string; email: string | null; branch_id: number; department_id: number | null } | undefined;
+        const role = findRole.get(m.roleSlug) as { id: number } | undefined;
+        if (!emp || !role) continue;
+
+        const existingUser = findUser.get(m.username) as { id: number } | undefined;
+        const finalEmail = emp.email && emp.email.trim() ? emp.email.trim().toLowerCase() : m.email;
+        if (existingUser) {
+          db.prepare(`
+            UPDATE users
+            SET full_name = ?, email = ?, password_hash = ?, credential_cipher = ?,
+                is_temp_password = 1, password_changed_at = NULL, role_id = ?,
+                branch_id = ?, department_id = ?, is_active = 1
+            WHERE id = ?
+          `).run(
+            emp.full_name,
+            finalEmail,
+            sharedHash,
+            sharedCipher,
+            role.id,
+            emp.branch_id || fallbackBranch,
+            emp.department_id,
+            existingUser.id
+          );
+        } else {
+          db.prepare(`
+            INSERT INTO users (username, full_name, email, password_hash, credential_cipher, is_temp_password, role_id, branch_id, department_id, is_active)
+            VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, 1)
+          `).run(
+            m.username,
+            emp.full_name,
+            finalEmail,
+            sharedHash,
+            sharedCipher,
+            role.id,
+            emp.branch_id || fallbackBranch,
+            emp.department_id
+          );
+        }
+      }
+
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('managers_only_users_v1', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Idempotent migration: create POS / Cashier login access for cashier & salesperson employees across POS locations
+  // and ensure all 22 credit clients have active portal credentials
+  const cashierLoginsDone = db.prepare("SELECT value FROM system_settings WHERE key = 'cashier_pos_logins_v1'").get() as { value: string } | undefined;
+  if (cashierLoginsDone?.value !== '1') {
+    const SHARED_CASHIER_PASSWORD = process.env['DEFAULT_CASHIER_PASSWORD']?.trim() || 'Fikir@2026';
+    const cashierAssignments: Array<{
+      empCode: string;
+      username: string;
+      email: string;
+      branchCode: string;
+    }> = [
+      { empCode: 'EMP-040', username: 'rahmet.kedir', email: 'rahmet.kedir@fikirbakery.et', branchCode: 'POS-GILO' },
+      { empCode: 'EMP-041', username: 'rahel.wale', email: 'rahel.wale@fikirbakery.et', branchCode: 'POS-GOND' },
+      { empCode: 'EMP-042', username: 'burte.dereje', email: 'burte.dereje@fikirbakery.et', branchCode: 'POS-NEWL' },
+      { empCode: 'EMP-043', username: 'eyerus.dilnesa', email: 'eyerus.dilnesa@fikirbakery.et', branchCode: 'POS-METU' },
+      { empCode: 'EMP-044', username: 'zinet.ahmed', email: 'zinet.ahmed@fikirbakery.et', branchCode: 'POS-AYER' },
+      { empCode: 'EMP-045', username: 'emebet.tadesse', email: 'emebet.tadesse@fikirbakery.et', branchCode: 'POS-RRS' },
+      { empCode: 'EMP-046', username: 'jemila.abdurahman', email: 'jemila.abdurahman@fikirbakery.et', branchCode: 'FBP-GOND' },
+      { empCode: 'EMP-047', username: 'hana.abiye', email: 'hana.abiye@fikirbakery.et', branchCode: 'FBP-GILO' },
+      { empCode: 'EMP-048', username: 'sofia.jemal', email: 'sofia.jemal@fikirbakery.et', branchCode: 'BR-GAMB' },
+      { empCode: 'EMP-049', username: 'fenet.tolera', email: 'fenet.tolera@fikirbakery.et', branchCode: 'POS-GILO' },
+    ];
+
+    db.exec('BEGIN');
+    try {
+      const cashierRole = db.prepare("SELECT id FROM roles WHERE slug = 'pos_cashier' LIMIT 1").get() as { id: number } | undefined;
+      const findEmp = db.prepare('SELECT id, full_name, email, branch_id, department_id FROM employees WHERE emp_code = ? LIMIT 1');
+      const findBranch = db.prepare('SELECT id FROM branches WHERE UPPER(code) = UPPER(?) LIMIT 1');
+      const findUser = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1');
+      const fallbackBranch = (db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id || 1;
+      const sharedHash = hashPassword(SHARED_CASHIER_PASSWORD);
+      const sharedCipher = encryptCredential(SHARED_CASHIER_PASSWORD);
+
+      if (cashierRole) {
+        for (const c of cashierAssignments) {
+          const emp = findEmp.get(c.empCode) as { id: number; full_name: string; email: string | null; branch_id: number; department_id: number | null } | undefined;
+          if (!emp) continue;
+          const br = findBranch.get(c.branchCode) as { id: number } | undefined;
+          const targetBranchId = br?.id || emp.branch_id || fallbackBranch;
+          const finalEmail = emp.email && emp.email.trim() ? emp.email.trim().toLowerCase() : c.email;
+          const existing = findUser.get(c.username) as { id: number } | undefined;
+          if (existing) {
+            db.prepare(`
+              UPDATE users
+              SET full_name = ?, email = ?, password_hash = ?, credential_cipher = ?,
+                  is_temp_password = 1, password_changed_at = NULL, role_id = ?,
+                  branch_id = ?, department_id = ?, is_active = 1
+              WHERE id = ?
+            `).run(emp.full_name, finalEmail, sharedHash, sharedCipher, cashierRole.id, targetBranchId, emp.department_id, existing.id);
+          } else {
+            db.prepare(`
+              INSERT INTO users (username, full_name, email, password_hash, credential_cipher, is_temp_password, role_id, branch_id, department_id, is_active)
+              VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, 1)
+            `).run(c.username, emp.full_name, finalEmail, sharedHash, sharedCipher, cashierRole.id, targetBranchId, emp.department_id);
+          }
+        }
+      }
+
+      // Ensure every credit client has portal_enabled = 1 and valid encrypted password
+      const creditRows = db.prepare('SELECT id, name, portal_username, portal_password_hash, portal_credential_cipher FROM customers WHERE is_credit_client = 1').all() as Array<{
+        id: number;
+        name: string;
+        portal_username: string | null;
+        portal_password_hash: string | null;
+        portal_credential_cipher: string | null;
+      }>;
+      for (const cl of creditRows) {
+        let uName = cl.portal_username ? cl.portal_username.trim().toLowerCase() : '';
+        if (!uName) {
+          uName = cl.name.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').trim().split(/\s+/).slice(0, 2).join('.').slice(0, 22) || `client.${cl.id}`;
+        }
+        if (!cl.portal_password_hash || !cl.portal_credential_cipher) {
+          const freshPw = generateSystemPassword();
+          db.prepare('UPDATE customers SET portal_enabled = 1, portal_username = ?, portal_password_hash = ?, portal_credential_cipher = ? WHERE id = ?').run(
+            uName, hashPassword(freshPw), encryptCredential(freshPw), cl.id
+          );
+        } else {
+          db.prepare('UPDATE customers SET portal_enabled = 1, portal_username = ? WHERE id = ?').run(uName, cl.id);
+        }
+      }
+
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('cashier_pos_logins_v1', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
   const hasRemotePg = Boolean(
-    (process.env['SQL_HOST'] && process.env['SQL_USER'] && process.env['SQL_PASSWORD'] && process.env['SQL_DB_NAME']) ||
-    process.env['POSTGRES_URL'] ||
-    process.env['DATABASE_URL']
+    (process.env['SQL_HOST']?.trim() &&
+      process.env['SQL_USER']?.trim() &&
+      process.env['SQL_PASSWORD']?.trim() &&
+      process.env['SQL_DB_NAME']?.trim()) ||
+    process.env['POSTGRES_URL']?.trim() ||
+    process.env['DATABASE_URL']?.trim() ||
+    process.env['POSTGRES_PRISMA_URL']?.trim()
   );
   const zeroDone = db.prepare("SELECT value FROM system_settings WHERE key = 'trial_zero_reset_v1'").get() as { value: string } | undefined;
   if (IS_SERVERLESS && !hasRemotePg && zeroDone?.value !== '1') {
@@ -1441,6 +2025,10 @@ export function resetOperationalDataToZero(options?: { keepSessions?: boolean })
       DELETE FROM stock_transfers;
       DELETE FROM stock_movements;
       DELETE FROM inventory;
+      DELETE FROM credit_order_payments;
+      DELETE FROM credit_order_items;
+      DELETE FROM credit_orders;
+      DELETE FROM client_portal_sessions;
       DELETE FROM pos_transaction_items;
       DELETE FROM pos_transactions;
       DELETE FROM pos_z_reports;

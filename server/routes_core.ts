@@ -4,6 +4,8 @@ import { Router } from 'express';
 import { db, verifyPassword, hashPassword, encryptCredential } from './db.ts';
 import { createSession, createHandoffCode, consumeHandoffCode, loadUserById, requireAuth, requirePermission, logAudit, createNotification, postJournalEntry } from './security.ts';
 import { buildBilingualManualPdfBuffer } from './manualPdf.ts';
+import { evaluatePasswordPolicy } from '../src/passwordPolicy.ts';
+import { attachCustomerPortalMeta } from './routes_credit.ts';
 
 export const coreRouter = Router();
 
@@ -106,8 +108,9 @@ coreRouter.post('/auth/change-password', requireAuth, (req, res) => {
     res.status(400).json({ error: 'Last / current password is required.' });
     return;
   }
-  if (nextPass.length < 6) {
-    res.status(400).json({ error: 'New password must be at least 6 characters.' });
+  const pwCheck = evaluatePasswordPolicy(nextPass);
+  if (!pwCheck.valid) {
+    res.status(400).json({ error: pwCheck.error || 'Password does not meet complexity requirements.' });
     return;
   }
   if (nextPass === lastPass) {
@@ -1627,30 +1630,57 @@ coreRouter.post('/barcodes/generate', requireAuth, requirePermission('barcodes',
 });
 
 // ---------------- CUSTOMERS ----------------
-coreRouter.get('/customers', requireAuth, (_req, res) => {
+coreRouter.get('/customers', requireAuth, (req, res) => {
+  const user = req.authUser!;
+  const canViewPortalSecrets =
+    user.role_slug === 'owner' ||
+    user.role_slug === 'developer' ||
+    user.role_slug === 'general_manager' ||
+    user.role_slug === 'head_of_sales' ||
+    Boolean(user.permissions['customers']?.edit);
+
   const customers = db.prepare(`
     SELECT c.*,
            (SELECT COUNT(*) FROM pos_transactions t WHERE t.customer_id = c.id) as order_count,
-           (SELECT COALESCE(SUM(t.total_amount), 0) FROM pos_transactions t WHERE t.customer_id = c.id AND t.status = 'Completed') as lifetime_spend
+           (SELECT COALESCE(SUM(t.total_amount), 0) FROM pos_transactions t WHERE t.customer_id = c.id AND t.status = 'Completed') as lifetime_spend,
+           (SELECT COUNT(*) FROM credit_orders co WHERE co.customer_id = c.id AND co.delivery_status != 'Cancelled') as credit_order_count,
+           (SELECT COALESCE(SUM(MAX(0, co.total_amount - co.paid_amount)), 0) FROM credit_orders co WHERE co.customer_id = c.id AND co.delivery_status NOT IN ('Delivered', 'Cancelled')) as pending_orders_total,
+           (SELECT COALESCE(SUM(MAX(0, co.total_amount - co.paid_amount)), 0) FROM credit_orders co WHERE co.customer_id = c.id AND co.delivery_status != 'Cancelled') as unpaid_credit_total
     FROM customers c
-    ORDER BY c.id ASC
-  `).all();
-  res.json(customers);
+    ORDER BY c.is_credit_client DESC, c.id ASC
+  `).all() as any[];
+  res.json(attachCustomerPortalMeta(customers, canViewPortalSecrets));
 });
 
 coreRouter.post('/customers', requireAuth, requirePermission('customers', 'create'), (req, res) => {
-  const { name, customerType, phone, email, address, creditLimit } = req.body || {};
+  const { name, customerType, tinNumber, contactPerson, phone, email, address, creditLimit, isCreditClient } = req.body || {};
   if (!name || !phone) {
     res.status(400).json({ error: 'Customer name and phone are required.' });
     return;
   }
   const code = `CUST-${Math.floor(100 + Math.random() * 900)}`;
+  const creditFlag = isCreditClient || customerType === 'Credit Client' ? 1 : 0;
   const r = db.prepare(`
-    INSERT INTO customers (code, name, customer_type, phone, email, address, credit_limit)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(code, name.trim(), customerType || 'Retail', phone.trim(), email || null, address || null, Number(creditLimit || 0));
+    INSERT INTO customers (code, name, customer_type, tin_number, contact_person, phone, email, address, credit_limit, is_credit_client, portal_enabled, profile_submitted_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? IS NOT NULL AND ? != '' THEN datetime('now') ELSE NULL END)
+  `).run(
+    code,
+    name.trim(),
+    customerType || (creditFlag ? 'Credit Client' : 'Retail'),
+    tinNumber ? String(tinNumber).trim() : null,
+    contactPerson ? String(contactPerson).trim() : null,
+    phone.trim(),
+    email || null,
+    address || null,
+    Number(creditLimit || 0),
+    creditFlag,
+    creditFlag,
+    tinNumber ? String(tinNumber).trim() : null,
+    phone.trim()
+  );
   logAudit(req.authUser!, 'Customers', 'Created Customer', 'Customer', code, name);
-  res.json(db.prepare('SELECT * FROM customers WHERE id = ?').get(Number(r.lastInsertRowid)));
+  const created = db.prepare('SELECT * FROM customers WHERE id = ?').get(Number(r.lastInsertRowid)) as any;
+  res.json(attachCustomerPortalMeta([created], true)[0]);
 });
 
 coreRouter.post('/customers/:id/payment', requireAuth, requirePermission('customers', 'edit'), (req, res) => {

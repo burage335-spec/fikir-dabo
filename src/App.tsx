@@ -18,8 +18,11 @@ import {
 import { apiFetch, downloadProtectedFile, setAuthToken } from './api.ts';
 import { signOutFirebase } from './firebaseSync.ts';
 import { usePreferences } from './i18n.tsx';
+import { evaluatePasswordPolicy } from './passwordPolicy.ts';
 import { hasModuleAccess, NAV_GROUPS, type AuthUser, type PageId } from './types.ts';
 import { LoginScreen } from './components/LoginScreen.tsx';
+import { ClientPortalView } from './components/ClientPortalView.tsx';
+import { CreditOrdersView } from './components/CreditOrdersView.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
 import { PosWorkspace } from './components/PosWorkspace.tsx';
 import { SalesAndCustomersView } from './components/SalesAndCustomersView.tsx';
@@ -49,6 +52,12 @@ export default function App() {
   const [handoffError, setHandoffError] = useState('');
   const [downloadingManual, setDownloadingManual] = useState(false);
 
+  const isClientPortal =
+    typeof window !== 'undefined' &&
+    (window.location.pathname === '/client-portal' ||
+      window.location.pathname === '/client-portal/' ||
+      new URLSearchParams(window.location.search).get('portal') === 'client');
+
   const isLoginPortal =
     typeof window !== 'undefined' &&
     (window.location.pathname === '/login' ||
@@ -56,7 +65,7 @@ export default function App() {
       new URLSearchParams(window.location.search).get('portal') === 'login');
 
   useEffect(() => {
-    if (isLoginPortal || typeof window === 'undefined') return;
+    if (isClientPortal || isLoginPortal || typeof window === 'undefined') return;
     const url = new URL(window.location.href);
     const code = url.searchParams.get('handoff');
     if (!code) return;
@@ -78,7 +87,7 @@ export default function App() {
         setHandoffError(err?.message || 'Portal sign-in link expired. Please sign in again.');
       })
       .finally(() => setHandoffLoading(false));
-  }, [isLoginPortal]);
+  }, [isClientPortal, isLoginPortal]);
 
   const refreshNotifications = async () => {
     try {
@@ -154,8 +163,9 @@ export default function App() {
       setPwErr(t('Last / current password is required.'));
       return;
     }
-    if (pwForm.newPassword.length < 6) {
-      setPwErr(t('New password must be at least 6 characters.'));
+    const policy = evaluatePasswordPolicy(pwForm.newPassword);
+    if (!policy.valid) {
+      setPwErr(t(policy.error || 'Password does not meet complexity requirements.'));
       return;
     }
     if (pwForm.newPassword === pwForm.currentPassword) {
@@ -190,6 +200,10 @@ export default function App() {
       setPwErr(err.message);
     }
   };
+
+  if (isClientPortal) {
+    return <ClientPortalView />;
+  }
 
   if (handoffLoading) {
     return (
@@ -241,6 +255,8 @@ export default function App() {
         return <DashboardView onNavigate={setActivePage} userName={user.full_name} />;
       case 'pos':
         return <PosWorkspace user={user} />;
+      case 'credit_orders':
+        return <CreditOrdersView user={user} />;
       case 'sales':
       case 'customers':
         return <SalesAndCustomersView mode={activePage} user={user} />;
@@ -688,23 +704,42 @@ export default function App() {
               />
             </div>
             <div>
-              <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('New Password (min 6 characters)')}</label>
+              <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('New Password (min 8 characters)')}</label>
               <input
                 type="password"
                 required
-                minLength={6}
-                placeholder={t('New Password (min 6 characters)')}
+                minLength={8}
+                placeholder={t('New Password (min 8 characters)')}
                 value={pwForm.newPassword}
                 onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
                 className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#3A2C24] rounded-lg"
               />
+              {(() => {
+                const st = evaluatePasswordPolicy(pwForm.newPassword);
+                const rules = [
+                  { ok: st.minLength, label: t('Minimum 8 characters') },
+                  { ok: st.hasUppercase, label: t('Uppercase letter (A-Z)') },
+                  { ok: st.hasLowercase, label: t('Lowercase letter (a-z)') },
+                  { ok: st.hasNumeric, label: t('Numeric digit (0-9)') },
+                  { ok: st.hasSpecial, label: t('Special character (!@#$%&*-_?)') },
+                ];
+                return (
+                  <div className="mt-2 grid grid-cols-1 gap-1 text-[11px]">
+                    {rules.map((r) => (
+                      <div key={r.label} className={r.ok ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#6B5E53] dark:text-[#B5A89B]'}>
+                        {r.ok ? '✓' : '○'} {r.label}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
             <div>
               <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Confirm New Password')}</label>
               <input
                 type="password"
                 required
-                minLength={6}
+                minLength={8}
                 placeholder={t('Confirm New Password')}
                 value={pwForm.confirmPassword}
                 onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
