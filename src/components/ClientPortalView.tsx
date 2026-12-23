@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { usePreferences } from '../i18n.tsx';
 import { formatETB } from '../types.ts';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 interface ClientProfile {
   id: number;
@@ -413,6 +414,7 @@ export function ClientPortalView() {
             >
               {theme === 'dark' ? <Sun className="w-4 h-4 text-[#D9A441]" /> : <Moon className="w-4 h-4 text-[#4A2C1D]" />}
             </button>
+            <PWAInstallButton variant="login" />
             <a
               href="/"
               className="px-3 py-1.5 text-xs font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1.5"
@@ -530,6 +532,7 @@ export function ClientPortalView() {
             >
               {theme === 'dark' ? <Sun className="w-4 h-4 text-[#D9A441]" /> : <Moon className="w-4 h-4 text-[#4A2C1D]" />}
             </button>
+            <PWAInstallButton variant="header" />
             <a
               href="/"
               className="hidden sm:inline-flex px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg items-center gap-1.5"
@@ -556,7 +559,7 @@ export function ClientPortalView() {
               {formatETB(client.total_ordered ?? orders.filter((o) => o.delivery_status !== 'Cancelled').reduce((s, o) => s + Number(o.total_amount || 0), 0))}
             </div>
             <div className="text-[10px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5 font-mono-num">
-              Limit: {formatETB(client.credit_limit)}
+              Limit: {Number(client.credit_limit || 0) > 0 ? formatETB(client.credit_limit) : 'No Limit'}
             </div>
           </div>
           <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
@@ -580,7 +583,9 @@ export function ClientPortalView() {
           <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
             <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">Available Credit</div>
             <div className="font-mono-num text-base font-bold text-[#4A2C1D] dark:text-[#D9A441] mt-1">
-              {formatETB(client.available_credit ?? Math.max(0, client.credit_limit - client.balance))}
+              {Number(client.credit_limit || 0) > 0
+                ? formatETB(client.available_credit ?? Math.max(0, client.credit_limit - client.balance))
+                : 'No Limit'}
             </div>
             <div className="text-[10px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5 font-mono-num">
               Pending: {formatETB(client.pending_order_total || 0)}

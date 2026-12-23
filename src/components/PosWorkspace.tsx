@@ -21,6 +21,7 @@ interface CartItem {
   unit: string;
   unitPrice: number;
   taxRate: number;
+  taxInclusive: boolean;
   qty: number;
   isWeightBased: boolean;
   maxStock: number;
@@ -142,6 +143,7 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
           unit: prod.unit,
           unitPrice: prod.selling_price,
           taxRate: prod.tax_rate,
+          taxInclusive: Boolean(prod.tax_inclusive),
           qty: qtyToAdd,
           isWeightBased: Boolean(prod.is_weight_based),
           maxStock: prod.branch_stock,
@@ -187,9 +189,20 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
     }
   };
 
-  const subtotal = cart.reduce((s, i) => s + i.qty * i.unitPrice, 0);
-  const taxTotal = cart.reduce((s, i) => s + (i.qty * i.unitPrice * i.taxRate) / 100, 0);
-  const grandTotal = Math.max(0, subtotal - discountAmount + taxTotal);
+  const calcCartLine = (i: CartItem) => {
+    const gross = i.qty * i.unitPrice;
+    if (i.taxInclusive && i.taxRate > 0) {
+      const net = Number((gross / (1 + i.taxRate / 100)).toFixed(2));
+      const tax = Number((gross - net).toFixed(2));
+      return { net, tax, total: Number(gross.toFixed(2)) };
+    }
+    const net = gross;
+    const tax = Number(((net * i.taxRate) / 100).toFixed(2));
+    return { net, tax, total: Number((net + tax).toFixed(2)) };
+  };
+  const subtotal = Number(cart.reduce((s, i) => s + calcCartLine(i).net, 0).toFixed(2));
+  const taxTotal = Number(cart.reduce((s, i) => s + calcCartLine(i).tax, 0).toFixed(2));
+  const grandTotal = Number(Math.max(0, subtotal - discountAmount + taxTotal).toFixed(2));
 
   const activeBranchName =
     branches.find((b) => b.id === branchId)?.name || user.branch_name || 'FBP Gonder Sefer';
@@ -295,14 +308,13 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
           totalAmount: grandTotal,
           splitDetails: paymentMethod === 'Split' ? { cash: splitCash, digital: splitDigital } : null,
           items: cart.map((i) => {
-            const lineNet = i.qty * i.unitPrice;
-            const lineTax = (lineNet * i.taxRate) / 100;
+            const line = calcCartLine(i);
             return {
               name: i.name,
               qty: i.qty,
               unit: i.unit,
               unitPrice: i.unitPrice,
-              lineTotal: Number((lineNet + lineTax).toFixed(2)),
+              lineTotal: line.total,
             };
           }),
         }
@@ -526,11 +538,13 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
                       {p.code} · {p.branch_stock} {p.unit}
                     </div>
                   </div>
-                  <div className="mt-2 pt-2 border-t border-[#F4EFE8] dark:border-[#2A201A] flex items-center justify-between">
+                  <div className="mt-2 pt-2 border-t border-[#F4EFE8] dark:border-[#2A201A] flex items-center justify-between gap-1">
                     <span className="font-mono-num text-sm font-semibold text-[#4A2C1D] dark:text-[#E5B966]">
                       {p.selling_price.toLocaleString()} ETB
                     </span>
-                    <span className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">/{p.unit}</span>
+                    <span className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                      /{p.unit}{Number(p.tax_rate || 0) === 0 ? ` · ${t('VAT free')}` : p.tax_inclusive ? ` · ${t('VAT incl.')}` : ` · +${p.tax_rate}% VAT`}
+                    </span>
                   </div>
                 </div>
               </button>

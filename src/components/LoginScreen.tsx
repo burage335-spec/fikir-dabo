@@ -3,6 +3,7 @@ import { Lock, ArrowRight, Languages, Moon, Sun, KeyRound, Eye, EyeOff, Building
 import { apiFetch, setAuthToken } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import type { AuthUser } from '../types.ts';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 interface LoginScreenProps {
   onLogin: (user: AuthUser) => void;
@@ -195,6 +196,8 @@ export function LoginScreen({ onLogin, portalOnly = false, externalError = '' }:
                 </>
               )}
             </button>
+
+            <PWAInstallButton variant="login" />
           </div>
 
           <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-8">

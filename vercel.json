@@ -1,16 +1,20 @@
 {
   "functions": {
-    "api/[...all].ts": {
+    "api/index.ts": {
       "includeFiles": "public/FIKIR-ERP-User-Manual-EN-AM.pdf"
     }
   },
   "rewrites": [
     {
+      "source": "/api/((?!index(?:/|$)).*)",
+      "destination": "/api/index?__fikir_api_path=$1"
+    },
+    {
       "source": "/login",
       "destination": "/index.html"
     },
     {
-      "source": "/((?!api/|assets/|src/|FIKIR-).*)",
+      "source": "/((?!api(?:/|$)|assets/|src/|FIKIR-|manifest\\.webmanifest|sw\\.js|registerSW\\.js|workbox-|icon\\.svg|pwa-|apple-touch-icon).*)",
       "destination": "/index.html"
     }
   ]

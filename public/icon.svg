@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="FIKIR Bakery & Pastry ERP">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3B2316" />
+      <stop offset="100%" stop-color="#1C1410" />
+    </linearGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E5B966" />
+      <stop offset="100%" stop-color="#B47B2B" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="url(#bg)" />
+  <circle cx="256" cy="256" r="184" fill="none" stroke="url(#gold)" stroke-width="10" opacity="0.92" />
+  <circle cx="256" cy="256" r="164" fill="none" stroke="url(#gold)" stroke-width="2.5" opacity="0.45" />
+  <path d="M188 156h156v42H238v48h88v40h-88v78h-50V156z" fill="url(#gold)" />
+  <path d="M312 318c12-12 24-12 36 0 12 12 12 24 0 36-12-12-24-12-36 0-12-12-12-24 0-36z" fill="url(#gold)" opacity="0.85" />
+</svg>

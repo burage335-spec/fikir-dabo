@@ -343,6 +343,7 @@ export function initDatabase() {
       cost_price REAL NOT NULL DEFAULT 0,
       selling_price REAL NOT NULL DEFAULT 0,
       tax_rate REAL NOT NULL DEFAULT 15,
+      tax_inclusive INTEGER NOT NULL DEFAULT 0,
       reorder_level REAL NOT NULL DEFAULT 10,
       is_weight_based INTEGER NOT NULL DEFAULT 0,
       track_expiry INTEGER NOT NULL DEFAULT 1,
@@ -1000,6 +1001,9 @@ export function initDatabase() {
 
   const posZCols = (db.prepare('PRAGMA table_info(pos_z_reports)').all() as { name: string }[]).map((c) => c.name);
   if (!posZCols.includes('cashier_employee_id')) db.exec('ALTER TABLE pos_z_reports ADD COLUMN cashier_employee_id INTEGER REFERENCES employees(id)');
+
+  const productCols = (db.prepare('PRAGMA table_info(products)').all() as { name: string }[]).map((c) => c.name);
+  if (!productCols.includes('tax_inclusive')) db.exec('ALTER TABLE products ADD COLUMN tax_inclusive INTEGER NOT NULL DEFAULT 0');
 
   const branchCount = (db.prepare('SELECT COUNT(*) as c FROM branches').get() as { c: number }).c;
   if (branchCount === 0) {
@@ -1995,6 +1999,374 @@ export function initDatabase() {
     }
   }
 
+  // Idempotent migration: add Wondimu Befkadu as General Manager (employee record + login access)
+  const wondimuSeeded = db.prepare("SELECT value FROM system_settings WHERE key = 'wondimu_gm_v1'").get() as { value: string } | undefined;
+  if (wondimuSeeded?.value !== '1') {
+    const tempPassword = process.env['DEFAULT_MANAGER_PASSWORD']?.trim() || 'Fikir@2026';
+    db.exec('BEGIN');
+    try {
+      const gmRole = db.prepare("SELECT id FROM roles WHERE slug = 'general_manager' LIMIT 1").get() as { id: number } | undefined;
+      const defaultBranch = (db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id || 1;
+      const defaultDept = (db.prepare("SELECT id FROM departments WHERE code = 'DEPT-BFM' LIMIT 1").get() as { id: number } | undefined)?.id
+        || (db.prepare('SELECT id FROM departments ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id
+        || 1;
+
+      const existingEmp = db.prepare("SELECT id, branch_id, department_id FROM employees WHERE LOWER(full_name) = 'wondimu befkadu' OR emp_code = 'EMP-078' LIMIT 1").get() as { id: number; branch_id: number; department_id: number } | undefined;
+      const branchId = existingEmp?.branch_id || defaultBranch;
+      const deptId = existingEmp?.department_id || defaultDept;
+
+      if (!existingEmp) {
+        db.prepare(`
+          INSERT INTO employees (
+            emp_code, full_name, phone, email, department_id, branch_id,
+            position, hire_date, contract_type, basic_salary, leave_balance, status
+          ) VALUES ('EMP-078', 'Wondimu Befkadu', '', 'wondimu.befkadu@fikirbakery.et', ?, ?, 'General Manager', ?, 'Permanent', 0, 18, 'Active')
+        `).run(deptId, branchId, new Date().toISOString().slice(0, 10));
+      }
+
+      if (gmRole) {
+        const existingUser = db.prepare("SELECT id FROM users WHERE LOWER(username) = 'wondimu.befkadu' OR LOWER(email) = 'wondimu.befkadu@fikirbakery.et' LIMIT 1").get() as { id: number } | undefined;
+        const pwHash = hashPassword(tempPassword);
+        const pwCipher = encryptCredential(tempPassword);
+        if (existingUser) {
+          db.prepare(`
+            UPDATE users
+            SET full_name = 'Wondimu Befkadu', role_id = ?, branch_id = ?, department_id = ?,
+                password_hash = ?, credential_cipher = ?, is_temp_password = 1, is_active = 1
+            WHERE id = ?
+          `).run(gmRole.id, branchId, deptId, pwHash, pwCipher, existingUser.id);
+        } else {
+          db.prepare(`
+            INSERT INTO users (username, full_name, email, password_hash, credential_cipher, is_temp_password, role_id, branch_id, department_id, is_active)
+            VALUES ('wondimu.befkadu', 'Wondimu Befkadu', 'wondimu.befkadu@fikirbakery.et', ?, ?, 1, ?, ?, ?, 1)
+          `).run(pwHash, pwCipher, gmRole.id, branchId, deptId);
+        }
+      }
+
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('wondimu_gm_v1', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Idempotent migration: add 17 finished bread handover items (VAT-inclusive POS prices)
+  const breadHandoverSeeded = db.prepare("SELECT value FROM system_settings WHERE key = 'bread_handover_pos_items_v1'").get() as { value: string } | undefined;
+  if (breadHandoverSeeded?.value !== '1') {
+    db.exec('BEGIN');
+    try {
+      db.prepare(`
+        INSERT INTO categories (name, type, description)
+        VALUES ('Bread Products', 'Finished Good', 'White bread, brown bread, whole wheat bread, French baguette, burger & hot dog buns')
+        ON CONFLICT(name) DO UPDATE SET type = 'Finished Good'
+      `).run();
+      const breadCat = db.prepare("SELECT id FROM categories WHERE name = 'Bread Products' LIMIT 1").get() as { id: number } | undefined;
+      const breadCatId = breadCat?.id || (db.prepare("SELECT id FROM categories WHERE type = 'Finished Good' ORDER BY id ASC LIMIT 1").get() as { id: number } | undefined)?.id || 1;
+
+      const findProd = db.prepare('SELECT id FROM products WHERE code = ? OR name = ? LIMIT 1');
+      const insProd = db.prepare(`
+        INSERT INTO products (
+          code, barcode, barcode_format, name, category_id, product_type, unit,
+          cost_price, selling_price, tax_rate, tax_inclusive, reorder_level,
+          is_weight_based, track_expiry, image_url, is_active
+        ) VALUES (?, ?, 'EAN13', ?, ?, 'Finished Good', ?, 0, ?, 0, 0, ?, 0, 1, ?, 1)
+      `);
+      const updProd = db.prepare(`
+        UPDATE products
+        SET category_id = ?, product_type = 'Finished Good', unit = ?,
+            selling_price = ?, tax_rate = 0, tax_inclusive = 0,
+            image_url = COALESCE(image_url, ?), is_active = 1
+        WHERE id = ?
+      `);
+      const chkBarcode = db.prepare('SELECT id FROM barcodes WHERE barcode_value = ?');
+      const insBarcode = db.prepare('INSERT INTO barcodes (product_id, barcode_value, format, batch_number) VALUES (?, ?, ?, ?)');
+      const chkImg = db.prepare('SELECT id FROM product_images WHERE product_id = ? LIMIT 1');
+      const insImg = db.prepare('INSERT INTO product_images (product_id, image_url, caption, is_primary) VALUES (?, ?, ?, 1)');
+
+      for (const item of BREAD_HANDOVER_ITEMS_17) {
+        const existing = findProd.get(item.code, item.name) as { id: number } | undefined;
+        let prodId: number;
+        if (existing) {
+          prodId = existing.id;
+          updProd.run(breadCatId, item.unit, item.sellingPrice, item.imageUrl, prodId);
+        } else {
+          const res = insProd.run(
+            item.code,
+            item.barcode,
+            item.name,
+            breadCatId,
+            item.unit,
+            item.sellingPrice,
+            item.reorderLevel,
+            item.imageUrl
+          );
+          prodId = Number(res.lastInsertRowid);
+        }
+        if (!chkBarcode.get(item.barcode)) {
+          insBarcode.run(prodId, item.barcode, 'EAN13', 'HANDOVER-2026');
+        }
+        if (!chkImg.get(prodId)) {
+          insImg.run(prodId, item.imageUrl, `${item.name} (${item.amharic})`);
+        }
+      }
+
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('bread_handover_pos_items_v1', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Idempotent migration: mark 17 bread handover items as VAT-exempt (0%) and add 21 cake handover items (+15% VAT on top)
+  const cakesSeeded = db.prepare("SELECT value FROM system_settings WHERE key = 'bread_exempt_and_cakes_v1'").get() as { value: string } | undefined;
+  if (cakesSeeded?.value !== '1') {
+    db.exec('BEGIN');
+    try {
+      // Ensure previous 17 bread handover items are free of VAT
+      db.prepare("UPDATE products SET tax_rate = 0, tax_inclusive = 0 WHERE code LIKE 'BRD-%'").run();
+
+      // Ensure finished-good categories exist
+      const ensureCat = db.prepare(`
+        INSERT INTO categories (name, type, description)
+        VALUES (?, 'Finished Good', ?)
+        ON CONFLICT(name) DO UPDATE SET type = 'Finished Good'
+      `);
+      ensureCat.run('Cakes', 'Vanilla cake, chocolate cake, Black Forest cake, cheesecake, Swiss roll, cupcakes & muffins');
+      ensureCat.run('Pastries', 'Croissants, chocolate croissants, doughnuts, cream rolls, baklava, cinnamon rolls & Danish pastry');
+      ensureCat.run('Cookies & Biscuits', 'Assorted cookies, piped butter cookies & crisp shortbread biscuits');
+      ensureCat.run('Fast Food & Snacks', 'Meat pie, vegetable pie, chicken sandwich, freshly baked pizza & crispy samosa');
+
+      const catMap = new Map<string, number>();
+      const allCats = db.prepare('SELECT id, name FROM categories').all() as { id: number; name: string }[];
+      for (const c of allCats) catMap.set(c.name, c.id);
+      const fallbackCatId = catMap.get('Cakes') || allCats[0]?.id || 1;
+
+      const findProd = db.prepare('SELECT id FROM products WHERE code = ? OR name = ? LIMIT 1');
+      const insProd = db.prepare(`
+        INSERT INTO products (
+          code, barcode, barcode_format, name, category_id, product_type, unit,
+          cost_price, selling_price, tax_rate, tax_inclusive, reorder_level,
+          is_weight_based, track_expiry, image_url, is_active
+        ) VALUES (?, ?, 'EAN13', ?, ?, 'Finished Good', ?, 0, ?, 15, 0, ?, 0, 1, ?, 1)
+      `);
+      const updProd = db.prepare(`
+        UPDATE products
+        SET category_id = ?, product_type = 'Finished Good', unit = ?,
+            selling_price = ?, tax_rate = 15, tax_inclusive = 0,
+            image_url = COALESCE(image_url, ?), is_active = 1
+        WHERE id = ?
+      `);
+      const chkBarcode = db.prepare('SELECT id FROM barcodes WHERE barcode_value = ?');
+      const insBarcode = db.prepare('INSERT INTO barcodes (product_id, barcode_value, format, batch_number) VALUES (?, ?, ?, ?)');
+      const chkImg = db.prepare('SELECT id FROM product_images WHERE product_id = ? LIMIT 1');
+      const insImg = db.prepare('INSERT INTO product_images (product_id, image_url, caption, is_primary) VALUES (?, ?, ?, 1)');
+
+      for (const item of CAKE_HANDOVER_ITEMS_21) {
+        const catId = catMap.get(item.categoryKey) || fallbackCatId;
+        const existing = findProd.get(item.code, item.name) as { id: number } | undefined;
+        let prodId: number;
+        if (existing) {
+          prodId = existing.id;
+          updProd.run(catId, item.unit, item.sellingPrice, item.imageUrl, prodId);
+        } else {
+          const res = insProd.run(
+            item.code,
+            item.barcode,
+            item.name,
+            catId,
+            item.unit,
+            item.sellingPrice,
+            item.reorderLevel,
+            item.imageUrl
+          );
+          prodId = Number(res.lastInsertRowid);
+        }
+        if (!chkBarcode.get(item.barcode)) {
+          insBarcode.run(prodId, item.barcode, 'EAN13', 'CAKE-HANDOVER-2026');
+        }
+        if (!chkImg.get(prodId)) {
+          insImg.run(prodId, item.imageUrl, `${item.name} (${item.amharic})`);
+        }
+      }
+
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('bread_exempt_and_cakes_v1', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Idempotent migration: remove placeholder Finished Goods and keep only the user-provided BRD-* and CAK-* lists active
+  const cleanedFg = db.prepare("SELECT value FROM system_settings WHERE key = 'remove_placeholder_fg_v1'").get() as { value: string } | undefined;
+  if (cleanedFg?.value !== '1') {
+    db.exec('BEGIN');
+    try {
+      const others = db.prepare(`
+        SELECT id FROM products
+        WHERE product_type = 'Finished Good'
+          AND code NOT LIKE 'BRD-%'
+          AND code NOT LIKE 'CAK-%'
+      `).all() as { id: number }[];
+
+      const countRefs = (id: number) =>
+        (db.prepare('SELECT COUNT(*) as c FROM inventory WHERE product_id = ?').get(id) as { c: number }).c +
+        (db.prepare('SELECT COUNT(*) as c FROM stock_movements WHERE product_id = ?').get(id) as { c: number }).c +
+        (db.prepare('SELECT COUNT(*) as c FROM stock_transfers WHERE product_id = ?').get(id) as { c: number }).c +
+        (db.prepare('SELECT COUNT(*) as c FROM stock_adjustments WHERE product_id = ?').get(id) as { c: number }).c +
+        (db.prepare('SELECT COUNT(*) as c FROM stock_issue_items WHERE product_id = ?').get(id) as { c: number }).c +
+        (db.prepare('SELECT COUNT(*) as c FROM purchase_order_items WHERE product_id = ?').get(id) as { c: number }).c +
+        (db.prepare('SELECT COUNT(*) as c FROM recipes WHERE product_id = ?').get(id) as { c: number }).c +
+        (db.prepare('SELECT COUNT(*) as c FROM recipe_ingredients WHERE ingredient_product_id = ?').get(id) as { c: number }).c +
+        (db.prepare('SELECT COUNT(*) as c FROM production_orders WHERE product_id = ?').get(id) as { c: number }).c +
+        (db.prepare('SELECT COUNT(*) as c FROM kitchen_consumption_items WHERE product_id = ?').get(id) as { c: number }).c +
+        (db.prepare('SELECT COUNT(*) as c FROM pos_transaction_items WHERE product_id = ?').get(id) as { c: number }).c +
+        (db.prepare('SELECT COUNT(*) as c FROM credit_order_items WHERE product_id = ?').get(id) as { c: number }).c;
+
+      const delProd = db.prepare('DELETE FROM products WHERE id = ?');
+      const archProd = db.prepare('UPDATE products SET is_active = 0 WHERE id = ?');
+
+      for (const p of others) {
+        if (countRefs(p.id) > 0) {
+          archProd.run(p.id);
+        } else {
+          delProd.run(p.id);
+        }
+      }
+
+      // Remove empty Finished Good categories left behind
+      db.prepare(`
+        DELETE FROM categories
+        WHERE type = 'Finished Good'
+          AND id NOT IN (SELECT DISTINCT category_id FROM products)
+      `).run();
+
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('remove_placeholder_fg_v1', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Idempotent migration: restore/add Injera (እንጀራ) at 30 ETB VAT-free
+  const injeraRestored = db.prepare("SELECT value FROM system_settings WHERE key = 'restore_injera_vat_free_v1'").get() as { value: string } | undefined;
+  if (injeraRestored?.value !== '1') {
+    db.exec('BEGIN');
+    try {
+      db.prepare(`
+        INSERT INTO categories (name, type, description)
+        VALUES ('Bread Products', 'Finished Good', 'White bread, brown bread, whole wheat bread, French baguette, burger & hot dog buns')
+        ON CONFLICT(name) DO UPDATE SET type = 'Finished Good'
+      `).run();
+      const breadCatId = (db.prepare("SELECT id FROM categories WHERE name = 'Bread Products' LIMIT 1").get() as { id: number } | undefined)?.id
+        || (db.prepare("SELECT id FROM categories WHERE type = 'Finished Good' ORDER BY id ASC LIMIT 1").get() as { id: number } | undefined)?.id
+        || 1;
+
+      const existing = db.prepare("SELECT id, barcode FROM products WHERE code IN ('FPB 0001', 'INJ-001') OR LOWER(name) = 'injera' LIMIT 1").get() as { id: number; barcode: string | null } | undefined;
+      const injeraBarcode = existing?.barcode || makeEan13('200100000401');
+      let prodId: number;
+      if (existing) {
+        prodId = existing.id;
+        db.prepare(`
+          UPDATE products
+          SET name = 'Injera', category_id = ?, product_type = 'Finished Good', unit = 'pcs',
+              selling_price = 30, tax_rate = 0, tax_inclusive = 0, is_active = 1,
+              barcode = COALESCE(barcode, ?)
+          WHERE id = ?
+        `).run(breadCatId, injeraBarcode, prodId);
+      } else {
+        const res = db.prepare(`
+          INSERT INTO products (
+            code, barcode, barcode_format, name, category_id, product_type, unit,
+            cost_price, selling_price, tax_rate, tax_inclusive, reorder_level,
+            is_weight_based, track_expiry, image_url, is_active
+          ) VALUES ('INJ-001', ?, 'EAN13', 'Injera', ?, 'Finished Good', 'pcs', 0, 30, 0, 0, 20, 0, 1, NULL, 1)
+        `).run(injeraBarcode, breadCatId);
+        prodId = Number(res.lastInsertRowid);
+      }
+
+      if (!db.prepare('SELECT id FROM barcodes WHERE barcode_value = ?').get(injeraBarcode)) {
+        db.prepare("INSERT INTO barcodes (product_id, barcode_value, format, batch_number) VALUES (?, ?, 'EAN13', 'INJERA-2026')").run(prodId, injeraBarcode);
+      }
+
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('restore_injera_vat_free_v1', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Idempotent migration: set credit limit to 500,000 ETB for all credit clients and No Limit (0) for Gambella University
+  const limitsUpdated = db.prepare("SELECT value FROM system_settings WHERE key = 'credit_limits_500k_gambella_unlimited_v1'").get() as { value: string } | undefined;
+  if (limitsUpdated?.value !== '1') {
+    db.exec('BEGIN');
+    try {
+      db.prepare(`
+        UPDATE customers
+        SET credit_limit = 500000
+        WHERE is_credit_client = 1
+          AND code != 'CRED-001'
+          AND LOWER(TRIM(name)) != 'gambella university'
+      `).run();
+      db.prepare(`
+        UPDATE customers
+        SET credit_limit = 0
+        WHERE code = 'CRED-001' OR LOWER(TRIM(name)) = 'gambella university'
+      `).run();
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('credit_limits_500k_gambella_unlimited_v1', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Idempotent migration: reset all product inventory quantities to zero to start fresh as beginning stock
+  const qtyResetDone = db.prepare("SELECT value FROM system_settings WHERE key = 'reset_all_product_qty_zero_v1'").get() as { value: string } | undefined;
+  if (qtyResetDone?.value !== '1') {
+    db.exec('BEGIN');
+    try {
+      const nonZeroRows = db.prepare(`
+        SELECT id, warehouse_id, product_id, batch_number, qty_on_hand, unit_cost
+        FROM inventory
+        WHERE qty_on_hand != 0
+      `).all() as Array<{
+        id: number;
+        warehouse_id: number;
+        product_id: number;
+        batch_number: string;
+        qty_on_hand: number;
+        unit_cost: number;
+      }>;
+
+      const insMove = db.prepare(`
+        INSERT INTO stock_movements (warehouse_id, product_id, batch_number, movement_type, qty_change, unit_cost, reference_type, reference_id, notes)
+        VALUES (?, ?, ?, 'Beginning Stock Reset', ?, ?, 'System Reset', 'ZERO-RESET-V1', 'Reset all product quantities to zero for beginning stock')
+      `);
+
+      for (const row of nonZeroRows) {
+        insMove.run(
+          row.warehouse_id,
+          row.product_id,
+          row.batch_number,
+          -Number(row.qty_on_hand),
+          Number(row.unit_cost || 0)
+        );
+      }
+
+      db.prepare('UPDATE inventory SET qty_on_hand = 0 WHERE qty_on_hand != 0').run();
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('reset_all_product_qty_zero_v1', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
   const hasRemotePg = Boolean(
     (process.env['SQL_HOST']?.trim() &&
       process.env['SQL_USER']?.trim() &&
@@ -2348,6 +2720,69 @@ export const SELLABLE_PRODUCTS_30: Array<{
   { code: 'FBP-028', barcode: makeEan13('200100000128'), name: 'Baklava', amharic: 'ባክላቫ', categoryKey: 'Pastries', unit: 'pcs', costPrice: 70, sellingPrice: 130, reorderLevel: 10, initialQty: 32, imageUrl: '/src/assets/product-images/baklava.svg' },
   { code: 'FBP-029', barcode: makeEan13('200100000129'), name: 'Cinnamon Roll', amharic: 'ሲናሞን ሮል', categoryKey: 'Pastries', unit: 'pcs', costPrice: 45, sellingPrice: 85, reorderLevel: 12, initialQty: 42, imageUrl: '/src/assets/images/product_cinnamon_roll_1796897330375.jpg' },
   { code: 'FBP-030', barcode: makeEan13('200100000130'), name: 'Danish Pastry', amharic: 'ዴኒሽ ፓስትሪ', categoryKey: 'Pastries', unit: 'pcs', costPrice: 48, sellingPrice: 90, reorderLevel: 12, initialQty: 38, imageUrl: '/src/assets/images/product_fruit_tart_1796897332541.jpg' },
+];
+
+export const BREAD_HANDOVER_ITEMS_17: Array<{
+  code: string;
+  barcode: string;
+  name: string;
+  amharic: string;
+  unit: string;
+  sellingPrice: number;
+  reorderLevel: number;
+  imageUrl: string;
+}> = [
+  { code: 'BRD-001', barcode: makeEan13('200100000201'), name: 'Bread (20 Birr)', amharic: 'ዳቦ ባለ 20', unit: 'pcs', sellingPrice: 20, reorderLevel: 20, imageUrl: '/src/assets/images/product_white_bread_1797407981712.jpg' },
+  { code: 'BRD-002', barcode: makeEan13('200100000202'), name: 'Bread (25 Birr)', amharic: 'ዳቦ ባለ 25', unit: 'pcs', sellingPrice: 25, reorderLevel: 20, imageUrl: '/src/assets/images/product_white_bread_1797407981712.jpg' },
+  { code: 'BRD-003', barcode: makeEan13('200100000203'), name: 'Bread (50 Birr)', amharic: 'ዳቦ ባለ 50', unit: 'pcs', sellingPrice: 50, reorderLevel: 20, imageUrl: '/src/assets/images/product_white_bread_1797407981712.jpg' },
+  { code: 'BRD-004', barcode: makeEan13('200100000204'), name: 'Barley Bread (50 Birr)', amharic: 'ዳቦ ባለ 50 የገበስ', unit: 'pcs', sellingPrice: 50, reorderLevel: 15, imageUrl: '/src/assets/images/product_sourdough_1796897329530.jpg' },
+  { code: 'BRD-005', barcode: makeEan13('200100000205'), name: 'Sweet Bread (80 Birr)', amharic: 'ዳቦ ባለ 80 ጣፋጭ', unit: 'pcs', sellingPrice: 80, reorderLevel: 15, imageUrl: '/src/assets/product-images/brown_bread.svg' },
+  { code: 'BRD-006', barcode: makeEan13('200100000206'), name: 'Sweet Bread (100 Birr)', amharic: 'ዳቦ ባለ 100 ጣፋጭ', unit: 'pcs', sellingPrice: 100, reorderLevel: 15, imageUrl: '/src/assets/product-images/brown_bread.svg' },
+  { code: 'BRD-007', barcode: makeEan13('200100000207'), name: 'Bread (100 Birr)', amharic: 'ዳቦ ባለ 100', unit: 'pcs', sellingPrice: 100, reorderLevel: 15, imageUrl: '/src/assets/images/product_white_bread_1797407981712.jpg' },
+  { code: 'BRD-008', barcode: makeEan13('200100000208'), name: 'Bread (80 Birr)', amharic: 'ዳቦ ባለ 80', unit: 'pcs', sellingPrice: 80, reorderLevel: 15, imageUrl: '/src/assets/images/product_white_bread_1797407981712.jpg' },
+  { code: 'BRD-009', barcode: makeEan13('200100000209'), name: 'Traditional Thick Bread / Difo (500 Birr)', amharic: 'ዳቦ ባለ 500 ድፎ', unit: 'pcs', sellingPrice: 500, reorderLevel: 5, imageUrl: '/src/assets/images/product_sourdough_1796897329530.jpg' },
+  { code: 'BRD-010', barcode: makeEan13('200100000210'), name: 'Traditional Thick Bread / Difo (600 Birr)', amharic: 'ዳቦ ባለ 600 ድፎ', unit: 'pcs', sellingPrice: 600, reorderLevel: 5, imageUrl: '/src/assets/images/product_sourdough_1796897329530.jpg' },
+  { code: 'BRD-011', barcode: makeEan13('200100000211'), name: 'Sweet Bread (800 Birr)', amharic: 'ዳቦ ባለ 800 ጣፋጭ', unit: 'pcs', sellingPrice: 800, reorderLevel: 5, imageUrl: '/src/assets/product-images/brown_bread.svg' },
+  { code: 'BRD-012', barcode: makeEan13('200100000212'), name: 'Dabo Kolo / Crunchy Dough Bites (50 Birr)', amharic: 'ዳቦ ቆሎ ባለ 50', unit: 'pack', sellingPrice: 50, reorderLevel: 20, imageUrl: '/src/assets/images/product_butter_cookies_1797407982528.jpg' },
+  { code: 'BRD-013', barcode: makeEan13('200100000213'), name: 'Grilled Bread (50 Birr)', amharic: 'ዳቦ ግሪላ ባለ 50', unit: 'pcs', sellingPrice: 50, reorderLevel: 15, imageUrl: '/src/assets/product-images/french_baguette.svg' },
+  { code: 'BRD-014', barcode: makeEan13('200100000214'), name: 'Sweet Bread (70 Birr)', amharic: 'ዳቦ ባለ 70 ጣፋጭ', unit: 'pcs', sellingPrice: 70, reorderLevel: 15, imageUrl: '/src/assets/product-images/brown_bread.svg' },
+  { code: 'BRD-015', barcode: makeEan13('200100000215'), name: 'Cribs / Crispy Bread (50 Birr)', amharic: 'ዳቦ ባለ 50 ክሪብስ', unit: 'pack', sellingPrice: 50, reorderLevel: 15, imageUrl: '/src/assets/product-images/shortbread.svg' },
+  { code: 'BRD-016', barcode: makeEan13('200100000216'), name: 'Barley Bread (150 Birr)', amharic: 'ዳቦ ባለ 150 የገበስ', unit: 'pcs', sellingPrice: 150, reorderLevel: 10, imageUrl: '/src/assets/images/product_sourdough_1796897329530.jpg' },
+  { code: 'BRD-017', barcode: makeEan13('200100000217'), name: 'Sliced Bread (100 Birr)', amharic: 'ዳቦ ባለ 100 ስላይስ', unit: 'loaf', sellingPrice: 100, reorderLevel: 15, imageUrl: '/src/assets/images/product_white_bread_1797407981712.jpg' },
+];
+
+export const CAKE_HANDOVER_ITEMS_21: Array<{
+  code: string;
+  barcode: string;
+  name: string;
+  amharic: string;
+  categoryKey: string;
+  unit: string;
+  sellingPrice: number;
+  reorderLevel: number;
+  imageUrl: string;
+}> = [
+  { code: 'CAK-001', barcode: makeEan13('200100000301'), name: 'Biscuit (30 Birr)', amharic: 'ባለ 30 ብስኩት', categoryKey: 'Cookies & Biscuits', unit: 'pack', sellingPrice: 30, reorderLevel: 20, imageUrl: '/src/assets/product-images/shortbread.svg' },
+  { code: 'CAK-002', barcode: makeEan13('200100000302'), name: 'Bombolini (50 Birr)', amharic: 'ባለ 50 ቦንቦሊኒ', categoryKey: 'Pastries', unit: 'pcs', sellingPrice: 50, reorderLevel: 20, imageUrl: '/src/assets/product-images/doughnut.svg' },
+  { code: 'CAK-003', barcode: makeEan13('200100000303'), name: 'Donut (60 Birr)', amharic: 'ባለ 60 ዶናት', categoryKey: 'Pastries', unit: 'pcs', sellingPrice: 60, reorderLevel: 20, imageUrl: '/src/assets/images/product_chocolate_doughnut_1797407982738.jpg' },
+  { code: 'CAK-004', barcode: makeEan13('200100000304'), name: 'Soft Cake (80 Birr)', amharic: 'ባለ 80 ሶፍት', categoryKey: 'Cakes', unit: 'slice', sellingPrice: 80, reorderLevel: 15, imageUrl: '/src/assets/product-images/vanilla_cake.svg' },
+  { code: 'CAK-005', barcode: makeEan13('200100000305'), name: 'Dry Cake (70 Birr)', amharic: 'ባለ 70 ደረቅ', categoryKey: 'Cakes', unit: 'slice', sellingPrice: 70, reorderLevel: 15, imageUrl: '/src/assets/product-images/muffin.svg' },
+  { code: 'CAK-006', barcode: makeEan13('200100000306'), name: 'White Cake (100 Birr)', amharic: 'ባለ 100 ነጭ', categoryKey: 'Cakes', unit: 'slice', sellingPrice: 100, reorderLevel: 15, imageUrl: '/src/assets/product-images/vanilla_cake.svg' },
+  { code: 'CAK-007', barcode: makeEan13('200100000307'), name: 'Cream Cake (100 Birr)', amharic: 'ባለ 100 ክሬም', categoryKey: 'Cakes', unit: 'slice', sellingPrice: 100, reorderLevel: 15, imageUrl: '/src/assets/product-images/cream_roll.svg' },
+  { code: 'CAK-008', barcode: makeEan13('200100000308'), name: 'Mini Donut (100 Birr)', amharic: 'ባለ 100 ሚኒ ዶናት', categoryKey: 'Pastries', unit: 'pack', sellingPrice: 100, reorderLevel: 15, imageUrl: '/src/assets/product-images/doughnut.svg' },
+  { code: 'CAK-009', barcode: makeEan13('200100000309'), name: 'Torta / Layer Cake (1000 Birr)', amharic: 'ባለ 1000 ቶርታ', categoryKey: 'Cakes', unit: 'cake', sellingPrice: 1000, reorderLevel: 3, imageUrl: '/src/assets/images/product_birthday_cake_1797407983168.jpg' },
+  { code: 'CAK-010', barcode: makeEan13('200100000310'), name: 'Torta / Layer Cake (1500 Birr)', amharic: 'ባለ 1500 ቶርታ', categoryKey: 'Cakes', unit: 'cake', sellingPrice: 1500, reorderLevel: 3, imageUrl: '/src/assets/images/product_birthday_cake_1797407983168.jpg' },
+  { code: 'CAK-011', barcode: makeEan13('200100000311'), name: 'Torta / Layer Cake (2000 Birr)', amharic: 'ባለ 2000 ቶርታ', categoryKey: 'Cakes', unit: 'cake', sellingPrice: 2000, reorderLevel: 3, imageUrl: '/src/assets/images/product_birthday_cake_1797407983168.jpg' },
+  { code: 'CAK-012', barcode: makeEan13('200100000312'), name: 'Torta / Layer Cake (2500 Birr)', amharic: 'ባለ 2500 ቶርታ', categoryKey: 'Cakes', unit: 'cake', sellingPrice: 2500, reorderLevel: 2, imageUrl: '/src/assets/images/product_birthday_cake_1797407983168.jpg' },
+  { code: 'CAK-013', barcode: makeEan13('200100000313'), name: 'Torta / Layer Cake (3000 Birr)', amharic: 'ባለ 3000 ቶርታ', categoryKey: 'Cakes', unit: 'cake', sellingPrice: 3000, reorderLevel: 2, imageUrl: '/src/assets/images/product_birthday_cake_1797407983168.jpg' },
+  { code: 'CAK-014', barcode: makeEan13('200100000314'), name: 'Torta / Layer Cake (4000 Birr)', amharic: 'ባለ 4000 ቶርታ', categoryKey: 'Cakes', unit: 'cake', sellingPrice: 4000, reorderLevel: 2, imageUrl: '/src/assets/images/product_birthday_cake_1797407983168.jpg' },
+  { code: 'CAK-015', barcode: makeEan13('200100000315'), name: 'Torta / Layer Cake (4500 Birr)', amharic: 'ባለ 4500 ቶርታ', categoryKey: 'Cakes', unit: 'cake', sellingPrice: 4500, reorderLevel: 2, imageUrl: '/src/assets/images/product_birthday_cake_1797407983168.jpg' },
+  { code: 'CAK-016', barcode: makeEan13('200100000316'), name: 'Torta / Layer Cake (5000 Birr)', amharic: 'ባለ 5000 ቶርታ', categoryKey: 'Cakes', unit: 'cake', sellingPrice: 5000, reorderLevel: 2, imageUrl: '/src/assets/images/product_birthday_cake_1797407983168.jpg' },
+  { code: 'CAK-017', barcode: makeEan13('200100000317'), name: 'Torta / Layer Cake (6000 Birr)', amharic: 'ባለ 6000 ቶርታ', categoryKey: 'Cakes', unit: 'cake', sellingPrice: 6000, reorderLevel: 2, imageUrl: '/src/assets/images/product_birthday_cake_1797407983168.jpg' },
+  { code: 'CAK-018', barcode: makeEan13('200100000318'), name: 'Cookies (600 Birr)', amharic: 'ባለ 600 ኩኪስ', categoryKey: 'Cookies & Biscuits', unit: 'pack', sellingPrice: 600, reorderLevel: 10, imageUrl: '/src/assets/images/product_butter_cookies_1797407982528.jpg' },
+  { code: 'CAK-019', barcode: makeEan13('200100000319'), name: 'Sambusa (50 Birr)', amharic: 'ባለ 50 ሳንቡሳ', categoryKey: 'Fast Food & Snacks', unit: 'pcs', sellingPrice: 50, reorderLevel: 20, imageUrl: '/src/assets/images/product_crispy_samosa_1797407982579.jpg' },
+  { code: 'CAK-020', barcode: makeEan13('200100000320'), name: 'Gemat / Small Pastry (10 Birr)', amharic: 'ባለ 10 ጊማት', categoryKey: 'Pastries', unit: 'pcs', sellingPrice: 10, reorderLevel: 30, imageUrl: '/src/assets/product-images/baklava.svg' },
+  { code: 'CAK-021', barcode: makeEan13('200100000321'), name: 'Holiday Pastry (150 Birr)', amharic: 'ባለ 150 ፋሲካ', categoryKey: 'Pastries', unit: 'pcs', sellingPrice: 150, reorderLevel: 10, imageUrl: '/src/assets/images/product_fruit_tart_1796897332541.jpg' },
 ];
 
 function seedSellableCatalog30(useTransaction = true) {

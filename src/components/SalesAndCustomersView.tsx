@@ -369,7 +369,7 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
                       name: c.name,
                       type: c.customer_type,
                       phone: c.phone || '—',
-                      limit: formatETB(c.credit_limit),
+                      limit: Number(c.credit_limit || 0) > 0 ? formatETB(c.credit_limit) : (c.is_credit_client ? 'No Limit' : formatETB(0)),
                       balance: formatETB(c.balance),
                       pts: c.loyalty_points ?? 0,
                     })),
@@ -445,7 +445,7 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
                 </td>
                 <td className="px-4 py-2.5">{c.customer_type}</td>
                 <td className="px-4 py-2.5 font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{c.phone || '—'}</td>
-                <td className="px-4 py-2.5 text-right font-mono-num">{formatETB(c.credit_limit)}</td>
+                <td className="px-4 py-2.5 text-right font-mono-num">{Number(c.credit_limit || 0) > 0 ? formatETB(c.credit_limit) : (c.is_credit_client ? 'No Limit' : formatETB(0))}</td>
                 <td className="px-4 py-2.5 text-right font-mono-num text-[#B45309] dark:text-[#FBBF24]">
                   {formatETB(c.pending_orders_total || 0)}
                 </td>

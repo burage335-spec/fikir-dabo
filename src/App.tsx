@@ -32,6 +32,8 @@ import { ProductionView } from './components/ProductionView.tsx';
 import { HrAndPayrollView } from './components/HrAndPayrollView.tsx';
 import { AccountingAndReportsView } from './components/AccountingAndReportsView.tsx';
 import { AdminAndSystemView } from './components/AdminAndSystemView.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 
 export default function App() {
   const { lang, toggleLang, theme, toggleTheme, t } = usePreferences();
@@ -202,7 +204,12 @@ export default function App() {
   };
 
   if (isClientPortal) {
-    return <ClientPortalView />;
+    return (
+      <>
+        <ClientPortalView />
+        <OfflineIndicator />
+      </>
+    );
   }
 
   if (handoffLoading) {
@@ -212,12 +219,18 @@ export default function App() {
           <div className="font-display text-xl font-bold text-[#4A2C1D] dark:text-[#D9A441]">{t('FIKIR Bakery & Pastry')}</div>
           <div className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">{t('Completing secure portal sign-in...')}</div>
         </div>
+        <OfflineIndicator />
       </div>
     );
   }
 
   if (isLoginPortal || !user) {
-    return <LoginScreen onLogin={setUser} portalOnly={isLoginPortal} externalError={handoffError} />;
+    return (
+      <>
+        <LoginScreen onLogin={setUser} portalOnly={isLoginPortal} externalError={handoffError} />
+        <OfflineIndicator />
+      </>
+    );
   }
 
   const authorizedGroups = NAV_GROUPS.map((g) => ({
@@ -446,6 +459,7 @@ export default function App() {
                   <span>{theme === 'dark' ? t('Light') : t('Dark')}</span>
                 </button>
               </div>
+              <PWAInstallButton variant="sidebar" />
               <button
                 type="button"
                 onClick={handleDownloadManual}
@@ -544,6 +558,9 @@ export default function App() {
               <BookOpen className="w-3.5 h-3.5 text-[#B47B2B]" />
               <span className="hidden xl:inline">{downloadingManual ? t('Downloading Manual...') : t('Manual (PDF)')}</span>
             </button>
+
+            {/* Install App (PWA) */}
+            <PWAInstallButton variant="header" />
 
             {/* Dark / Light Screen Mode Toggle */}
             <button
@@ -753,6 +770,7 @@ export default function App() {
           </form>
         </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 }

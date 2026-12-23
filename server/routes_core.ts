@@ -326,6 +326,78 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
     ORDER BY consumption_date ASC
   `).all(dateFrom, dateTo, ...bArgs);
 
+  const rawCreditClients = db.prepare(`
+    SELECT c.id, c.code, c.name, c.contact_person, c.phone, c.tin_number, c.credit_limit, c.balance,
+           COALESCE((SELECT COUNT(*) FROM credit_orders co WHERE co.customer_id = c.id AND co.delivery_status != 'Cancelled' ${branchId ? 'AND co.branch_id = ?' : ''}), 0) as order_count,
+           COALESCE((SELECT SUM(co.total_amount) FROM credit_orders co WHERE co.customer_id = c.id AND co.delivery_status != 'Cancelled' ${branchId ? 'AND co.branch_id = ?' : ''}), 0) as total_ordered,
+           COALESCE((SELECT SUM(co.paid_amount) FROM credit_orders co WHERE co.customer_id = c.id AND co.delivery_status != 'Cancelled' ${branchId ? 'AND co.branch_id = ?' : ''}), 0) as total_paid,
+           COALESCE((SELECT SUM(MAX(0, co.total_amount - co.paid_amount)) FROM credit_orders co WHERE co.customer_id = c.id AND co.delivery_status NOT IN ('Delivered', 'Cancelled') ${branchId ? 'AND co.branch_id = ?' : ''}), 0) as open_unpaid
+    FROM customers c
+    WHERE c.is_credit_client = 1 AND c.is_active = 1
+  `).all(...(branchId ? [branchId, branchId, branchId, branchId] : [])) as Array<{
+    id: number;
+    code: string;
+    name: string;
+    contact_person: string | null;
+    phone: string | null;
+    tin_number: string | null;
+    credit_limit: number;
+    balance: number;
+    order_count: number;
+    total_ordered: number;
+    total_paid: number;
+    open_unpaid: number;
+  }>;
+
+  const creditClients = rawCreditClients
+    .map((c) => {
+      const ledgerBalance = Number(Number(c.balance || 0).toFixed(2));
+      const openUnpaid = Number(Number(c.open_unpaid || 0).toFixed(2));
+      const totalPaid = Number(Number(c.total_paid || 0).toFixed(2));
+      const totalOrdered = Number(Number(c.total_ordered || 0).toFixed(2));
+      const creditLimit = Number(Number(c.credit_limit || 0).toFixed(2));
+      const amountOwed = Number((ledgerBalance + openUnpaid).toFixed(2));
+      const status =
+        creditLimit > 0 && amountOwed > creditLimit
+          ? 'Over Limit'
+          : ledgerBalance > 0
+            ? 'Owing'
+            : openUnpaid > 0
+              ? 'Pending Order'
+              : 'Clear';
+      return {
+        id: c.id,
+        code: c.code,
+        name: c.name,
+        contact_person: c.contact_person || '',
+        phone: c.phone || '',
+        tin_number: c.tin_number || '',
+        credit_limit: creditLimit,
+        balance: ledgerBalance,
+        open_unpaid: openUnpaid,
+        order_count: Number(c.order_count || 0),
+        total_ordered: totalOrdered,
+        total_paid: totalPaid,
+        amount_owed: amountOwed,
+        status,
+      };
+    })
+    .sort((a, b) => (b.amount_owed - a.amount_owed) || (b.total_ordered - a.total_ordered) || a.name.localeCompare(b.name));
+
+  const creditSummary = {
+    totalClients: creditClients.length,
+    clientsOwingCount: creditClients.filter((c) => c.amount_owed > 0).length,
+    settledClientsCount: creditClients.filter((c) => c.amount_owed <= 0).length,
+    unlimitedClientsCount: creditClients.filter((c) => c.credit_limit <= 0).length,
+    totalOwed: Number(creditClients.reduce((s, c) => s + c.amount_owed, 0).toFixed(2)),
+    totalCappedOwed: Number(creditClients.filter((c) => c.credit_limit > 0).reduce((s, c) => s + c.amount_owed, 0).toFixed(2)),
+    totalDeliveredReceivable: Number(creditClients.reduce((s, c) => s + c.balance, 0).toFixed(2)),
+    totalPendingOrders: Number(creditClients.reduce((s, c) => s + c.open_unpaid, 0).toFixed(2)),
+    totalPaid: Number(creditClients.reduce((s, c) => s + c.total_paid, 0).toFixed(2)),
+    totalOrdered: Number(creditClients.reduce((s, c) => s + c.total_ordered, 0).toFixed(2)),
+    totalCreditLimit: Number(creditClients.reduce((s, c) => s + c.credit_limit, 0).toFixed(2)),
+  };
+
   res.json({
     kpis: {
       todaySales: todaySales.total,
@@ -356,6 +428,8 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
     dailyKitchenConsumptions,
     kitchenMaterialsSummary,
     kitchenExpenseByDay,
+    creditSummary,
+    creditClients,
   });
 });
 
@@ -391,7 +465,7 @@ coreRouter.get('/pos/catalog', requireAuth, requirePermission('pos', 'view'), (r
     FROM products p
     JOIN categories c ON c.id = p.category_id
     WHERE p.is_active = 1 AND p.product_type = 'Finished Good'
-    ORDER BY c.id ASC, p.name ASC
+    ORDER BY p.selling_price ASC, p.name ASC
   `).all(whId);
 
   const categories = db.prepare("SELECT * FROM categories WHERE type = 'Finished Good' ORDER BY id ASC").all();
@@ -1193,8 +1267,21 @@ coreRouter.post('/pos/checkout', requireAuth, requirePermission('pos', 'create')
       }
 
       const unitPrice = Number(prod.selling_price);
-      const lineNet = unitPrice * qty;
-      const lineTax = Number(((lineNet * prod.tax_rate) / 100).toFixed(2));
+      const taxRate = Number(prod.tax_rate || 0);
+      const isTaxInclusive = Boolean(prod.tax_inclusive);
+      const lineGross = unitPrice * qty;
+      let lineNet: number;
+      let lineTax: number;
+      let lineTotal: number;
+      if (isTaxInclusive && taxRate > 0) {
+        lineNet = Number((lineGross / (1 + taxRate / 100)).toFixed(2));
+        lineTax = Number((lineGross - lineNet).toFixed(2));
+        lineTotal = Number(lineGross.toFixed(2));
+      } else {
+        lineNet = lineGross;
+        lineTax = Number(((lineNet * taxRate) / 100).toFixed(2));
+        lineTotal = Number((lineNet + lineTax).toFixed(2));
+      }
       subtotal += lineNet;
       totalTax += lineTax;
       totalCogs += prod.cost_price * qty;
@@ -1207,7 +1294,7 @@ coreRouter.post('/pos/checkout', requireAuth, requirePermission('pos', 'create')
         unitPrice,
         unitCost: prod.cost_price,
         taxAmount: lineTax,
-        lineTotal: Number((lineNet + lineTax).toFixed(2)),
+        lineTotal,
       });
     }
 
@@ -1226,7 +1313,7 @@ coreRouter.post('/pos/checkout', requireAuth, requirePermission('pos', 'create')
     }
     if (paymentMethod === 'Credit' && customerId) {
       const cust = db.prepare('SELECT * FROM customers WHERE id = ?').get(Number(customerId)) as any;
-      if (cust.balance + totalAmount > cust.credit_limit) {
+      if (Number(cust.credit_limit || 0) > 0 && cust.balance + totalAmount > Number(cust.credit_limit)) {
         throw new Error(`Credit limit exceeded for ${cust.name}. Limit: ${cust.credit_limit} ETB`);
       }
       db.prepare('UPDATE customers SET balance = balance + ? WHERE id = ?').run(totalAmount, cust.id);
@@ -1431,50 +1518,297 @@ coreRouter.delete('/categories/:id', requireAuth, requirePermission('categories'
   res.json({ ok: true, message: `Category "${cat.name}" removed.` });
 });
 
+function resolveDefaultWarehouseId(productType: string, preferredBranchId: number, requestedWarehouseId?: unknown): number | null {
+  if (requestedWarehouseId !== undefined && requestedWarehouseId !== null && requestedWarehouseId !== '') {
+    const wid = Number(requestedWarehouseId);
+    if (!Number.isInteger(wid) || wid <= 0) return null;
+    const exists = db.prepare('SELECT id FROM warehouses WHERE id = ? AND is_active = 1').get(wid) as { id: number } | undefined;
+    return exists ? exists.id : null;
+  }
+
+  if (productType === 'Finished Good') {
+    const branchRetail = db.prepare(
+      "SELECT id FROM warehouses WHERE branch_id = ? AND is_active = 1 AND type LIKE '%Retail%' ORDER BY id ASC LIMIT 1"
+    ).get(preferredBranchId) as { id: number } | undefined;
+    if (branchRetail) return branchRetail.id;
+
+    const anyRetail = db.prepare(
+      "SELECT id FROM warehouses WHERE is_active = 1 AND type LIKE '%Retail%' ORDER BY id ASC LIMIT 1"
+    ).get() as { id: number } | undefined;
+    if (anyRetail) return anyRetail.id;
+  } else {
+    const rawWh = db.prepare(
+      "SELECT id FROM warehouses WHERE is_active = 1 AND type LIKE '%Raw%' ORDER BY id ASC LIMIT 1"
+    ).get() as { id: number } | undefined;
+    if (rawWh) return rawWh.id;
+  }
+
+  const fallback = db.prepare('SELECT id FROM warehouses WHERE is_active = 1 ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined;
+  return fallback ? fallback.id : null;
+}
+
+function roundQty(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
 coreRouter.get('/products', requireAuth, (_req, res) => {
   const prods = db.prepare(`
     SELECT p.*, c.name as category_name,
            COALESCE((SELECT SUM(inv.qty_on_hand) FROM inventory inv WHERE inv.product_id = p.id), 0) as total_stock
     FROM products p
     JOIN categories c ON c.id = p.category_id
-    ORDER BY p.id ASC
+    ORDER BY CASE WHEN p.product_type = 'Finished Good' THEN 0 ELSE 1 END,
+             CASE WHEN p.product_type = 'Finished Good' THEN p.selling_price ELSE 0 END ASC,
+             CASE WHEN p.product_type = 'Finished Good' THEN p.name ELSE '' END ASC,
+             p.id ASC
   `).all();
   const imgsStmt = db.prepare('SELECT * FROM product_images WHERE product_id = ? ORDER BY is_primary DESC, id DESC');
-  res.json(prods.map((p: any) => ({ ...p, images: imgsStmt.all(p.id) })));
+  const whRows = db.prepare(`
+    SELECT inv.product_id, inv.warehouse_id, w.name as warehouse_name, w.code as warehouse_code,
+           SUM(inv.qty_on_hand) as qty_on_hand
+    FROM inventory inv
+    JOIN warehouses w ON w.id = inv.warehouse_id
+    GROUP BY inv.product_id, inv.warehouse_id, w.name, w.code
+    ORDER BY inv.warehouse_id ASC
+  `).all() as Array<{ product_id: number; warehouse_id: number; warehouse_name: string; warehouse_code: string; qty_on_hand: number }>;
+  const whByProduct = new Map<number, Array<{ warehouse_id: number; warehouse_name: string; warehouse_code: string; qty_on_hand: number }>>();
+  for (const row of whRows) {
+    const list = whByProduct.get(row.product_id) || [];
+    list.push({
+      warehouse_id: row.warehouse_id,
+      warehouse_name: row.warehouse_name,
+      warehouse_code: row.warehouse_code,
+      qty_on_hand: roundQty(Number(row.qty_on_hand || 0)),
+    });
+    whByProduct.set(row.product_id, list);
+  }
+  res.json(
+    prods.map((p: any) => ({
+      ...p,
+      total_stock: roundQty(Number(p.total_stock || 0)),
+      images: imgsStmt.all(p.id),
+      warehouse_stock: whByProduct.get(p.id) || [],
+    }))
+  );
 });
 
 coreRouter.post('/products', requireAuth, requirePermission('products', 'create'), (req, res) => {
-  const { code, barcode, barcodeFormat, name, categoryId, productType, unit, costPrice, sellingPrice, taxRate, reorderLevel, isWeightBased, imageUrl } = req.body || {};
+  const { code, barcode, barcodeFormat, name, categoryId, productType, unit, costPrice, sellingPrice, taxRate, taxInclusive, reorderLevel, isWeightBased, imageUrl, initialQty, warehouseId } = req.body || {};
   if (!code || !name || !categoryId) {
     res.status(400).json({ error: 'Product code, name, and category are required.' });
     return;
   }
+  const cleanCode = String(code).trim().toUpperCase();
   const cleanBarcode = barcode?.trim() || `2001${String(Math.floor(100000000 + Math.random() * 899999999))}`;
-  const dup = db.prepare('SELECT id FROM products WHERE code = ? OR barcode = ?').get(code.trim(), cleanBarcode);
+  const cleanType = typeof productType === 'string' && productType.trim() ? productType.trim() : 'Finished Good';
+  const startQty = initialQty === undefined || initialQty === null || initialQty === '' ? 0 : Number(initialQty);
+  if (!Number.isFinite(startQty) || startQty < 0) {
+    res.status(400).json({ error: 'Initial quantity must be a valid non-negative number.' });
+    return;
+  }
+  if (imageUrl && typeof imageUrl === 'string' && !imageUrl.startsWith('data:image/') && !imageUrl.startsWith('/src/assets/')) {
+    res.status(400).json({ error: 'Invalid image source format.' });
+    return;
+  }
+  const dup = db.prepare('SELECT id FROM products WHERE code = ? OR barcode = ?').get(cleanCode, cleanBarcode);
   if (dup) {
     res.status(400).json({ error: 'Duplicate internal product code or barcode detected.' });
     return;
   }
-  const r = db.prepare(`
-    INSERT INTO products (code, barcode, barcode_format, name, category_id, product_type, unit, cost_price, selling_price, tax_rate, reorder_level, is_weight_based, image_url)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    code.trim().toUpperCase(), cleanBarcode, barcodeFormat || 'EAN13', name.trim(), Number(categoryId),
-    productType || 'Finished Good', unit || 'pcs', Number(costPrice || 0), Number(sellingPrice || 0),
-    Number(taxRate ?? 15), Number(reorderLevel ?? 10), isWeightBased ? 1 : 0, imageUrl || null
-  );
-  const prodId = Number(r.lastInsertRowid);
-  db.prepare('INSERT INTO barcodes (product_id, barcode_value, format) VALUES (?, ?, ?)').run(prodId, cleanBarcode, barcodeFormat || 'EAN13');
-  if (imageUrl) {
-    db.prepare('INSERT INTO product_images (product_id, image_url, caption, is_primary) VALUES (?, ?, ?, 1)').run(prodId, imageUrl, 'Primary photo');
+  const targetWhId = startQty > 0 ? resolveDefaultWarehouseId(cleanType, req.authUser!.branch_id, warehouseId) : null;
+  if (startQty > 0 && !targetWhId) {
+    res.status(400).json({ error: 'Valid warehouse is required to set initial stock quantity.' });
+    return;
   }
-  logAudit(req.authUser!, 'Products', 'Created Product', 'Product', code, name);
-  res.json(db.prepare('SELECT * FROM products WHERE id = ?').get(prodId));
+
+  db.exec('BEGIN');
+  try {
+    const cleanCost = Number(costPrice || 0);
+    const r = db.prepare(`
+      INSERT INTO products (code, barcode, barcode_format, name, category_id, product_type, unit, cost_price, selling_price, tax_rate, tax_inclusive, reorder_level, is_weight_based, image_url)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      cleanCode, cleanBarcode, barcodeFormat || 'EAN13', String(name).trim(), Number(categoryId),
+      cleanType, unit || 'pcs', Number.isFinite(cleanCost) && cleanCost >= 0 ? cleanCost : 0, Number(sellingPrice || 0),
+      Number(taxRate ?? 15), taxInclusive ? 1 : 0, Number(reorderLevel ?? 10), isWeightBased ? 1 : 0, imageUrl || null
+    );
+    const prodId = Number(r.lastInsertRowid);
+    db.prepare('INSERT INTO barcodes (product_id, barcode_value, format) VALUES (?, ?, ?)').run(prodId, cleanBarcode, barcodeFormat || 'EAN13');
+    if (imageUrl) {
+      db.prepare('INSERT INTO product_images (product_id, image_url, caption, is_primary) VALUES (?, ?, ?, 1)').run(prodId, imageUrl, 'Primary photo');
+    }
+    if (startQty > 0 && targetWhId) {
+      const roundedStart = roundQty(startQty);
+      const unitCost = Number.isFinite(cleanCost) && cleanCost >= 0 ? cleanCost : 0;
+      db.prepare(`
+        INSERT INTO inventory (warehouse_id, product_id, batch_number, qty_on_hand, unit_cost)
+        VALUES (?, ?, 'OPENING-STOCK', ?, ?)
+      `).run(targetWhId, prodId, roundedStart, unitCost);
+      db.prepare(`
+        INSERT INTO stock_movements (warehouse_id, product_id, batch_number, movement_type, qty_change, unit_cost, reference_type, reference_id, notes, created_by)
+        VALUES (?, ?, 'OPENING-STOCK', 'Opening Stock', ?, ?, 'Product Catalog', ?, ?, ?)
+      `).run(targetWhId, prodId, roundedStart, unitCost, cleanCode, 'Initial quantity entered on product creation', req.authUser!.id);
+    }
+    logAudit(
+      req.authUser!,
+      'Products',
+      'Created Product',
+      'Product',
+      cleanCode,
+      startQty > 0 ? `${String(name).trim()} (Initial qty: ${roundQty(startQty)})` : String(name).trim()
+    );
+    db.exec('COMMIT');
+    res.json(db.prepare('SELECT * FROM products WHERE id = ?').get(prodId));
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message || 'Failed to create product.' });
+  }
+});
+
+coreRouter.post('/products/:id/stock', requireAuth, requirePermission('products', 'edit'), (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid product ID.' });
+    return;
+  }
+  const prod = db.prepare('SELECT * FROM products WHERE id = ?').get(id) as any;
+  if (!prod) {
+    res.status(404).json({ error: 'Product not found.' });
+    return;
+  }
+
+  const { warehouseId, mode, qty, reason, notes } = req.body || {};
+  const validModes = new Set(['add', 'deduct', 'set']);
+  if (!validModes.has(mode)) {
+    res.status(400).json({ error: 'Mode must be add, deduct, or set.' });
+    return;
+  }
+
+  const parsedQty = Number(qty);
+  if (!Number.isFinite(parsedQty)) {
+    res.status(400).json({ error: 'Quantity must be a valid number.' });
+    return;
+  }
+  const cleanQty = roundQty(parsedQty);
+  if ((mode === 'add' || mode === 'deduct') && cleanQty <= 0) {
+    res.status(400).json({ error: 'Quantity must be greater than zero.' });
+    return;
+  }
+  if (mode === 'set' && cleanQty < 0) {
+    res.status(400).json({ error: 'Quantity cannot be negative.' });
+    return;
+  }
+
+  const targetWhId = resolveDefaultWarehouseId(prod.product_type, req.authUser!.branch_id, warehouseId);
+  if (!targetWhId) {
+    res.status(400).json({ error: 'Selected warehouse was not found or is inactive.' });
+    return;
+  }
+
+  const cleanReason = typeof reason === 'string' ? reason.trim().slice(0, 120) : '';
+  const cleanNotes = typeof notes === 'string' ? notes.trim().slice(0, 400) : '';
+
+  db.exec('BEGIN');
+  try {
+    const wh = db.prepare('SELECT id, name FROM warehouses WHERE id = ?').get(targetWhId) as { id: number; name: string };
+    const batches = db.prepare(`
+      SELECT * FROM inventory
+      WHERE warehouse_id = ? AND product_id = ?
+      ORDER BY COALESCE(expiry_date, '9999-12-31') ASC, id ASC
+    `).all(targetWhId, id) as any[];
+
+    const currentWhQty = roundQty(batches.reduce((sum, b) => sum + Number(b.qty_on_hand || 0), 0));
+    let delta = 0;
+    if (mode === 'add') delta = cleanQty;
+    else if (mode === 'deduct') delta = -cleanQty;
+    else delta = roundQty(cleanQty - currentWhQty);
+
+    if (delta < 0 && Math.abs(delta) > currentWhQty) {
+      db.exec('ROLLBACK');
+      res.status(400).json({
+        error: `Cannot deduct ${Math.abs(delta)} ${prod.unit}. Only ${currentWhQty} ${prod.unit} available in ${wh.name}.`,
+      });
+      return;
+    }
+
+    if (delta > 0) {
+      const targetBatch = batches.find((b) => b.batch_number === 'BATCH-001') || batches.find((b) => b.batch_number === 'OPENING-STOCK');
+      if (targetBatch) {
+        db.prepare('UPDATE inventory SET qty_on_hand = ? WHERE id = ?').run(
+          roundQty(Number(targetBatch.qty_on_hand || 0) + delta),
+          targetBatch.id
+        );
+      } else {
+        db.prepare(`
+          INSERT INTO inventory (warehouse_id, product_id, batch_number, qty_on_hand, unit_cost)
+          VALUES (?, ?, 'BATCH-001', ?, ?)
+        `).run(targetWhId, id, delta, Number(prod.cost_price || 0));
+      }
+    } else if (delta < 0) {
+      let remaining = Math.abs(delta);
+      for (const batch of batches) {
+        if (remaining <= 0) break;
+        const onHand = Number(batch.qty_on_hand || 0);
+        if (onHand <= 0) continue;
+        const deduct = Math.min(onHand, remaining);
+        db.prepare('UPDATE inventory SET qty_on_hand = ? WHERE id = ?').run(roundQty(onHand - deduct), batch.id);
+        remaining = roundQty(remaining - deduct);
+      }
+    }
+
+    if (delta !== 0) {
+      const movementType = cleanReason
+        ? `${delta > 0 ? 'Stock Addition' : 'Stock Deduction'} (${cleanReason})`
+        : delta > 0
+          ? 'Stock Addition'
+          : 'Stock Deduction';
+      const noteText = cleanNotes || (mode === 'set' ? `Set quantity from ${currentWhQty} to ${cleanQty} ${prod.unit}` : `${delta > 0 ? 'Added' : 'Deducted'} ${Math.abs(delta)} ${prod.unit} in Products catalog`);
+      db.prepare(`
+        INSERT INTO stock_movements (warehouse_id, product_id, batch_number, movement_type, qty_change, unit_cost, reference_type, reference_id, notes, created_by)
+        VALUES (?, ?, 'BATCH-001', ?, ?, ?, 'Product Catalog', ?, ?, ?)
+      `).run(targetWhId, id, movementType, delta, Number(prod.cost_price || 0), prod.code, noteText, req.authUser!.id);
+
+      logAudit(
+        req.authUser!,
+        'Products',
+        delta > 0 ? 'Added Product Quantity' : 'Deducted Product Quantity',
+        'Product',
+        prod.code,
+        `${prod.name}: ${delta > 0 ? '+' : ''}${delta} ${prod.unit} at ${wh.name} (${currentWhQty} -> ${roundQty(currentWhQty + delta)})${cleanReason ? ` · ${cleanReason}` : ''}`
+      );
+    }
+
+    const updatedWhQty = roundQty(
+      Number((db.prepare('SELECT COALESCE(SUM(qty_on_hand), 0) as qty FROM inventory WHERE warehouse_id = ? AND product_id = ?').get(targetWhId, id) as { qty: number }).qty || 0)
+    );
+    const updatedTotalStock = roundQty(
+      Number((db.prepare('SELECT COALESCE(SUM(qty_on_hand), 0) as qty FROM inventory WHERE product_id = ?').get(id) as { qty: number }).qty || 0)
+    );
+
+    db.exec('COMMIT');
+    res.json({
+      ok: true,
+      productId: id,
+      warehouseId: targetWhId,
+      warehouseName: wh.name,
+      previousWarehouseQty: currentWhQty,
+      warehouseQty: updatedWhQty,
+      totalStock: updatedTotalStock,
+      delta,
+      message:
+        delta === 0
+          ? `No change needed for ${prod.name}. Current quantity is ${updatedWhQty} ${prod.unit}.`
+          : `${delta > 0 ? 'Added' : 'Deducted'} ${Math.abs(delta)} ${prod.unit} ${delta > 0 ? 'to' : 'from'} ${prod.name}. Total stock: ${updatedTotalStock} ${prod.unit}.`,
+    });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message || 'Failed to update product quantity.' });
+  }
 });
 
 coreRouter.put('/products/:id', requireAuth, requirePermission('products', 'edit'), (req, res) => {
   const id = Number(req.params.id);
-  const { name, categoryId, unit, costPrice, sellingPrice, taxRate, reorderLevel, isWeightBased, isActive, barcode, imageUrl, clearImage } = req.body || {};
+  const { name, categoryId, unit, costPrice, sellingPrice, taxRate, taxInclusive, reorderLevel, isWeightBased, isActive, barcode, imageUrl, clearImage } = req.body || {};
   if (barcode) {
     const dup = db.prepare('SELECT id FROM products WHERE barcode = ? AND id != ?').get(barcode.trim(), id);
     if (dup) {
@@ -1494,12 +1828,13 @@ coreRouter.put('/products/:id', requireAuth, requirePermission('products', 'edit
       cost_price = COALESCE(?, cost_price),
       selling_price = COALESCE(?, selling_price),
       tax_rate = COALESCE(?, tax_rate),
+      tax_inclusive = COALESCE(?, tax_inclusive),
       reorder_level = COALESCE(?, reorder_level),
       is_weight_based = COALESCE(?, is_weight_based),
       is_active = COALESCE(?, is_active),
       barcode = COALESCE(?, barcode)
     WHERE id = ?
-  `).run(name ?? null, categoryId ?? null, unit ?? null, costPrice ?? null, sellingPrice ?? null, taxRate ?? null, reorderLevel ?? null, isWeightBased ?? null, isActive ?? null, barcode ?? null, id);
+  `).run(name ?? null, categoryId ?? null, unit ?? null, costPrice ?? null, sellingPrice ?? null, taxRate ?? null, taxInclusive ?? null, reorderLevel ?? null, isWeightBased ?? null, isActive ?? null, barcode ?? null, id);
 
   if (clearImage) {
     db.prepare('UPDATE products SET image_url = NULL WHERE id = ?').run(id);

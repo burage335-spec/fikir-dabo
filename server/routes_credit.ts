@@ -427,7 +427,7 @@ creditRouter.get('/client-portal/catalog', requireClientAuth, (_req, res) => {
        FROM products p
        JOIN categories c ON c.id = p.category_id
        WHERE p.is_active = 1 AND p.product_type = 'Finished Good'
-       ORDER BY c.id ASC, p.name ASC`
+       ORDER BY p.selling_price ASC, p.name ASC`
     )
     .all();
 

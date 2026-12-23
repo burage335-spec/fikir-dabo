@@ -841,7 +841,7 @@ export function CreditOrdersView({ user }: { user: AuthUser }) {
                           {c.contact_person || 'No contact person'} · {c.phone || 'No phone'}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-right font-mono-num">{formatETB(c.credit_limit)}</td>
+                      <td className="px-4 py-3 text-right font-mono-num">{Number(c.credit_limit || 0) > 0 ? formatETB(c.credit_limit) : 'No Limit'}</td>
                       <td className="px-4 py-3 text-right font-mono-num whitespace-nowrap">
                         <div className="text-[#B45309] dark:text-[#FBBF24]">Open: {formatETB(c.pending_orders_total || 0)}</div>
                         <div className="font-semibold text-[#B91C1C] dark:text-[#FCA5A5]">AR: {formatETB(c.balance)}</div>
@@ -1126,7 +1126,7 @@ export function CreditOrdersView({ user }: { user: AuthUser }) {
                 <input type="email" value={profileForm.email} onChange={(e) => setProfileForm({ ...profileForm, email: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg bg-[#FAF8F5] dark:bg-[#241C17]" />
               </div>
               <div>
-                <label className="block text-[11px] text-[#6B5E53] mb-1">Credit Limit (ETB)</label>
+                <label className="block text-[11px] text-[#6B5E53] mb-1">Credit Limit (ETB, 0 = No Limit)</label>
                 <input type="number" step="0.01" value={profileForm.creditLimit} onChange={(e) => setProfileForm({ ...profileForm, creditLimit: e.target.value })} className="w-full px-3 py-2 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg bg-[#FAF8F5] dark:bg-[#241C17]" />
               </div>
             </div>

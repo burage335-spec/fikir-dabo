@@ -39,6 +39,7 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
   const [loading, setLoading] = useState(true);
   const [shopInfo, setShopInfo] = useState<ShopHeaderInfo>(() => extractShopInfo({}));
   const [printReport, setPrintReport] = useState<PrintableReportConfig | null>(null);
+  const [creditFilter, setCreditFilter] = useState<'all' | 'owing'>('all');
 
   useEffect(() => {
     apiFetch('/api/branches').then(setBranches).catch(() => {});
@@ -64,6 +65,24 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
   }
 
   const k = data?.kpis || {};
+  const cs = data?.creditSummary || {
+    totalClients: 0,
+    clientsOwingCount: 0,
+    settledClientsCount: 0,
+    unlimitedClientsCount: 0,
+    totalOwed: 0,
+    totalCappedOwed: 0,
+    totalDeliveredReceivable: 0,
+    totalPendingOrders: 0,
+    totalPaid: 0,
+    totalOrdered: 0,
+    totalCreditLimit: 0,
+  };
+  const allCreditClients: any[] = data?.creditClients || [];
+  const visibleCreditClients =
+    creditFilter === 'owing'
+      ? allCreditClients.filter((c) => Number(c.amount_owed || 0) > 0)
+      : allCreditClients;
   const salesChartData = {
     labels: (data?.salesChart || []).map((r: any) => r.day.slice(5)),
     datasets: [
@@ -200,6 +219,23 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
                       cost: formatETB(kc.total_cost),
                     })),
                   },
+                  {
+                    title: 'Credit Clients & Outstanding Balances',
+                    columns: [
+                      { key: 'client', label: 'Client' },
+                      { key: 'orders', label: 'Orders', align: 'right' },
+                      { key: 'paid', label: 'Paid (ETB)', align: 'right' },
+                      { key: 'owed', label: 'Amount Owed (ETB)', align: 'right' },
+                      { key: 'status', label: 'Status' },
+                    ],
+                    rows: allCreditClients.map((c: any) => ({
+                      client: `${c.name} (${c.code})`,
+                      orders: c.order_count,
+                      paid: formatETB(c.total_paid),
+                      owed: formatETB(c.amount_owed),
+                      status: c.status,
+                    })),
+                  },
                 ],
               });
             }}
@@ -237,6 +273,135 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
             <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1">{card.sub}</div>
           </button>
         ))}
+      </div>
+
+      {/* Credit Clients & Credit Status Summary */}
+      <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Credit Clients & Balances')}</h3>
+            <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+              {cs.totalClients} {t('credit clients')} · {cs.clientsOwingCount} {t('owing')} · {cs.settledClientsCount} {t('clear')}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setCreditFilter('all')}
+                className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                  creditFilter === 'all'
+                    ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+                    : 'text-[#6B5E53] dark:text-[#B5A89B]'
+                }`}
+              >
+                {t('All')} ({cs.totalClients})
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreditFilter('owing')}
+                className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                  creditFilter === 'owing'
+                    ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+                    : 'text-[#6B5E53] dark:text-[#B5A89B]'
+                }`}
+              >
+                {t('Owing Only')} ({cs.clientsOwingCount})
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('credit_orders')}
+              className="px-3 py-1.5 text-xs font-medium bg-[#4A2C1D] hover:bg-[#3A2216] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg whitespace-nowrap"
+            >
+              {t('Manage Credit Orders')}
+            </button>
+          </div>
+        </div>
+
+        {/* Small Summary Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+          <div className="bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg p-3">
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Owed to Company')}</div>
+            <div className={`font-mono-num text-base font-semibold mt-0.5 ${Number(cs.totalOwed) > 0 ? 'text-[#B45309] dark:text-[#FBBF24]' : 'text-[#1F1713] dark:text-[#F5EFE6]'}`}>
+              {formatETB(cs.totalOwed)}
+            </div>
+            <div className="text-[10px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5 font-mono-num">
+              {t('Delivered')}: {formatETB(cs.totalDeliveredReceivable)} · {t('Pending')}: {formatETB(cs.totalPendingOrders)}
+            </div>
+          </div>
+          <div className="bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg p-3">
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Paid')}</div>
+            <div className="font-mono-num text-base font-semibold text-[#15803D] dark:text-[#4ADE80] mt-0.5">
+              {formatETB(cs.totalPaid)}
+            </div>
+            <div className="text-[10px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5 font-mono-num">
+              {t('Total Ordered')}: {formatETB(cs.totalOrdered)}
+            </div>
+          </div>
+          <div className="bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg p-3">
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Clients Owing')}</div>
+            <div className="font-mono-num text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6] mt-0.5">
+              {cs.clientsOwingCount} / {cs.totalClients}
+            </div>
+            <div className="text-[10px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5">
+              {cs.settledClientsCount} {t('clear with zero balance')}
+            </div>
+          </div>
+        </div>
+
+        {/* Credit Clients Table */}
+        {visibleCreditClients.length === 0 ? (
+          <div className="py-6 text-center text-xs text-[#6B5E53] dark:text-[#B5A89B] border border-dashed border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+            {creditFilter === 'owing' ? t('No credit clients currently owe money.') : t('No credit clients registered yet.')}
+          </div>
+        ) : (
+          <div className="overflow-x-auto max-h-72 overflow-y-auto border border-[#F1ECE4] dark:border-[#2A201A] rounded-lg">
+            <table className="w-full text-xs">
+              <thead className="sticky top-0 bg-[#FAF8F5] dark:bg-[#241C17] border-b border-[#E8E2D9] dark:border-[#332720] text-[#6B5E53] dark:text-[#B5A89B]">
+                <tr>
+                  <th className="text-left px-3 py-2 font-medium">{t('Client')}</th>
+                  <th className="text-right px-3 py-2 font-medium">{t('Orders')}</th>
+                  <th className="text-right px-3 py-2 font-medium">{t('Paid')}</th>
+                  <th className="text-right px-3 py-2 font-medium">{t('Amount Owed')}</th>
+                  <th className="text-right px-3 py-2 font-medium">{t('Status')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+                {visibleCreditClients.map((c: any) => (
+                  <tr
+                    key={c.id}
+                    onClick={() => onNavigate('credit_orders')}
+                    className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17] cursor-pointer transition-colors"
+                  >
+                    <td className="px-3 py-2">
+                      <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{c.name}</div>
+                      <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] font-mono-num">
+                        {c.code}{c.contact_person ? ` · ${c.contact_person}` : ''}{c.phone ? ` · ${c.phone}` : ''}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{c.order_count}</td>
+                    <td className="px-3 py-2 text-right font-mono-num text-[#15803D] dark:text-[#4ADE80] whitespace-nowrap">{formatETB(c.total_paid)}</td>
+                    <td className={`px-3 py-2 text-right font-mono-num font-semibold whitespace-nowrap ${
+                      Number(c.amount_owed) > 0 ? 'text-[#B45309] dark:text-[#FBBF24]' : 'text-[#6B5E53] dark:text-[#B5A89B]'
+                    }`}>
+                      {formatETB(c.amount_owed)}
+                    </td>
+                    <td className={`px-3 py-2 text-right font-medium whitespace-nowrap ${
+                      c.status === 'Over Limit'
+                        ? 'text-[#B91C1C] dark:text-[#F87171]'
+                        : c.status === 'Owing' || c.status === 'Pending Order'
+                          ? 'text-[#B45309] dark:text-[#FBBF24]'
+                          : 'text-[#15803D] dark:text-[#4ADE80]'
+                    }`}>
+                      {t(c.status)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Charts Row */}
