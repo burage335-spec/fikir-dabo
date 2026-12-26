@@ -956,9 +956,14 @@ export function CreditOrdersView({ user }: { user: AuthUser }) {
                   <Plus className="w-3 h-3" /> Add Item
                 </button>
               </div>
+              <div className="grid grid-cols-12 gap-2 text-[10px] font-medium text-[#6B5E53] dark:text-[#B5A89B] px-0.5">
+                <span className="col-span-7">{t('Product')}</span>
+                <span className="col-span-4">{t('Order Qty')}</span>
+              </div>
               {newOrderItems.map((it, idx) => (
                 <div key={idx} className="grid grid-cols-12 gap-2 items-center">
                   <select
+                    aria-label="Product"
                     required
                     value={it.productId}
                     onChange={(e) => {
@@ -973,6 +978,7 @@ export function CreditOrdersView({ user }: { user: AuthUser }) {
                     ))}
                   </select>
                   <input
+                    aria-label="Order Qty"
                     type="number"
                     min="1"
                     step="1"
@@ -996,13 +1002,16 @@ export function CreditOrdersView({ user }: { user: AuthUser }) {
                 </div>
               ))}
             </div>
-            <textarea
-              rows={2}
-              placeholder="Delivery notes (optional)"
-              value={newOrderForm.notes}
-              onChange={(e) => setNewOrderForm({ ...newOrderForm, notes: e.target.value })}
-              className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg bg-[#FAF8F5] dark:bg-[#241C17]"
-            />
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Delivery Notes')}</label>
+              <textarea
+                rows={2}
+                placeholder="Delivery instructions (optional)"
+                value={newOrderForm.notes}
+                onChange={(e) => setNewOrderForm({ ...newOrderForm, notes: e.target.value })}
+                className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg bg-[#FAF8F5] dark:bg-[#241C17]"
+              />
+            </div>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setShowNewOrder(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">Cancel</button>
               <button type="submit" className="px-4 py-2 text-xs font-semibold bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">Create Credit Order</button>

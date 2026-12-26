@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FIKIR ERP</string>
+    <string name="default_server_url">https://fikir-bakeryerp.vercel.app/</string>
+    <string name="shortcut_server_settings_short">Server URL</string>
+    <string name="shortcut_server_settings_long">Change ERP Server URL</string>
+    <string name="error_title">Unable to Connect</string>
+    <string name="error_subtitle">Check your internet connection and make sure the ERP server address is reachable.</string>
+    <string name="btn_retry">Retry</string>
+    <string name="btn_server_settings">Server URL</string>
+</resources>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="espresso_dark">#1C1410</color>
+    <color name="espresso_primary">#4A2C1D</color>
+    <color name="antique_gold">#B47B2B</color>
+    <color name="gold_light">#E5B966</color>
+    <color name="cream_bg">#FAF8F5</color>
+    <color name="cream_text">#F5EFE6</color>
+    <color name="muted_text">#B5A89B</color>
+    <color name="ic_launcher_background">#1C1410</color>
+</resources>

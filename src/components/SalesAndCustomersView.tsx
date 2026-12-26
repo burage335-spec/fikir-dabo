@@ -480,22 +480,43 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
           <form onSubmit={handleAddCustomer} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-md space-y-3">
             <h3 className="text-sm font-semibold">{t('New Customer Account')}</h3>
-            <input required placeholder="Full Name or Company" value={custForm.name} onChange={(e) => setCustForm({ ...custForm, name: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            <div className="grid grid-cols-2 gap-2">
-              <select value={custForm.customerType} onChange={(e) => setCustForm({ ...custForm, customerType: e.target.value, isCreditClient: e.target.value === 'Credit Client' })} className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-                <option value="Credit Client">Credit Client</option>
-                <option value="Corporate">Corporate</option>
-                <option value="VIP Retail">VIP Retail</option>
-                <option value="Retail">Retail</option>
-              </select>
-              <input required placeholder="Phone (+251...)" value={custForm.phone} onChange={(e) => setCustForm({ ...custForm, phone: e.target.value })} className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Full Name or Company')}</label>
+              <input required placeholder="e.g. Gambella University" value={custForm.name} onChange={(e) => setCustForm({ ...custForm, name: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <input placeholder="TIN Number" value={custForm.tinNumber} onChange={(e) => setCustForm({ ...custForm, tinNumber: e.target.value })} className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
-              <input placeholder="Contact Person" value={custForm.contactPerson} onChange={(e) => setCustForm({ ...custForm, contactPerson: e.target.value })} className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Customer Type')}</label>
+                <select value={custForm.customerType} onChange={(e) => setCustForm({ ...custForm, customerType: e.target.value, isCreditClient: e.target.value === 'Credit Client' })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                  <option value="Credit Client">Credit Client</option>
+                  <option value="Corporate">Corporate</option>
+                  <option value="VIP Retail">VIP Retail</option>
+                  <option value="Retail">Retail</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Phone')}</label>
+                <input required placeholder="+251..." value={custForm.phone} onChange={(e) => setCustForm({ ...custForm, phone: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
             </div>
-            <input placeholder="Email" value={custForm.email} onChange={(e) => setCustForm({ ...custForm, email: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            <input type="number" placeholder="Credit Limit (ETB)" value={custForm.creditLimit} onChange={(e) => setCustForm({ ...custForm, creditLimit: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('TIN Number')}</label>
+                <input placeholder="e.g. 0012345678" value={custForm.tinNumber} onChange={(e) => setCustForm({ ...custForm, tinNumber: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Contact Person')}</label>
+                <input placeholder="Full name" value={custForm.contactPerson} onChange={(e) => setCustForm({ ...custForm, contactPerson: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Email (optional)')}</label>
+              <input type="email" placeholder="client@email.com" value={custForm.email} onChange={(e) => setCustForm({ ...custForm, email: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Credit Limit (ETB)')}</label>
+              <input type="number" min="0" placeholder="0 (leave 0 for cash only)" value={custForm.creditLimit} onChange={(e) => setCustForm({ ...custForm, creditLimit: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowNewCust(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">{t('Cancel')}</button>
               <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">{t('Save Customer')}</button>
@@ -564,7 +585,10 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
           <form onSubmit={handleRecordPayment} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-sm space-y-3">
             <h3 className="text-sm font-semibold">{t('Collect Payment')} · {payModal.name}</h3>
             <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Balance: {formatETB(payModal.balance)}</p>
-            <input type="number" step="0.01" required value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Payment Amount (ETB)')}</label>
+              <input type="number" step="0.01" min="0.01" required placeholder="0.00" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+            </div>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setPayModal(null)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">{t('Cancel')}</button>
               <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">{t('Post Collection')}</button>

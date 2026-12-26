@@ -383,10 +383,22 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
       {mode === 'branches' && (
         <div className="space-y-4">
           <form onSubmit={createBranch} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
-            <input required placeholder="Code (BR-PIAS)" value={brForm.code} onChange={(e) => setBrForm({ ...brForm, code: e.target.value })} className="px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            <input required placeholder="Branch Name" value={brForm.name} onChange={(e) => setBrForm({ ...brForm, name: e.target.value })} className="sm:col-span-2 px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            <input required placeholder="Address" value={brForm.address} onChange={(e) => setBrForm({ ...brForm, address: e.target.value })} className="px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            <input placeholder="Manager" value={brForm.managerName} onChange={(e) => setBrForm({ ...brForm, managerName: e.target.value })} className="px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Branch Code')}</label>
+              <input required placeholder="e.g. BR-PIAS" value={brForm.code} onChange={(e) => setBrForm({ ...brForm, code: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Branch Name')}</label>
+              <input required placeholder="e.g. Gambella Main Branch" value={brForm.name} onChange={(e) => setBrForm({ ...brForm, name: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Address')}</label>
+              <input required placeholder="City / street" value={brForm.address} onChange={(e) => setBrForm({ ...brForm, address: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Manager')}</label>
+              <input placeholder="Manager name" value={brForm.managerName} onChange={(e) => setBrForm({ ...brForm, managerName: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            </div>
             <button type="submit" className="px-3 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center justify-center gap-1">
               <Plus className="w-3.5 h-3.5" /> {t('Add Branch')}
             </button>
@@ -755,8 +767,14 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
           <div className="lg:col-span-4 space-y-4">
             <form onSubmit={createRole} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 space-y-2.5">
               <div className="text-xs font-semibold">{t('Create Custom Role')}</div>
-              <input required placeholder="Role Name" value={roleForm.name} onChange={(e) => setRoleForm({ ...roleForm, name: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-              <input placeholder={t('Description')} value={roleForm.description} onChange={(e) => setRoleForm({ ...roleForm, description: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Role Name')}</label>
+                <input required placeholder="e.g. Shift Supervisor" value={roleForm.name} onChange={(e) => setRoleForm({ ...roleForm, name: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Description')}</label>
+                <input placeholder="What this role can access" value={roleForm.description} onChange={(e) => setRoleForm({ ...roleForm, description: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
               <button type="submit" className="w-full py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">{t('Add Role')}</button>
             </form>
             <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">

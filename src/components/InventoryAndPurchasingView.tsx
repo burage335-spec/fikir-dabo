@@ -7,6 +7,7 @@ import { downloadOrderPdf, extractShopInfo, type OrderPdfDocument } from '../uti
 import type { PrintableReportConfig } from '../utils/reportPdf.ts';
 import { OrderDocumentModal } from './OrderDocumentModal.tsx';
 import { ReportPrintModal } from './ReportPrintModal.tsx';
+import { InventoryCountsPanel } from './InventoryCountsPanel.tsx';
 
 type Mode =
   | 'inventory'
@@ -48,6 +49,7 @@ export function InventoryAndPurchasingView({
 
   // Form states
   const [whFilter, setWhFilter] = useState('all');
+  const [inventoryTab, setInventoryTab] = useState<'batches' | 'counts'>('batches');
   const [showWhModal, setShowWhModal] = useState(false);
   const [whForm, setWhForm] = useState({ branchId: '1', code: '', name: '', type: 'Retail & Finished' });
   const [trForm, setTrForm] = useState({ fromWarehouseId: '1', toWarehouseId: '3', productId: '1', batchNumber: 'ITM-001-01', qty: '5', notes: '' });
@@ -602,20 +604,32 @@ export function InventoryAndPurchasingView({
               <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
                 <form onSubmit={createWarehouse} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-md space-y-3">
                   <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Add Warehouse')}</h3>
-                  <select value={whForm.branchId} onChange={(e) => setWhForm({ ...whForm, branchId: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                    {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-                  </select>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input required placeholder="Code (e.g. WH-GD-COLD)" value={whForm.code} onChange={(e) => setWhForm({ ...whForm, code: e.target.value })} className="px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
-                    <select value={whForm.type} onChange={(e) => setWhForm({ ...whForm, type: e.target.value })} className="px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                      <option>Retail &amp; Finished</option>
-                      <option>Raw Materials</option>
-                      <option>Cold Chain</option>
-                      <option>Dry Storage</option>
-                      <option>General</option>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Branch')}</label>
+                    <select value={whForm.branchId} onChange={(e) => setWhForm({ ...whForm, branchId: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                      {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                     </select>
                   </div>
-                  <input required placeholder="Warehouse Name" value={whForm.name} onChange={(e) => setWhForm({ ...whForm, name: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Warehouse Code')}</label>
+                      <input required placeholder="e.g. WH-GD-COLD" value={whForm.code} onChange={(e) => setWhForm({ ...whForm, code: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Storage Type')}</label>
+                      <select value={whForm.type} onChange={(e) => setWhForm({ ...whForm, type: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                        <option>Retail &amp; Finished</option>
+                        <option>Raw Materials</option>
+                        <option>Cold Chain</option>
+                        <option>Dry Storage</option>
+                        <option>General</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Warehouse Name')}</label>
+                    <input required placeholder="e.g. Main Finished Goods Store" value={whForm.name} onChange={(e) => setWhForm({ ...whForm, name: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                  </div>
                   <div className="flex justify-end gap-2 pt-2">
                     <button type="button" onClick={() => setShowWhModal(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">{t('Cancel')}</button>
                     <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg">{t('Save Warehouse')}</button>
@@ -628,6 +642,41 @@ export function InventoryAndPurchasingView({
 
         {mode === 'inventory' && (
           <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-2">
+              <div className="inline-flex rounded-lg bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] p-1">
+                <button
+                  type="button"
+                  onClick={() => setInventoryTab('batches')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                    inventoryTab === 'batches'
+                      ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+                      : 'text-[#6B5E53] dark:text-[#B5A89B] hover:text-[#1F1713] dark:hover:text-[#F5EFE6]'
+                  }`}
+                >
+                  {t('Stock Batches & Ledger')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInventoryTab('counts')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                    inventoryTab === 'counts'
+                      ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+                      : 'text-[#6B5E53] dark:text-[#B5A89B] hover:text-[#1F1713] dark:hover:text-[#F5EFE6]'
+                  }`}
+                >
+                  {t('Daily / Weekly / Monthly Counts')}
+                </button>
+              </div>
+            </div>
+            {inventoryTab === 'counts' ? (
+              <InventoryCountsPanel
+                user={user}
+                warehouses={warehouses}
+                settings={settings}
+                onStockChanged={load}
+              />
+            ) : (
+            <>
             <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
               <div>
                 <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Inventory Batches & Expiry Control (FIFO)')}</h2>
@@ -760,6 +809,8 @@ export function InventoryAndPurchasingView({
                 ))}
               </div>
             </div>
+            </>
+            )}
           </div>
         )}
 
@@ -832,19 +883,34 @@ export function InventoryAndPurchasingView({
         {mode === 'stock_adjustments' && (
           <div className="space-y-4">
             <form onSubmit={submitAdjustment} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
-              <select value={adjForm.warehouseId} onChange={(e) => setAdjForm({ ...adjForm, warehouseId: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-              </select>
-              <select value={adjForm.productId} onChange={(e) => setAdjForm({ ...adjForm, productId: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                {products.map((p) => <option key={p.id} value={p.id}>{t(p.name)}</option>)}
-              </select>
-              <input placeholder={t('Batch')} value={adjForm.batchNumber} onChange={(e) => setAdjForm({ ...adjForm, batchNumber: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
-              <select value={adjForm.reason} onChange={(e) => setAdjForm({ ...adjForm, reason: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                <option>Spoilage / Stale</option>
-                <option>Damaged Packaging</option>
-                <option>Stock Count Variance</option>
-              </select>
-              <input type="number" step="0.5" placeholder={t('Qty Change')} value={adjForm.qtyChange} onChange={(e) => setAdjForm({ ...adjForm, qtyChange: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Warehouse')}</label>
+                <select value={adjForm.warehouseId} onChange={(e) => setAdjForm({ ...adjForm, warehouseId: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                  {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Product')}</label>
+                <select value={adjForm.productId} onChange={(e) => setAdjForm({ ...adjForm, productId: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                  {products.map((p) => <option key={p.id} value={p.id}>{t(p.name)}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Batch')}</label>
+                <input placeholder="e.g. BATCH-001" value={adjForm.batchNumber} onChange={(e) => setAdjForm({ ...adjForm, batchNumber: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Reason')}</label>
+                <select value={adjForm.reason} onChange={(e) => setAdjForm({ ...adjForm, reason: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                  <option>Spoilage / Stale</option>
+                  <option>Damaged Packaging</option>
+                  <option>Stock Count Variance</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Qty Change (+/-)')}</label>
+                <input type="number" step="0.5" placeholder="-2 or +5" value={adjForm.qtyChange} onChange={(e) => setAdjForm({ ...adjForm, qtyChange: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+              </div>
               <button type="submit" className="px-3 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg">{t('Submit Adjustment')}</button>
             </form>
             <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
@@ -924,9 +990,16 @@ export function InventoryAndPurchasingView({
                     <span className="text-[11px] font-semibold text-[#6B5E53] dark:text-[#B5A89B]">Line Items ({poItems.length})</span>
                     <button type="button" onClick={addPoLine} className="text-[11px] text-[#B47B2B] dark:text-[#E5B966] font-medium hover:underline">+ Add Line Item</button>
                   </div>
+                  <div className="grid grid-cols-12 gap-2 text-[10px] font-medium text-[#6B5E53] dark:text-[#B5A89B] px-0.5">
+                    <span className="col-span-5">{t('Product')}</span>
+                    <span className="col-span-2">{t('Order Qty')}</span>
+                    <span className="col-span-2">{t('Unit Cost (ETB)')}</span>
+                    <span className="col-span-2">{t('VAT %')}</span>
+                  </div>
                   {poItems.map((line, idx) => (
                     <div key={idx} className="grid grid-cols-12 gap-2 items-center">
                       <select
+                        aria-label="Product"
                         value={line.productId}
                         onChange={(e) => {
                           const prod = products.find((p) => String(p.id) === e.target.value);
@@ -940,9 +1013,9 @@ export function InventoryAndPurchasingView({
                       >
                         {products.map((p) => <option key={p.id} value={p.id}>{t(p.name)} ({p.unit})</option>)}
                       </select>
-                      <input type="number" step="0.1" min="0.1" placeholder={t('Qty')} value={line.qtyOrdered} onChange={(e) => updatePoLine(idx, { qtyOrdered: e.target.value })} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
-                      <input type="number" step="0.01" placeholder={t('Unit Cost')} value={line.unitCost} onChange={(e) => updatePoLine(idx, { unitCost: e.target.value })} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
-                      <input type="number" step="0.1" placeholder="VAT %" value={line.taxRate} onChange={(e) => updatePoLine(idx, { taxRate: e.target.value })} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+                      <input type="number" step="0.1" min="0.1" aria-label="Order Qty" placeholder={t('Qty')} value={line.qtyOrdered} onChange={(e) => updatePoLine(idx, { qtyOrdered: e.target.value })} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+                      <input type="number" step="0.01" aria-label="Unit Cost" placeholder={t('Unit Cost')} value={line.unitCost} onChange={(e) => updatePoLine(idx, { unitCost: e.target.value })} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+                      <input type="number" step="0.1" aria-label="VAT %" placeholder="VAT %" value={line.taxRate} onChange={(e) => updatePoLine(idx, { taxRate: e.target.value })} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
                       <button type="button" onClick={() => removePoLine(idx)} disabled={poItems.length <= 1} className="col-span-1 p-1.5 text-[#B91C1C] dark:text-[#F87171] disabled:opacity-30 flex justify-center">
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -950,8 +1023,11 @@ export function InventoryAndPurchasingView({
                   ))}
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <input placeholder="PO Notes (delivery instructions, terms...)" value={poForm.notes} onChange={(e) => setPoForm({ ...poForm, notes: e.target.value })} className="flex-1 min-w-[200px] px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                <div className="flex flex-wrap items-end justify-between gap-2 pt-1">
+                  <div className="flex-1 min-w-[200px]">
+                    <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('PO Notes')}</label>
+                    <input placeholder="Delivery instructions, payment terms..." value={poForm.notes} onChange={(e) => setPoForm({ ...poForm, notes: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                  </div>
                   <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg flex items-center gap-1.5">
                     <Plus className="w-3.5 h-3.5" /> {t('Create Purchase Order')}
                   </button>
@@ -1031,9 +1107,16 @@ export function InventoryAndPurchasingView({
                           + Add Received Item
                         </button>
                       </div>
+                      <div className="grid grid-cols-12 gap-2 text-[10px] font-medium text-[#6B5E53] dark:text-[#B5A89B] px-0.5">
+                        <span className="col-span-5">{t('Product')}</span>
+                        <span className="col-span-2">{t('Received Qty')}</span>
+                        <span className="col-span-2">{t('Unit Cost (ETB)')}</span>
+                        <span className="col-span-2">{t('VAT %')}</span>
+                      </div>
                       {directGrnItems.map((line, idx) => (
                         <div key={idx} className="grid grid-cols-12 gap-2 items-center">
                           <select
+                            aria-label="Product"
                             value={line.productId}
                             onChange={(e) => {
                               const prod = products.find((p) => String(p.id) === e.target.value);
@@ -1048,9 +1131,9 @@ export function InventoryAndPurchasingView({
                           >
                             {products.map((p) => <option key={p.id} value={p.id}>{t(p.name)} ({p.unit})</option>)}
                           </select>
-                          <input type="number" step="0.1" min="0.1" placeholder={t('Qty')} value={line.qtyReceived} onChange={(e) => setDirectGrnItems(directGrnItems.map((x, i) => i === idx ? { ...x, qtyReceived: e.target.value } : x))} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
-                          <input type="number" step="0.01" placeholder={t('Unit Cost')} value={line.unitCost} onChange={(e) => setDirectGrnItems(directGrnItems.map((x, i) => i === idx ? { ...x, unitCost: e.target.value } : x))} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
-                          <input type="number" step="0.1" placeholder="VAT %" value={line.taxRate} onChange={(e) => setDirectGrnItems(directGrnItems.map((x, i) => i === idx ? { ...x, taxRate: e.target.value } : x))} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+                          <input type="number" step="0.1" min="0.1" aria-label="Received Qty" placeholder={t('Qty')} value={line.qtyReceived} onChange={(e) => setDirectGrnItems(directGrnItems.map((x, i) => i === idx ? { ...x, qtyReceived: e.target.value } : x))} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+                          <input type="number" step="0.01" aria-label="Unit Cost" placeholder={t('Unit Cost')} value={line.unitCost} onChange={(e) => setDirectGrnItems(directGrnItems.map((x, i) => i === idx ? { ...x, unitCost: e.target.value } : x))} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+                          <input type="number" step="0.1" aria-label="VAT %" placeholder="VAT %" value={line.taxRate} onChange={(e) => setDirectGrnItems(directGrnItems.map((x, i) => i === idx ? { ...x, taxRate: e.target.value } : x))} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
                           <button type="button" onClick={() => directGrnItems.length > 1 && setDirectGrnItems(directGrnItems.filter((_, i) => i !== idx))} disabled={directGrnItems.length <= 1} className="col-span-1 p-1.5 text-[#B91C1C] dark:text-[#F87171] disabled:opacity-30 flex justify-center">
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1058,9 +1141,12 @@ export function InventoryAndPurchasingView({
                       ))}
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <input placeholder="Receiving notes / delivery vehicle / inspection..." value={directGrnForm.notes} onChange={(e) => setDirectGrnForm({ ...directGrnForm, notes: e.target.value })} className="flex-1 min-w-[200px] px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
-                      <label className="flex items-center gap-1.5 text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+                    <div className="flex flex-wrap items-end justify-between gap-2">
+                      <div className="flex-1 min-w-[200px]">
+                        <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Receiving Notes')}</label>
+                        <input placeholder="Delivery vehicle, inspection note..." value={directGrnForm.notes} onChange={(e) => setDirectGrnForm({ ...directGrnForm, notes: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                      </div>
+                      <label className="flex items-center gap-1.5 text-xs text-[#6B5E53] dark:text-[#B5A89B] pb-2">
                         <input type="checkbox" checked={directGrnForm.generateBarcodes} onChange={(e) => setDirectGrnForm({ ...directGrnForm, generateBarcodes: e.target.checked })} />
                         Auto-generate barcodes
                       </label>
@@ -1273,11 +1359,17 @@ export function InventoryAndPurchasingView({
                     <span className="text-[11px] font-semibold text-[#6B5E53] dark:text-[#B5A89B]">Items to Issue ({issItems.length})</span>
                     <button type="button" onClick={addIssueLine} className="text-[11px] text-[#B47B2B] dark:text-[#E5B966] font-medium hover:underline">+ Add Item</button>
                   </div>
+                  <div className="grid grid-cols-12 gap-2 text-[10px] font-medium text-[#6B5E53] dark:text-[#B5A89B] px-0.5">
+                    <span className="col-span-6">{t('Product')}</span>
+                    <span className="col-span-3">{t('Batch (optional)')}</span>
+                    <span className="col-span-2">{t('Issue Qty')}</span>
+                  </div>
                   {issItems.map((line, idx) => {
                     const avail = getAvailableStockForWh(issForm.warehouseId, line.productId);
                     return (
                       <div key={idx} className="grid grid-cols-12 gap-2 items-center">
                         <select
+                          aria-label="Product"
                           value={line.productId}
                           onChange={(e) => setIssItems(issItems.map((x, i) => i === idx ? { ...x, productId: e.target.value } : x))}
                           className="col-span-6 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
@@ -1289,7 +1381,8 @@ export function InventoryAndPurchasingView({
                           ))}
                         </select>
                         <input
-                          placeholder="Batch (optional / FIFO)"
+                          aria-label="Batch"
+                          placeholder="Auto FIFO"
                           value={line.batchNumber}
                           onChange={(e) => setIssItems(issItems.map((x, i) => i === idx ? { ...x, batchNumber: e.target.value } : x))}
                           className="col-span-3 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]"
@@ -1299,6 +1392,7 @@ export function InventoryAndPurchasingView({
                           step="0.1"
                           min="0.1"
                           max={avail > 0 ? avail : undefined}
+                          aria-label="Issue Qty"
                           placeholder={t('Qty')}
                           value={line.qty}
                           onChange={(e) => setIssItems(issItems.map((x, i) => i === idx ? { ...x, qty: e.target.value } : x))}
@@ -1317,8 +1411,11 @@ export function InventoryAndPurchasingView({
                   })}
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <input placeholder="Issuing remarks (shift, production batch reference...)" value={issForm.notes} onChange={(e) => setIssForm({ ...issForm, notes: e.target.value })} className="flex-1 min-w-[200px] px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                <div className="flex flex-wrap items-end justify-between gap-2 pt-1">
+                  <div className="flex-1 min-w-[200px]">
+                    <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Issuing Remarks')}</label>
+                    <input placeholder="Shift or production batch reference..." value={issForm.notes} onChange={(e) => setIssForm({ ...issForm, notes: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                  </div>
                   <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg flex items-center gap-1.5">
                     <ClipboardCheck className="w-3.5 h-3.5" /> {t('Create Issuing Order')}
                   </button>
@@ -1533,18 +1630,33 @@ export function InventoryAndPurchasingView({
               <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
                 <form onSubmit={createSupplier} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-md space-y-3">
                   <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Add Supplier')}</h3>
-                  <input required placeholder="Company Name" value={supForm.name} onChange={(e) => setSupForm({ ...supForm, name: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
-                  <input required placeholder="Contact Person" value={supForm.contactPerson} onChange={(e) => setSupForm({ ...supForm, contactPerson: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
-                  <div className="grid grid-cols-2 gap-2">
-                    <input required placeholder={t('Phone')} value={supForm.phone} onChange={(e) => setSupForm({ ...supForm, phone: e.target.value })} className="px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
-                    <input type="email" placeholder="Email (optional)" value={supForm.email} onChange={(e) => setSupForm({ ...supForm, email: e.target.value })} className="px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Company Name')}</label>
+                    <input required placeholder="e.g. Gambella Flour Mill" value={supForm.name} onChange={(e) => setSupForm({ ...supForm, name: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
                   </div>
-                  <select value={supForm.paymentTerms} onChange={(e) => setSupForm({ ...supForm, paymentTerms: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                    <option>Net 30</option>
-                    <option>Net 15</option>
-                    <option>Net 7</option>
-                    <option>Cash on Delivery</option>
-                  </select>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Contact Person')}</label>
+                    <input required placeholder="Full name" value={supForm.contactPerson} onChange={(e) => setSupForm({ ...supForm, contactPerson: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Phone')}</label>
+                      <input required placeholder="+251..." value={supForm.phone} onChange={(e) => setSupForm({ ...supForm, phone: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Email (optional)')}</label>
+                      <input type="email" placeholder="supplier@email.com" value={supForm.email} onChange={(e) => setSupForm({ ...supForm, email: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Payment Terms')}</label>
+                    <select value={supForm.paymentTerms} onChange={(e) => setSupForm({ ...supForm, paymentTerms: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                      <option>Net 30</option>
+                      <option>Net 15</option>
+                      <option>Net 7</option>
+                      <option>Cash on Delivery</option>
+                    </select>
+                  </div>
                   <div className="flex justify-end gap-2">
                     <button type="button" onClick={() => setShowSupModal(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">{t('Cancel')}</button>
                     <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg">{t('Save Supplier')}</button>

@@ -93,7 +93,7 @@ export function createApiApp(): Express {
     }
 
     if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
-      const syncMirrors = /\/(users|branches|products|employees|pos|auth|customers|credit-orders|client-portal)/.test(req.path);
+      const syncMirrors = /\/(users|branches|products|inventory|employees|pos|auth|customers|credit-orders|client-portal)/.test(req.path);
       if (IS_SERVERLESS && isCloudSqlConfigured()) {
         const origJson = res.json.bind(res);
         const origSend = res.send.bind(res);

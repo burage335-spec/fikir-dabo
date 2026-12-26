@@ -456,33 +456,62 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
         </div>
         {showRecipeModal && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-            <form onSubmit={saveRecipe} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-lg space-y-3 max-h-[90vh] overflow-y-auto">
-              <h3 className="text-sm font-semibold">{t('New Recipe')}</h3>
-              <select value={recForm.productId} onChange={(e) => setRecForm({ ...recForm, productId: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-                {products.filter((p) => p.product_type === 'Finished Good').map((p) => <option key={p.id} value={p.id}>{t(p.name)}</option>)}
-              </select>
-              <input required placeholder="Recipe Title" value={recForm.name} onChange={(e) => setRecForm({ ...recForm, name: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-              <div className="grid grid-cols-4 gap-2">
-                <input type="number" placeholder="Yield" value={recForm.expectedYield} onChange={(e) => setRecForm({ ...recForm, expectedYield: e.target.value })} className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-                <input placeholder="Unit" value={recForm.yieldUnit} onChange={(e) => setRecForm({ ...recForm, yieldUnit: e.target.value })} className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-                <input type="number" placeholder="Prep Min" value={recForm.prepTimeMin} onChange={(e) => setRecForm({ ...recForm, prepTimeMin: e.target.value })} className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-                <input type="number" placeholder="Bake Min" value={recForm.bakeTimeMin} onChange={(e) => setRecForm({ ...recForm, bakeTimeMin: e.target.value })} className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            <form onSubmit={saveRecipe} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-lg space-y-3.5 max-h-[90vh] overflow-y-auto">
+              <div>
+                <h3 className="text-sm font-semibold">{t('New Recipe')}</h3>
+                <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                  {t('Define expected batch yield, preparation & baking times, and ingredients to auto-calculate unit cost.')}
+                </p>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Finished Product')}</label>
+                <select value={recForm.productId} onChange={(e) => setRecForm({ ...recForm, productId: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                  {products.filter((p) => p.product_type === 'Finished Good').map((p) => <option key={p.id} value={p.id}>{t(p.name)}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Recipe Title')}</label>
+                <input required placeholder="e.g. Standard White Bread Batch" value={recForm.name} onChange={(e) => setRecForm({ ...recForm, name: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Batch Yield')}</label>
+                  <input type="number" min="1" step="any" placeholder="e.g. 20" value={recForm.expectedYield} onChange={(e) => setRecForm({ ...recForm, expectedYield: e.target.value })} className="w-full px-3 py-2 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Yield Unit')}</label>
+                  <input placeholder="e.g. pcs" value={recForm.yieldUnit} onChange={(e) => setRecForm({ ...recForm, yieldUnit: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Prep Time (min)')}</label>
+                  <input type="number" min="0" placeholder="e.g. 90" value={recForm.prepTimeMin} onChange={(e) => setRecForm({ ...recForm, prepTimeMin: e.target.value })} className="w-full px-3 py-2 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Bake Time (min)')}</label>
+                  <input type="number" min="0" placeholder="e.g. 24" value={recForm.bakeTimeMin} onChange={(e) => setRecForm({ ...recForm, bakeTimeMin: e.target.value })} className="w-full px-3 py-2 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                </div>
               </div>
 
               <div className="space-y-2 pt-1">
                 <div className="flex items-center justify-between text-xs font-semibold text-[#4A2C1D] dark:text-[#E5B966]">
-                  <span>Recipe Ingredients</span>
+                  <span>{t('Recipe Ingredients')}</span>
                   <button
                     type="button"
                     onClick={() => setRecIngredients([...recIngredients, { ingredientProductId: String(rawMaterials[0]?.id || 9), qty: '1', unit: rawMaterials[0]?.unit || 'kg' }])}
                     className="text-[11px] text-[#B47B2B] dark:text-[#E5B966] hover:underline flex items-center gap-1"
                   >
-                    <Plus className="w-3 h-3" /> Add Ingredient
+                    <Plus className="w-3 h-3" /> {t('Add Ingredient')}
                   </button>
+                </div>
+                <div className="grid grid-cols-12 gap-2 text-[10px] font-medium text-[#6B5E53] dark:text-[#B5A89B] px-0.5">
+                  <span className="col-span-6">{t('Ingredient')}</span>
+                  <span className="col-span-3">{t('Qty')}</span>
+                  <span className="col-span-2">{t('Unit')}</span>
                 </div>
                 {recIngredients.map((ing, idx) => (
                   <div key={idx} className="grid grid-cols-12 gap-2 items-center">
                     <select
+                      aria-label="Ingredient"
                       value={ing.ingredientProductId}
                       onChange={(e) => {
                         const prod = rawMaterials.find((m) => String(m.id) === e.target.value);
@@ -497,6 +526,8 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
                     <input
                       type="number"
                       step="0.01"
+                      min="0"
+                      aria-label="Quantity"
                       placeholder="Qty"
                       value={ing.qty}
                       onChange={(e) => {
@@ -507,6 +538,7 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
                       className="col-span-3 px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num"
                     />
                     <input
+                      aria-label="Unit"
                       placeholder="Unit"
                       value={ing.unit}
                       onChange={(e) => {
@@ -521,6 +553,7 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
                       disabled={recIngredients.length <= 1}
                       onClick={() => setRecIngredients(recIngredients.filter((_, i) => i !== idx))}
                       className="col-span-1 p-1.5 text-[#B91C1C] dark:text-[#F87171] disabled:opacity-30"
+                      title={t('Remove')}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -528,7 +561,10 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
                 ))}
               </div>
 
-              <textarea required placeholder="Baking instructions..." value={recForm.instructions} onChange={(e) => setRecForm({ ...recForm, instructions: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" rows={3} />
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Baking Instructions')}</label>
+                <textarea required placeholder="Mix, proof, bake temperature, and cooling steps..." value={recForm.instructions} onChange={(e) => setRecForm({ ...recForm, instructions: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" rows={3} />
+              </div>
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setShowRecipeModal(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">{t('Cancel')}</button>
                 <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">{t('Save Recipe')}</button>

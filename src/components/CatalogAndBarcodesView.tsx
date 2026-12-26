@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import { Plus, Minus, Upload, Trash2, Printer, ScanBarcode, Pencil, Search, Image as ImageIcon, X, Equal } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Plus, Minus, Upload, Trash2, Printer, ScanBarcode, Pencil, Search, Image as ImageIcon, X, Equal, RefreshCw, ClipboardList } from 'lucide-react';
 import { apiFetch } from '../api.ts';
 import { getAmharicName, usePreferences } from '../i18n.tsx';
 import { formatETB, hasModuleAccess, type AuthUser } from '../types.ts';
 import { BarcodeSvg } from './BarcodeSvg.tsx';
+import { InventoryCountsPanel } from './InventoryCountsPanel.tsx';
 
 export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'categories' | 'product_images' | 'barcodes'; user: AuthUser }) {
   const { lang, t } = usePreferences();
@@ -17,6 +18,11 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
   const [error, setError] = useState('');
   const [okMsg, setOkMsg] = useState('');
   const [showProdModal, setShowProdModal] = useState(false);
+  const [showCountsTab, setShowCountsTab] = useState(false);
+  const [skuManual, setSkuManual] = useState(false);
+  const [skuLoading, setSkuLoading] = useState(false);
+  const [skuMeta, setSkuMeta] = useState<{ prefix: string; lastCode: string | null }>({ prefix: '', lastCode: null });
+  const skuReqSeq = useRef(0);
   const [editingProduct, setEditingProduct] = useState<any>(null);
   const [confirmRemoveProduct, setConfirmRemoveProduct] = useState<any>(null);
   const [stockModalProduct, setStockModalProduct] = useState<any>(null);
@@ -35,7 +41,7 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
   const [prodForm, setProdForm] = useState({
     code: '', barcode: '', barcodeFormat: 'EAN13', name: '', categoryId: '1', productType: 'Finished Good',
     unit: 'pcs', costPrice: '0', sellingPrice: '0', taxRate: '15', taxInclusive: false, reorderLevel: '15', isWeightBased: false, isActive: true,
-    imageUrl: '', clearImage: false, initialQty: '0', warehouseId: '',
+    imageUrl: '', clearImage: false, initialQty: '0', editQty: '', warehouseId: '',
   });
   const [barForm, setBarForm] = useState({ productId: '1', format: 'CODE128', batchNumber: '', expiryDate: '' });
 
@@ -101,19 +107,49 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
     }
   };
 
+  const fetchNextSku = async (productType: string, categoryId: string) => {
+    const seq = ++skuReqSeq.current;
+    setSkuLoading(true);
+    try {
+      const qs = new URLSearchParams({
+        productType: productType || 'Finished Good',
+        categoryId: categoryId || '',
+      });
+      const res = await apiFetch<{ code: string; prefix?: string; lastCode?: string | null }>(`/api/products/next-sku?${qs.toString()}`);
+      if (seq !== skuReqSeq.current) return;
+      if (res?.code) {
+        setProdForm((prev) => ({ ...prev, code: res.code }));
+        setSkuMeta({ prefix: res.prefix || '', lastCode: res.lastCode || null });
+      }
+    } catch {
+      // Server will auto-generate on submit if fetch fails
+    } finally {
+      if (seq === skuReqSeq.current) setSkuLoading(false);
+    }
+  };
+
   const openCreateProduct = () => {
+    const defaultType = 'Finished Good';
+    const matchingCat = categories.find((c) => String(c.type || '').toLowerCase() === defaultType.toLowerCase()) || categories[0];
+    const defaultCatId = String(matchingCat?.id || 1);
     setEditingProduct(null);
+    setSkuManual(false);
+    setSkuMeta({ prefix: '', lastCode: null });
     setProdForm({
-      code: '', barcode: '', barcodeFormat: 'EAN13', name: '', categoryId: String(categories[0]?.id || 1),
-      productType: 'Finished Good', unit: 'pcs', costPrice: '0', sellingPrice: '0', taxRate: '15', taxInclusive: false, reorderLevel: '15',
+      code: '', barcode: '', barcodeFormat: 'EAN13', name: '', categoryId: defaultCatId,
+      productType: defaultType, unit: 'pcs', costPrice: '0', sellingPrice: '0', taxRate: '15', taxInclusive: false, reorderLevel: '15',
       isWeightBased: false, isActive: true, imageUrl: '', clearImage: false,
-      initialQty: '0', warehouseId: pickDefaultWarehouseId('Finished Good', warehouses),
+      initialQty: '0', editQty: '', warehouseId: pickDefaultWarehouseId(defaultType, warehouses),
     });
     setShowProdModal(true);
+    void fetchNextSku(defaultType, defaultCatId);
   };
 
   const openEditProduct = (p: any) => {
+    const defaultWh = pickDefaultWarehouseId(p.product_type, warehouses);
+    const whQty = getProductWhQty(p, defaultWh);
     setEditingProduct(p);
+    setSkuManual(false);
     setProdForm({
       code: p.code,
       barcode: p.barcode || '',
@@ -132,7 +168,8 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
       imageUrl: p.image_url || '',
       clearImage: false,
       initialQty: String(p.total_stock ?? 0),
-      warehouseId: pickDefaultWarehouseId(p.product_type, warehouses),
+      editQty: String(whQty),
+      warehouseId: defaultWh,
     });
     setShowProdModal(true);
   };
@@ -221,7 +258,12 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
     try {
       if (editingProduct) {
         const isNewImage = prodForm.imageUrl && prodForm.imageUrl !== (editingProduct.image_url || '');
-        await apiFetch(`/api/products/${editingProduct.id}`, {
+        const qtyToSend = prodForm.editQty.trim() !== '' ? Number(prodForm.editQty) : undefined;
+        if (qtyToSend !== undefined && (!Number.isFinite(qtyToSend) || qtyToSend < 0)) {
+          setError(t('Quantity cannot be negative.'));
+          return;
+        }
+        const res = await apiFetch<any>(`/api/products/${editingProduct.id}`, {
           method: 'PUT',
           body: JSON.stringify({
             name: prodForm.name,
@@ -235,16 +277,39 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
             reorderLevel: Number(prodForm.reorderLevel),
             isWeightBased: prodForm.isWeightBased ? 1 : 0,
             isActive: prodForm.isActive ? 1 : 0,
+            qty: qtyToSend,
+            warehouseId: prodForm.warehouseId ? Number(prodForm.warehouseId) : undefined,
             imageUrl: isNewImage ? prodForm.imageUrl : undefined,
             clearImage: prodForm.clearImage,
           }),
         });
-        setOkMsg(`Updated ${prodForm.name}.`);
+        const syncParts: string[] = [];
+        if (res?.costPropagation?.updatedInventoryRows > 0) {
+          syncParts.push(`${res.costPropagation.updatedInventoryRows} stock batch(es)`);
+        }
+        if (res?.costPropagation?.updatedRecipes > 0) {
+          syncParts.push(`${res.costPropagation.updatedRecipes} recipe(s)`);
+        }
+        if (res?.costPropagation?.updatedProducts > 0) {
+          syncParts.push(`${res.costPropagation.updatedProducts} finished item(s)`);
+        }
+        if (res?.costPropagation?.updatedOpenOrders > 0) {
+          syncParts.push(`${res.costPropagation.updatedOpenOrders} open production order(s)`);
+        }
+        const qtyNote =
+          res?.stockAdjustment && res.stockAdjustment.delta !== 0
+            ? ` · Qty ${res.stockAdjustment.previousWarehouseQty} → ${res.stockAdjustment.warehouseQty} ${prodForm.unit}`
+            : '';
+        setOkMsg(
+          `Updated ${prodForm.name}${qtyNote}${syncParts.length ? ` · Cost synced to ${syncParts.join(', ')}` : ''}.`
+        );
       } else {
-        await apiFetch('/api/products', {
+        const created = await apiFetch<any>('/api/products', {
           method: 'POST',
           body: JSON.stringify({
             ...prodForm,
+            autoSku: !skuManual || !prodForm.code.trim(),
+            code: skuManual && prodForm.code.trim() ? prodForm.code.trim().toUpperCase() : undefined,
             categoryId: Number(prodForm.categoryId),
             costPrice: Number(prodForm.costPrice),
             sellingPrice: Number(prodForm.sellingPrice),
@@ -256,7 +321,7 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
             imageUrl: prodForm.imageUrl || undefined,
           }),
         });
-        setOkMsg(`Created ${prodForm.name}.`);
+        setOkMsg(`Created ${prodForm.name} (SKU: ${created?.code || prodForm.code}).`);
       }
       setShowProdModal(false);
       setEditingProduct(null);
@@ -382,14 +447,23 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
             <form onSubmit={handleAddCategory} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-sm space-y-3">
               <h3 className="text-sm font-semibold">{t('Add Category')}</h3>
-              <input required placeholder="Category Name" value={catForm.name} onChange={(e) => setCatForm({ ...catForm, name: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-              <select value={catForm.type} onChange={(e) => setCatForm({ ...catForm, type: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-                <option value="Finished Good">Finished Good</option>
-                <option value="Raw Material">Raw Material</option>
-                <option value="Packaging">Packaging</option>
-                <option value="Consumables">Consumables</option>
-              </select>
-              <textarea placeholder="Description" value={catForm.description} onChange={(e) => setCatForm({ ...catForm, description: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" rows={2} />
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Category Name')}</label>
+                <input required placeholder="e.g. Artisan Breads" value={catForm.name} onChange={(e) => setCatForm({ ...catForm, name: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Product Type')}</label>
+                <select value={catForm.type} onChange={(e) => setCatForm({ ...catForm, type: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                  <option value="Finished Good">Finished Good</option>
+                  <option value="Raw Material">Raw Material</option>
+                  <option value="Packaging">Packaging</option>
+                  <option value="Consumables">Consumables</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Description')}</label>
+                <textarea placeholder="Brief description of items in this category" value={catForm.description} onChange={(e) => setCatForm({ ...catForm, description: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" rows={2} />
+              </div>
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setShowCatModal(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">{t('Cancel')}</button>
                 <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">{t('Save Category')}</button>
@@ -589,13 +663,30 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
             <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} className="accent-[#4A2C1D]" />
             {t('Show Archived')}
           </label>
-          {hasModuleAccess(user, 'products', 'create') && (
+          {hasModuleAccess(user, 'inventory', 'view') && (
+            <button
+              type="button"
+              onClick={() => setShowCountsTab((v) => !v)}
+              className={`px-3 py-2 text-xs rounded-lg border flex items-center gap-1.5 transition-colors ${
+                showCountsTab
+                  ? 'bg-[#B47B2B] text-white border-[#B47B2B]'
+                  : 'bg-[#FAF8F5] dark:bg-[#241C17] border-[#E8E2D9] dark:border-[#332720] text-[#4A2C1D] dark:text-[#E5B966] hover:border-[#B47B2B]'
+              }`}
+            >
+              <ClipboardList className="w-3.5 h-3.5" /> {showCountsTab ? t('Back to Products') : t('Inventory Counts')}
+            </button>
+          )}
+          {!showCountsTab && hasModuleAccess(user, 'products', 'create') && (
             <button onClick={openCreateProduct} className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg flex items-center gap-1.5">
               <Plus className="w-3.5 h-3.5" /> {t('Add Product')}
             </button>
           )}
         </div>
       </div>
+      {showCountsTab ? (
+        <InventoryCountsPanel user={user} warehouses={warehouses} onStockChanged={load} />
+      ) : (
+      <>
       {error && <div className="p-3 bg-[#FEF2F2] dark:bg-[#2B1414] border border-[#FECACA] dark:border-[#7F1D1D] rounded-lg text-xs text-[#B91C1C] dark:text-[#FCA5A5]">{error}</div>}
       {okMsg && <div className="p-3 bg-[#F0FDF4] dark:bg-[#112618] border border-[#BBF7D0] dark:border-[#166534] rounded-lg text-xs text-[#15803D] dark:text-[#86EFAC]">{okMsg}</div>}
       <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
@@ -605,16 +696,21 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
               <th className="text-left px-4 py-3 font-semibold">{t('Code')}</th>
               <th className="text-left px-4 py-3 font-semibold">{t('Product Name')}</th>
               <th className="text-left px-4 py-3 font-semibold">{t('Category / Type')}</th>
-              <th className="text-left px-4 py-3 font-semibold">{t('Barcode')}</th>
               <th className="text-right px-4 py-3 font-semibold">{t('Cost')}</th>
               <th className="text-right px-4 py-3 font-semibold">{t('Selling Price')}</th>
+              <th className="text-right px-4 py-3 font-semibold">{t('Profit / Margin')}</th>
               <th className="text-right px-4 py-3 font-semibold">{t('VAT')}</th>
               <th className="text-right px-4 py-3 font-semibold">{t('Total Stock')}</th>
               <th className="text-right px-4 py-3 font-semibold">{t('Action')}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
-            {filteredProducts.map((p) => (
+            {filteredProducts.map((p) => {
+              const costVal = Number(p.cost_price || 0);
+              const sellVal = Number(p.selling_price || 0);
+              const profitVal = sellVal - costVal;
+              const marginPct = sellVal > 0 ? (profitVal / sellVal) * 100 : 0;
+              return (
               <tr key={p.id} className={`hover:bg-[#FAF8F5] dark:hover:bg-[#241C17] ${!p.is_active ? 'opacity-50' : ''}`}>
                 <td className="px-4 py-2.5 font-mono-num font-medium">{p.code}</td>
                 <td className="px-4 py-2.5">
@@ -637,9 +733,18 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
                   </div>
                 </td>
                 <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{t(p.category_name)} · {t(p.product_type)}</td>
-                <td className="px-4 py-2.5 font-mono-num">{p.barcode}</td>
-                <td className="px-4 py-2.5 text-right font-mono-num">{formatETB(p.cost_price)}</td>
-                <td className="px-4 py-2.5 text-right font-mono-num font-semibold">{p.selling_price > 0 ? formatETB(p.selling_price) : '—'}</td>
+                <td className="px-4 py-2.5 text-right font-mono-num">{formatETB(costVal)}</td>
+                <td className="px-4 py-2.5 text-right font-mono-num font-semibold">{sellVal > 0 ? formatETB(sellVal) : '—'}</td>
+                <td className="px-4 py-2.5 text-right font-mono-num whitespace-nowrap">
+                  {sellVal > 0 ? (
+                    <div className={profitVal < 0 ? 'text-[#B91C1C] dark:text-[#FCA5A5]' : 'text-[#15803D] dark:text-[#4ADE80]'}>
+                      <div className="font-semibold">{profitVal >= 0 ? '+' : ''}{formatETB(profitVal)}</div>
+                      <div className="text-[10px] opacity-80">{marginPct.toFixed(1)}% {t('margin')}</div>
+                    </div>
+                  ) : (
+                    <span className="text-[#A89B8E]">—</span>
+                  )}
+                </td>
                 <td className="px-4 py-2.5 text-right font-mono-num">
                   {Number(p.tax_rate || 0) === 0 ? t('VAT free') : `${p.tax_rate}%${p.tax_inclusive ? ` (${t('VAT incl.')})` : ' (+VAT)'}`}
                 </td>
@@ -708,10 +813,13 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
                   </div>
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>
+      </>
+      )}
 
       {confirmRemoveProduct && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
@@ -734,8 +842,8 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
       )}
 
       {showProdModal && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <form onSubmit={handleSaveProduct} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-lg space-y-3 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-2 sm:p-4">
+          <form onSubmit={handleSaveProduct} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-4 sm:p-6 w-full max-w-lg space-y-3 max-h-[92vh] overflow-y-auto overflow-x-hidden">
             <h3 className="text-sm font-semibold">{editingProduct ? `${t('Edit')} · ${editingProduct.code}` : t('Create Product')}</h3>
             <div className="flex items-center gap-3 p-3 bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
               {prodForm.imageUrl ? (
@@ -772,30 +880,129 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
                 </div>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">SKU Code</label>
-                <input required disabled={Boolean(editingProduct)} placeholder="SKU Code (e.g. FP-ECL-09)" value={prodForm.code} onChange={(e) => setProdForm({ ...prodForm, code: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg disabled:bg-[#F4EFE8] dark:disabled:bg-[#241C17]" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <label className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                    {t('SKU Code')} {!editingProduct && !skuManual && <span className="text-[#B47B2B]">({t('Auto')})</span>}
+                  </label>
+                  {!editingProduct && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (skuManual) {
+                          setSkuManual(false);
+                          void fetchNextSku(prodForm.productType, prodForm.categoryId);
+                        } else {
+                          setSkuManual(true);
+                        }
+                      }}
+                      className="text-[10px] font-medium text-[#B47B2B] dark:text-[#E5B966] hover:underline"
+                    >
+                      {skuManual ? t('Use Auto') : t('Custom')}
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <input
+                    readOnly={!editingProduct && !skuManual}
+                    disabled={Boolean(editingProduct)}
+                    placeholder={skuLoading ? t('Generating...') : t('Auto if blank')}
+                    value={prodForm.code}
+                    onChange={(e) => {
+                      if (skuManual) {
+                        setProdForm({ ...prodForm, code: e.target.value.toUpperCase() });
+                      }
+                    }}
+                    className={`w-full min-w-0 px-3 py-2 text-xs font-mono-num font-semibold border border-[#E8E2D9] dark:border-[#332720] rounded-lg ${
+                      editingProduct || !skuManual
+                        ? 'bg-[#F4EFE8] dark:bg-[#241C17] text-[#4A2C1D] dark:text-[#E5B966]'
+                        : 'bg-white dark:bg-[#1B1512]'
+                    }`}
+                  />
+                  {!editingProduct && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSkuManual(false);
+                        void fetchNextSku(prodForm.productType, prodForm.categoryId);
+                      }}
+                      title={t('Generate next SKU code')}
+                      aria-label={t('Generate next SKU code')}
+                      className="px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg shrink-0 inline-flex items-center justify-center"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${skuLoading ? 'animate-spin' : ''}`} />
+                    </button>
+                  )}
+                </div>
+                {!editingProduct && !skuManual && prodForm.code && (
+                  <p className="text-[10px] text-[#6B5E53] dark:text-[#B5A89B] mt-1 font-mono-num">
+                    {skuMeta.lastCode
+                      ? `${t('Next after last code')} ${skuMeta.lastCode}`
+                      : t('First code in this series')}
+                  </p>
+                )}
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Barcode')}</label>
-                <input placeholder="Barcode (auto if blank)" value={prodForm.barcode} onChange={(e) => setProdForm({ ...prodForm, barcode: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+                <input placeholder="Barcode (auto if blank)" value={prodForm.barcode} onChange={(e) => setProdForm({ ...prodForm, barcode: e.target.value })} className="w-full min-w-0 px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
               </div>
             </div>
             <div>
               <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Product Name')}</label>
-              <input required placeholder="Product Name" value={prodForm.name} onChange={(e) => setProdForm({ ...prodForm, name: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              <input required placeholder="Product Name" value={prodForm.name} onChange={(e) => setProdForm({ ...prodForm, name: e.target.value })} className="w-full min-w-0 px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="min-w-0">
                 <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Category')}</label>
-                <select value={prodForm.categoryId} onChange={(e) => setProdForm({ ...prodForm, categoryId: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                <select
+                  value={prodForm.categoryId}
+                  onChange={(e) => {
+                    const nextCatId = e.target.value;
+                    const chosenCat = categories.find((c) => String(c.id) === nextCatId);
+                    const nextType = !editingProduct && chosenCat?.type ? String(chosenCat.type) : prodForm.productType;
+                    setProdForm({
+                      ...prodForm,
+                      categoryId: nextCatId,
+                      productType: nextType,
+                      warehouseId: !editingProduct && chosenCat?.type && chosenCat.type !== prodForm.productType
+                        ? pickDefaultWarehouseId(nextType, warehouses)
+                        : prodForm.warehouseId,
+                    });
+                    if (!editingProduct && !skuManual) {
+                      void fetchNextSku(nextType, nextCatId);
+                    }
+                  }}
+                  className="w-full min-w-0 px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+                >
                   {categories.map((c) => <option key={c.id} value={c.id}>{t(c.name)}</option>)}
                 </select>
               </div>
-              <div>
-                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">Product Type</label>
-                <select disabled={Boolean(editingProduct)} value={prodForm.productType} onChange={(e) => setProdForm({ ...prodForm, productType: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg disabled:bg-[#F4EFE8] dark:disabled:bg-[#241C17]">
+              <div className="min-w-0">
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Product Type')}</label>
+                <select
+                  disabled={Boolean(editingProduct)}
+                  value={prodForm.productType}
+                  onChange={(e) => {
+                    const nextType = e.target.value;
+                    const currentCat = categories.find((c) => String(c.id) === prodForm.categoryId);
+                    const nextCat =
+                      currentCat && String(currentCat.type || '').toLowerCase() === nextType.toLowerCase()
+                        ? currentCat
+                        : categories.find((c) => String(c.type || '').toLowerCase() === nextType.toLowerCase()) || currentCat;
+                    const nextCatId = nextCat ? String(nextCat.id) : prodForm.categoryId;
+                    setProdForm({
+                      ...prodForm,
+                      productType: nextType,
+                      categoryId: nextCatId,
+                      warehouseId: pickDefaultWarehouseId(nextType, warehouses),
+                    });
+                    if (!editingProduct && !skuManual) {
+                      void fetchNextSku(nextType, nextCatId);
+                    }
+                  }}
+                  className="w-full min-w-0 px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg disabled:bg-[#F4EFE8] dark:disabled:bg-[#241C17]"
+                >
                   <option value="Finished Good">Finished Good</option>
                   <option value="Raw Material">Raw Material</option>
                   <option value="Packaging">Packaging</option>
@@ -803,28 +1010,46 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
                 </select>
               </div>
             </div>
-            <div className="grid grid-cols-5 gap-2">
-              <div>
-                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">Unit</label>
-                <input placeholder="Unit" value={prodForm.unit} onChange={(e) => setProdForm({ ...prodForm, unit: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <div className="min-w-0">
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Unit')}</label>
+                <input required placeholder="Unit" value={prodForm.unit} onChange={(e) => setProdForm({ ...prodForm, unit: e.target.value })} className="w-full min-w-0 px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
               </div>
-              <div>
-                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">Cost ETB</label>
-                <input type="number" step="0.01" value={prodForm.costPrice} onChange={(e) => setProdForm({ ...prodForm, costPrice: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+              <div className="min-w-0">
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Cost ETB')}</label>
+                <input type="number" min="0" step="0.01" value={prodForm.costPrice} onChange={(e) => setProdForm({ ...prodForm, costPrice: e.target.value })} className="w-full min-w-0 px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
               </div>
-              <div>
-                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">Sell ETB</label>
-                <input type="number" step="0.01" value={prodForm.sellingPrice} onChange={(e) => setProdForm({ ...prodForm, sellingPrice: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+              <div className="min-w-0">
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Sell ETB')}</label>
+                <input type="number" min="0" step="0.01" value={prodForm.sellingPrice} onChange={(e) => setProdForm({ ...prodForm, sellingPrice: e.target.value })} className="w-full min-w-0 px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
               </div>
-              <div>
-                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">VAT %</label>
-                <input type="number" step="0.1" value={prodForm.taxRate} onChange={(e) => setProdForm({ ...prodForm, taxRate: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+              <div className="min-w-0">
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('VAT %')}</label>
+                <input type="number" min="0" step="0.1" value={prodForm.taxRate} onChange={(e) => setProdForm({ ...prodForm, taxRate: e.target.value })} className="w-full min-w-0 px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
               </div>
-              <div>
-                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">Reorder</label>
-                <input type="number" step="0.1" value={prodForm.reorderLevel} onChange={(e) => setProdForm({ ...prodForm, reorderLevel: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+              <div className="min-w-0 col-span-2 sm:col-span-1">
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Reorder')}</label>
+                <input type="number" min="0" step="0.1" value={prodForm.reorderLevel} onChange={(e) => setProdForm({ ...prodForm, reorderLevel: e.target.value })} className="w-full min-w-0 px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
               </div>
             </div>
+            {(() => {
+              const cVal = Number(prodForm.costPrice || 0);
+              const sVal = Number(prodForm.sellingPrice || 0);
+              const prof = sVal - cVal;
+              const marg = sVal > 0 ? (prof / sVal) * 100 : 0;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] text-[11px]">
+                  <span className="text-[#6B5E53] dark:text-[#B5A89B]">
+                    {t('Cost updates sync to inventory valuation, recipes & finished unit costs.')}
+                  </span>
+                  {sVal > 0 && (
+                    <span className={`font-mono-num font-semibold ${prof < 0 ? 'text-[#B91C1C] dark:text-[#FCA5A5]' : 'text-[#15803D] dark:text-[#4ADE80]'}`}>
+                      {t('Profit')}: {prof >= 0 ? '+' : ''}{formatETB(prof)} ({marg.toFixed(1)}%)
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
             {!editingProduct ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
                 <div>
@@ -853,38 +1078,68 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
                 </div>
               </div>
             ) : (
-              <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-                <div>
-                  <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Current Total Stock')}</div>
-                  <div className="text-sm font-bold font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">
-                    {editingProduct.total_stock ?? 0} {editingProduct.unit}
+              <div className="space-y-2.5 p-3 bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#4A2C1D] dark:text-[#E5B966] mb-1">
+                      {t('Quantity')} ({prodForm.unit || 'pcs'})
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={prodForm.editQty}
+                      onChange={(e) => setProdForm({ ...prodForm, editQty: e.target.value })}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#4A2C1D] dark:text-[#E5B966] mb-1">{t('Warehouse / Store')}</label>
+                    <select
+                      value={prodForm.warehouseId}
+                      onChange={(e) => {
+                        const nextWh = e.target.value;
+                        const whQty = getProductWhQty(editingProduct, nextWh);
+                        setProdForm({ ...prodForm, warehouseId: nextWh, editQty: String(whQty) });
+                      }}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+                    >
+                      {warehouses.map((w) => (
+                        <option key={w.id} value={w.id}>{w.name}</option>
+                      ))}
+                    </select>
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = editingProduct;
-                      setShowProdModal(false);
-                      setEditingProduct(null);
-                      openStockModal(target, 'add');
-                    }}
-                    className="px-2.5 py-1.5 text-xs font-medium bg-[#15803D] hover:bg-[#166534] text-white rounded-lg inline-flex items-center gap-1"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> {t('Add Qty')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = editingProduct;
-                      setShowProdModal(false);
-                      setEditingProduct(null);
-                      openStockModal(target, 'deduct');
-                    }}
-                    className="px-2.5 py-1.5 text-xs font-medium bg-[#B91C1C] hover:bg-[#991B1B] text-white rounded-lg inline-flex items-center gap-1"
-                  >
-                    <Minus className="w-3.5 h-3.5" /> {t('Deduct Qty')}
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[#6B5E53] dark:text-[#B5A89B]">
+                    {t('Current Total Stock')}: <strong className="font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{editingProduct.total_stock ?? 0} {editingProduct.unit}</strong>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = editingProduct;
+                        setShowProdModal(false);
+                        setEditingProduct(null);
+                        openStockModal(target, 'add');
+                      }}
+                      className="px-2 py-1 text-[11px] font-medium bg-[#15803D] hover:bg-[#166534] text-white rounded inline-flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" /> {t('Add Qty')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = editingProduct;
+                        setShowProdModal(false);
+                        setEditingProduct(null);
+                        openStockModal(target, 'deduct');
+                      }}
+                      className="px-2 py-1 text-[11px] font-medium bg-[#B91C1C] hover:bg-[#991B1B] text-white rounded inline-flex items-center gap-1"
+                    >
+                      <Minus className="w-3 h-3" /> {t('Deduct Qty')}
+                    </button>
+                  </div>
                 </div>
               </div>
             )}

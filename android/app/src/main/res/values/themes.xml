@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.FikirErp" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/espresso_primary</item>
+        <item name="colorPrimaryVariant">@color/espresso_dark</item>
+        <item name="colorOnPrimary">@color/cream_text</item>
+        <item name="colorSecondary">@color/antique_gold</item>
+        <item name="colorSecondaryVariant">@color/gold_light</item>
+        <item name="colorOnSecondary">@color/cream_text</item>
+        <item name="android:statusBarColor">@color/espresso_dark</item>
+        <item name="android:navigationBarColor">@color/espresso_dark</item>
+        <item name="android:windowBackground">@color/espresso_dark</item>
+    </style>
+</resources>

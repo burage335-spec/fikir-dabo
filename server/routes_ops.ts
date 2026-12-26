@@ -1,6 +1,13 @@
 import { Router } from 'express';
 import { db } from './db.ts';
 import { requireAuth, requirePermission, logAudit, createNotification, postJournalEntry } from './security.ts';
+import {
+  roundQty,
+  roundMoney,
+  resolveDefaultWarehouseId,
+  propagateProductCostChange,
+  applyWarehouseStockChange,
+} from './productUtils.ts';
 
 export const opsRouter = Router();
 
@@ -359,8 +366,9 @@ opsRouter.post('/purchase-orders/:id/receive', requireAuth, requirePermission('s
         VALUES (?, ?, ?, 'GRN Receive', ?, ?, 'GRN', ?, ?, ?)
       `).run(po.warehouse_id, item.product_id, batchNo, qtyToReceive, item.unit_cost, grnNo, notes || `Received from ${po.po_number}`, req.authUser!.id);
 
-      // Weighted average cost update on product master
-      db.prepare('UPDATE products SET cost_price = ? WHERE id = ?').run(item.unit_cost, item.product_id);
+      // Weighted average cost update on product master & cascade to recipes/inventory valuations
+      db.prepare('UPDATE products SET cost_price = ? WHERE id = ?').run(roundMoney(Number(item.unit_cost || 0)), item.product_id);
+      propagateProductCostChange(Number(item.product_id), Number(item.unit_cost || 0), { updateInventoryBatches: true });
       db.prepare('UPDATE purchase_order_items SET qty_received = qty_ordered WHERE id = ?').run(item.id);
       totalReceivedValue += qtyToReceive * item.unit_cost;
 
@@ -471,7 +479,8 @@ opsRouter.post('/grns/direct', requireAuth, requirePermission('stock_receiving',
         VALUES (?, ?, ?, 'GRN Receive', ?, ?, 'GRN', ?, ?, ?)
       `).run(whId, prodId, batchNo, qty, cost, grnNo, notes || 'Direct receiving order', req.authUser!.id);
 
-      db.prepare('UPDATE products SET cost_price = ? WHERE id = ?').run(cost, prodId);
+      db.prepare('UPDATE products SET cost_price = ? WHERE id = ?').run(roundMoney(cost), prodId);
+      propagateProductCostChange(prodId, cost, { updateInventoryBatches: true });
 
       if (generateBarcodes !== false) {
         const prod = db.prepare('SELECT code FROM products WHERE id = ?').get(prodId) as { code: string } | undefined;
@@ -774,6 +783,7 @@ opsRouter.post('/recipes', requireAuth, requirePermission('recipes', 'create'), 
       recId, JSON.stringify({ expected_yield: y, unit_cost: unitCost, ingredients }), req.authUser!.full_name
     );
     db.prepare('UPDATE products SET cost_price = ? WHERE id = ?').run(unitCost, Number(productId));
+    propagateProductCostChange(Number(productId), unitCost, { updateInventoryBatches: true });
     logAudit(req.authUser!, 'Recipes', 'Created Recipe', 'Recipe', code, name);
     db.exec('COMMIT');
     res.json(db.prepare('SELECT * FROM recipes WHERE id = ?').get(recId));
@@ -1093,5 +1103,435 @@ opsRouter.delete('/kitchen-consumptions/:id', requireAuth, requirePermission('pr
   }
   db.prepare('DELETE FROM kitchen_consumptions WHERE id = ?').run(id);
   logAudit(req.authUser!, 'Production', 'Deleted Kitchen Consumption Log', 'KitchenConsumption', existing.consumption_no, `${existing.consumption_date} · ${existing.total_cost} ETB`);
+  res.json({ ok: true });
+});
+
+// ---------------- DAILY / WEEKLY / MONTHLY INVENTORY COUNTS ----------------
+function computeCountPeriod(countType: 'Daily' | 'Weekly' | 'Monthly', rawDate?: string): {
+  countDate: string;
+  periodStart: string;
+  periodEnd: string;
+} {
+  const validDate = typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawDate.trim())
+    ? rawDate.trim()
+    : new Date().toISOString().slice(0, 10);
+  const [y, m, d] = validDate.split('-').map(Number);
+
+  if (countType === 'Daily') {
+    return { countDate: validDate, periodStart: validDate, periodEnd: validDate };
+  }
+  if (countType === 'Weekly') {
+    const endDt = new Date(Date.UTC(y, m - 1, d));
+    const startDt = new Date(endDt.getTime() - 6 * 86400000);
+    return {
+      countDate: validDate,
+      periodStart: startDt.toISOString().slice(0, 10),
+      periodEnd: validDate,
+    };
+  }
+  // Monthly: 1st of month through last day of month
+  const startDt = new Date(Date.UTC(y, m - 1, 1));
+  const endDt = new Date(Date.UTC(y, m, 0));
+  return {
+    countDate: validDate,
+    periodStart: startDt.toISOString().slice(0, 10),
+    periodEnd: endDt.toISOString().slice(0, 10),
+  };
+}
+
+function loadCountDetail(countId: number) {
+  const header = db.prepare(`
+    SELECT ic.*, w.name as warehouse_name, w.code as warehouse_code,
+           u1.full_name as counted_by_name, u2.full_name as applied_by_name,
+           (SELECT COUNT(*) FROM inventory_count_items ci WHERE ci.count_id = ic.id) as item_count
+    FROM inventory_counts ic
+    LEFT JOIN warehouses w ON w.id = ic.warehouse_id
+    LEFT JOIN users u1 ON u1.id = ic.counted_by
+    LEFT JOIN users u2 ON u2.id = ic.applied_by
+    WHERE ic.id = ?
+  `).get(countId) as any;
+  if (!header) return null;
+
+  const items = db.prepare(`
+    SELECT ci.*, p.code as product_code, p.name as product_name, p.unit, p.product_type,
+           p.selling_price, p.cost_price as current_cost_price, c.name as category_name,
+           w.name as warehouse_name, w.code as warehouse_code
+    FROM inventory_count_items ci
+    JOIN products p ON p.id = ci.product_id
+    JOIN categories c ON c.id = p.category_id
+    JOIN warehouses w ON w.id = ci.warehouse_id
+    WHERE ci.count_id = ?
+    ORDER BY CASE WHEN p.product_type = 'Finished Good' THEN 0 ELSE 1 END,
+             p.code ASC, ci.warehouse_id ASC
+  `).all(countId) as any[];
+
+  return { ...header, items };
+}
+
+opsRouter.get('/inventory/counts', requireAuth, requirePermission('inventory', 'view'), (req, res) => {
+  const typeParam = typeof req.query.type === 'string' ? req.query.type.trim() : '';
+  const validTypes = new Set(['Daily', 'Weekly', 'Monthly']);
+  const filterType = validTypes.has(typeParam) ? typeParam : null;
+
+  const rows = db.prepare(`
+    SELECT ic.*, w.name as warehouse_name, w.code as warehouse_code,
+           u1.full_name as counted_by_name, u2.full_name as applied_by_name,
+           (SELECT COUNT(*) FROM inventory_count_items ci WHERE ci.count_id = ic.id) as item_count
+    FROM inventory_counts ic
+    LEFT JOIN warehouses w ON w.id = ic.warehouse_id
+    LEFT JOIN users u1 ON u1.id = ic.counted_by
+    LEFT JOIN users u2 ON u2.id = ic.applied_by
+    ${filterType ? 'WHERE ic.count_type = ?' : ''}
+    ORDER BY ic.id DESC
+    LIMIT 100
+  `).all(...(filterType ? [filterType] : []));
+
+  res.json(rows);
+});
+
+opsRouter.get('/inventory/counts/:id', requireAuth, requirePermission('inventory', 'view'), (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid count ID.' });
+    return;
+  }
+  const detail = loadCountDetail(id);
+  if (!detail) {
+    res.status(404).json({ error: 'Inventory count not found.' });
+    return;
+  }
+  res.json(detail);
+});
+
+opsRouter.post('/inventory/counts/generate', requireAuth, requirePermission('inventory', 'create'), (req, res) => {
+  const { countType, warehouseId, productType, countDate, notes } = req.body || {};
+  const validTypes = new Set(['Daily', 'Weekly', 'Monthly']);
+  if (!validTypes.has(countType)) {
+    res.status(400).json({ error: 'Count type must be Daily, Weekly, or Monthly.' });
+    return;
+  }
+
+  const typed = countType as 'Daily' | 'Weekly' | 'Monthly';
+  const requestedWhId =
+    warehouseId === undefined || warehouseId === null || warehouseId === '' || warehouseId === 'all'
+      ? null
+      : Number(warehouseId);
+  if (requestedWhId !== null) {
+    if (!Number.isInteger(requestedWhId) || requestedWhId <= 0) {
+      res.status(400).json({ error: 'Invalid warehouse selected.' });
+      return;
+    }
+    const whExists = db.prepare('SELECT id FROM warehouses WHERE id = ? AND is_active = 1').get(requestedWhId);
+    if (!whExists) {
+      res.status(400).json({ error: 'Selected warehouse was not found or is inactive.' });
+      return;
+    }
+  }
+
+  const validProductTypes = new Set(['all', 'Finished Good', 'Raw Material', 'Packaging', 'Consumables']);
+  const typeFilter = typeof productType === 'string' && validProductTypes.has(productType) ? productType : 'all';
+  const { countDate: resolvedDate, periodStart, periodEnd } = computeCountPeriod(typed, countDate);
+  const compactDate = resolvedDate.replace(/-/g, '');
+  const prefix = `CNT-${typed.toUpperCase()}-${compactDate}`;
+
+  db.exec('BEGIN');
+  try {
+    const existingCountRow = db
+      .prepare('SELECT COUNT(*) as c FROM inventory_counts WHERE count_no LIKE ?')
+      .get(`${prefix}-%`) as { c: number };
+    let seq = Number(existingCountRow?.c || 0) + 1;
+    let countNo = `${prefix}-${String(seq).padStart(3, '0')}`;
+    while (db.prepare('SELECT id FROM inventory_counts WHERE count_no = ?').get(countNo)) {
+      seq += 1;
+      countNo = `${prefix}-${String(seq).padStart(3, '0')}`;
+    }
+
+    const products = db.prepare(`
+      SELECT id, product_type, cost_price
+      FROM products
+      WHERE is_active = 1 ${typeFilter !== 'all' ? 'AND product_type = ?' : ''}
+      ORDER BY CASE WHEN product_type = 'Finished Good' THEN 0 ELSE 1 END, code ASC
+    `).all(...(typeFilter !== 'all' ? [typeFilter] : [])) as Array<{ id: number; product_type: string; cost_price: number }>;
+
+    if (products.length === 0) {
+      throw new Error('No active products match the selected filter.');
+    }
+
+    const hdrRes = db.prepare(`
+      INSERT INTO inventory_counts (
+        count_no, count_type, warehouse_id, product_type_filter,
+        count_date, period_start, period_end, status,
+        total_system_qty, total_counted_qty, total_variance_qty, total_variance_value,
+        notes, counted_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Draft', 0, 0, 0, 0, ?, ?)
+    `).run(
+      countNo,
+      typed,
+      requestedWhId,
+      typeFilter,
+      resolvedDate,
+      periodStart,
+      periodEnd,
+      typeof notes === 'string' ? notes.trim().slice(0, 500) : '',
+      req.authUser!.id
+    );
+    const countId = Number(hdrRes.lastInsertRowid);
+
+    const stockByWhStmt = db.prepare(
+      'SELECT COALESCE(SUM(qty_on_hand), 0) as qty FROM inventory WHERE warehouse_id = ? AND product_id = ?'
+    );
+    const moveByWhStmt = db.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN qty_change > 0 THEN qty_change ELSE 0 END), 0) as in_qty,
+        COALESCE(SUM(CASE WHEN qty_change < 0 THEN ABS(qty_change) ELSE 0 END), 0) as out_qty
+      FROM stock_movements
+      WHERE warehouse_id = ? AND product_id = ?
+        AND substr(created_at, 1, 10) >= ? AND substr(created_at, 1, 10) <= ?
+    `);
+    const stockAllStmt = db.prepare(
+      'SELECT COALESCE(SUM(qty_on_hand), 0) as qty FROM inventory WHERE product_id = ?'
+    );
+    const moveAllStmt = db.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN qty_change > 0 THEN qty_change ELSE 0 END), 0) as in_qty,
+        COALESCE(SUM(CASE WHEN qty_change < 0 THEN ABS(qty_change) ELSE 0 END), 0) as out_qty
+      FROM stock_movements
+      WHERE product_id = ?
+        AND substr(created_at, 1, 10) >= ? AND substr(created_at, 1, 10) <= ?
+    `);
+    const insItem = db.prepare(`
+      INSERT INTO inventory_count_items (
+        count_id, warehouse_id, product_id, period_in_qty, period_out_qty,
+        system_qty, counted_qty, variance_qty, unit_cost, variance_value, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, '')
+    `);
+
+    let totalSystemQty = 0;
+    for (const p of products) {
+      const targetWhId =
+        requestedWhId ?? resolveDefaultWarehouseId(p.product_type, req.authUser!.branch_id);
+      if (!targetWhId) continue;
+
+      const sysQty = roundQty(
+        Number(
+          ((requestedWhId ? stockByWhStmt.get(requestedWhId, p.id) : stockAllStmt.get(p.id)) as { qty: number })?.qty || 0
+        )
+      );
+      const mov = (requestedWhId
+        ? moveByWhStmt.get(requestedWhId, p.id, periodStart, periodEnd)
+        : moveAllStmt.get(p.id, periodStart, periodEnd)) as { in_qty: number; out_qty: number };
+      const inQty = roundQty(Number(mov?.in_qty || 0));
+      const outQty = roundQty(Number(mov?.out_qty || 0));
+      const unitCost = roundMoney(Number(p.cost_price || 0));
+
+      insItem.run(countId, targetWhId, p.id, inQty, outQty, sysQty, sysQty, unitCost);
+      totalSystemQty = roundQty(totalSystemQty + sysQty);
+    }
+
+    db.prepare(
+      'UPDATE inventory_counts SET total_system_qty = ?, total_counted_qty = ? WHERE id = ?'
+    ).run(totalSystemQty, totalSystemQty, countId);
+
+    logAudit(
+      req.authUser!,
+      'Inventory',
+      `Generated ${typed} Inventory Count`,
+      'InventoryCount',
+      countNo,
+      `Period: ${periodStart} to ${periodEnd} · ${products.length} items`
+    );
+
+    db.exec('COMMIT');
+    res.status(201).json(loadCountDetail(countId));
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message || 'Failed to generate inventory count.' });
+  }
+});
+
+opsRouter.put('/inventory/counts/:id', requireAuth, requirePermission('inventory', 'edit'), (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid count ID.' });
+    return;
+  }
+  const existing = db.prepare('SELECT * FROM inventory_counts WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Inventory count not found.' });
+    return;
+  }
+  if (existing.status === 'Applied') {
+    res.status(400).json({ error: 'Applied inventory counts are locked and cannot be edited.' });
+    return;
+  }
+
+  const { items, notes } = req.body || {};
+  if (!Array.isArray(items)) {
+    res.status(400).json({ error: 'Items array is required.' });
+    return;
+  }
+
+  db.exec('BEGIN');
+  try {
+    const getItemStmt = db.prepare('SELECT * FROM inventory_count_items WHERE id = ? AND count_id = ?');
+    const updItemStmt = db.prepare(`
+      UPDATE inventory_count_items
+      SET counted_qty = ?, variance_qty = ?, variance_value = ?, notes = ?
+      WHERE id = ? AND count_id = ?
+    `);
+
+    for (const raw of items) {
+      const itemId = Number(raw?.id);
+      if (!Number.isInteger(itemId) || itemId <= 0) continue;
+      const cur = getItemStmt.get(itemId, id) as any;
+      if (!cur) continue;
+      const parsedCounted = Number(raw.countedQty);
+      if (!Number.isFinite(parsedCounted) || parsedCounted < 0) {
+        throw new Error('Counted quantity must be a valid non-negative number for all items.');
+      }
+      const countedQty = roundQty(parsedCounted);
+      const varianceQty = roundQty(countedQty - Number(cur.system_qty || 0));
+      const varianceVal = roundMoney(varianceQty * Number(cur.unit_cost || 0));
+      const itemNotes = typeof raw.notes === 'string' ? raw.notes.trim().slice(0, 250) : String(cur.notes || '');
+      updItemStmt.run(countedQty, varianceQty, varianceVal, itemNotes, itemId, id);
+    }
+
+    const totals = db.prepare(`
+      SELECT
+        COALESCE(SUM(system_qty), 0) as sys_qty,
+        COALESCE(SUM(counted_qty), 0) as cnt_qty,
+        COALESCE(SUM(variance_qty), 0) as var_qty,
+        COALESCE(SUM(variance_value), 0) as var_val
+      FROM inventory_count_items
+      WHERE count_id = ?
+    `).get(id) as { sys_qty: number; cnt_qty: number; var_qty: number; var_val: number };
+
+    db.prepare(`
+      UPDATE inventory_counts
+      SET total_system_qty = ?, total_counted_qty = ?, total_variance_qty = ?, total_variance_value = ?,
+          notes = COALESCE(?, notes), updated_at = datetime('now')
+      WHERE id = ?
+    `).run(
+      roundQty(Number(totals.sys_qty || 0)),
+      roundQty(Number(totals.cnt_qty || 0)),
+      roundQty(Number(totals.var_qty || 0)),
+      roundMoney(Number(totals.var_val || 0)),
+      typeof notes === 'string' ? notes.trim().slice(0, 500) : null,
+      id
+    );
+
+    db.exec('COMMIT');
+    res.json(loadCountDetail(id));
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message || 'Failed to save inventory count.' });
+  }
+});
+
+opsRouter.post('/inventory/counts/:id/apply', requireAuth, requirePermission('inventory', 'approve'), (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid count ID.' });
+    return;
+  }
+  const count = db.prepare('SELECT * FROM inventory_counts WHERE id = ?').get(id) as any;
+  if (!count) {
+    res.status(404).json({ error: 'Inventory count not found.' });
+    return;
+  }
+  if (count.status === 'Applied') {
+    res.status(400).json({ error: 'This inventory count has already been applied to stock.' });
+    return;
+  }
+
+  db.exec('BEGIN');
+  try {
+    const items = db.prepare(`
+      SELECT ci.*, p.code as product_code, p.name as product_name, p.unit, p.cost_price,
+             w.name as warehouse_name
+      FROM inventory_count_items ci
+      JOIN products p ON p.id = ci.product_id
+      JOIN warehouses w ON w.id = ci.warehouse_id
+      WHERE ci.count_id = ?
+    `).all(id) as any[];
+
+    let adjustedItems = 0;
+    for (const item of items) {
+      const targetQty = roundQty(Number(item.counted_qty || 0));
+      const curWhQty = roundQty(
+        Number(
+          (
+            db
+              .prepare('SELECT COALESCE(SUM(qty_on_hand), 0) as qty FROM inventory WHERE warehouse_id = ? AND product_id = ?')
+              .get(item.warehouse_id, item.product_id) as { qty: number }
+          ).qty || 0
+        )
+      );
+      if (targetQty === curWhQty) continue;
+
+      const adj = applyWarehouseStockChange({
+        productId: item.product_id,
+        productCode: item.product_code,
+        productUnit: item.unit,
+        productCost: Number(item.cost_price ?? item.unit_cost ?? 0),
+        warehouseId: item.warehouse_id,
+        warehouseName: item.warehouse_name,
+        mode: 'set',
+        qty: targetQty,
+        movementType: `${count.count_type} Inventory Count`,
+        referenceType: 'InventoryCount',
+        referenceId: count.count_no,
+        notes: `${count.count_type} count reconciliation (${curWhQty} -> ${targetQty} ${item.unit})${item.notes ? ` · ${item.notes}` : ''}`,
+        userId: req.authUser!.id,
+      });
+      if (adj.delta !== 0) adjustedItems += 1;
+    }
+
+    db.prepare(`
+      UPDATE inventory_counts
+      SET status = 'Applied', applied_by = ?, applied_at = datetime('now'), updated_at = datetime('now')
+      WHERE id = ?
+    `).run(req.authUser!.id, id);
+
+    logAudit(
+      req.authUser!,
+      'Inventory',
+      `Applied ${count.count_type} Inventory Count`,
+      'InventoryCount',
+      count.count_no,
+      `Reconciled ${adjustedItems} item(s) · Net variance: ${count.total_variance_qty} qty (${formatVarianceMoney(count.total_variance_value)})`
+    );
+
+    db.exec('COMMIT');
+    res.json({
+      ok: true,
+      adjustedItems,
+      count: loadCountDetail(id),
+      message: `${count.count_type} count ${count.count_no} applied. Adjusted ${adjustedItems} item(s) in live stock.`,
+    });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message || 'Failed to apply inventory count.' });
+  }
+});
+
+function formatVarianceMoney(v: number): string {
+  const n = Number(v || 0);
+  return `${n >= 0 ? '+' : ''}${n.toFixed(2)} ETB`;
+}
+
+opsRouter.delete('/inventory/counts/:id', requireAuth, requirePermission('inventory', 'delete'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM inventory_counts WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Inventory count not found.' });
+    return;
+  }
+  if (existing.status === 'Applied') {
+    res.status(400).json({ error: 'Cannot delete an inventory count that has already been applied to stock.' });
+    return;
+  }
+  db.prepare('DELETE FROM inventory_counts WHERE id = ?').run(id);
+  logAudit(req.authUser!, 'Inventory', `Deleted ${existing.count_type} Inventory Count`, 'InventoryCount', existing.count_no);
   res.json({ ok: true });
 });

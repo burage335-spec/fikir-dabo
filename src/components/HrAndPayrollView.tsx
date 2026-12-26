@@ -1219,22 +1219,40 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
               <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
                 <form onSubmit={createHrRecord} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-md space-y-3">
                   <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Log HR Record')}</h3>
-                  <select value={hrForm.employeeId} onChange={(e) => setHrForm({ ...hrForm, employeeId: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                    {employees.map((e) => <option key={e.id} value={e.id}>{displayEmpName(e)}{secondaryEmpName(e) ? ` · ${secondaryEmpName(e)}` : ''} ({e.emp_code})</option>)}
-                  </select>
-                  <div className="grid grid-cols-2 gap-2">
-                    <select value={hrForm.recordType} onChange={(e) => setHrForm({ ...hrForm, recordType: e.target.value })} className="px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                      <option>Performance Appraisal</option>
-                      <option>Food Safety Training</option>
-                      <option>Recruitment</option>
-                      <option>Disciplinary</option>
-                      <option>Promotion</option>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Employee')}</label>
+                    <select value={hrForm.employeeId} onChange={(e) => setHrForm({ ...hrForm, employeeId: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                      {employees.map((e) => <option key={e.id} value={e.id}>{displayEmpName(e)}{secondaryEmpName(e) ? ` · ${secondaryEmpName(e)}` : ''} ({e.emp_code})</option>)}
                     </select>
-                    <input type="date" value={hrForm.recordDate} onChange={(e) => setHrForm({ ...hrForm, recordDate: e.target.value })} className="px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
                   </div>
-                  <input required placeholder="Record Title (e.g. HACCP Level 2 Certification)" value={hrForm.title} onChange={(e) => setHrForm({ ...hrForm, title: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
-                  <input placeholder="Score / Outcome (e.g. 94% / Passed)" value={hrForm.scoreOrOutcome} onChange={(e) => setHrForm({ ...hrForm, scoreOrOutcome: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
-                  <textarea placeholder="Notes & evaluator observations" value={hrForm.notes} onChange={(e) => setHrForm({ ...hrForm, notes: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" rows={2} />
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Record Type')}</label>
+                      <select value={hrForm.recordType} onChange={(e) => setHrForm({ ...hrForm, recordType: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                        <option>Performance Appraisal</option>
+                        <option>Food Safety Training</option>
+                        <option>Recruitment</option>
+                        <option>Disciplinary</option>
+                        <option>Promotion</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Date')}</label>
+                      <input type="date" value={hrForm.recordDate} onChange={(e) => setHrForm({ ...hrForm, recordDate: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Record Title')}</label>
+                    <input required placeholder="e.g. HACCP Level 2 Certification" value={hrForm.title} onChange={(e) => setHrForm({ ...hrForm, title: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Score / Outcome')}</label>
+                    <input placeholder="e.g. 94% / Passed" value={hrForm.scoreOrOutcome} onChange={(e) => setHrForm({ ...hrForm, scoreOrOutcome: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Notes')}</label>
+                    <textarea placeholder="Notes & evaluator observations" value={hrForm.notes} onChange={(e) => setHrForm({ ...hrForm, notes: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" rows={2} />
+                  </div>
                   <div className="flex justify-end gap-2 pt-2">
                     <button type="button" onClick={() => setShowHrModal(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">{t('Cancel')}</button>
                     <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg">{t('Save Record')}</button>
@@ -1361,36 +1379,54 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
             </button>
           </div>
           <form onSubmit={submitLeave} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-7 gap-3 items-end">
-            <select value={leaveForm.employeeId} onChange={(e) => setLeaveForm({ ...leaveForm, employeeId: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-              {employees.map((e) => <option key={e.id} value={e.id}>{displayEmpName(e)}{secondaryEmpName(e) ? ` · ${secondaryEmpName(e)}` : ''}</option>)}
-            </select>
-            <select value={leaveForm.leaveType} onChange={(e) => setLeaveForm({ ...leaveForm, leaveType: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-              {LEAVE_TYPES.map((lt) => (
-                <option key={lt} value={lt}>{lt}</option>
-              ))}
-            </select>
-            <input
-              type="date"
-              value={leaveForm.startDate}
-              onChange={(e) => {
-                const s = e.target.value;
-                const end = leaveForm.endDate < s ? s : leaveForm.endDate;
-                setLeaveForm({ ...leaveForm, startDate: s, endDate: end, daysCount: calcLeaveDays(s, end) });
-              }}
-              className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
-            />
-            <input
-              type="date"
-              value={leaveForm.endDate}
-              min={leaveForm.startDate}
-              onChange={(e) => {
-                const end = e.target.value;
-                setLeaveForm({ ...leaveForm, endDate: end, daysCount: calcLeaveDays(leaveForm.startDate, end) });
-              }}
-              className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
-            />
-            <input type="number" min="1" placeholder="Days" value={leaveForm.daysCount} onChange={(e) => setLeaveForm({ ...leaveForm, daysCount: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
-            <input placeholder={t('Reason')} required value={leaveForm.reason} onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })} className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Employee')}</label>
+              <select value={leaveForm.employeeId} onChange={(e) => setLeaveForm({ ...leaveForm, employeeId: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                {employees.map((e) => <option key={e.id} value={e.id}>{displayEmpName(e)}{secondaryEmpName(e) ? ` · ${secondaryEmpName(e)}` : ''}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Leave Type')}</label>
+              <select value={leaveForm.leaveType} onChange={(e) => setLeaveForm({ ...leaveForm, leaveType: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                {LEAVE_TYPES.map((lt) => (
+                  <option key={lt} value={lt}>{lt}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Start Date')}</label>
+              <input
+                type="date"
+                value={leaveForm.startDate}
+                onChange={(e) => {
+                  const s = e.target.value;
+                  const end = leaveForm.endDate < s ? s : leaveForm.endDate;
+                  setLeaveForm({ ...leaveForm, startDate: s, endDate: end, daysCount: calcLeaveDays(s, end) });
+                }}
+                className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('End Date')}</label>
+              <input
+                type="date"
+                value={leaveForm.endDate}
+                min={leaveForm.startDate}
+                onChange={(e) => {
+                  const end = e.target.value;
+                  setLeaveForm({ ...leaveForm, endDate: end, daysCount: calcLeaveDays(leaveForm.startDate, end) });
+                }}
+                className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Total Days')}</label>
+              <input type="number" min="1" placeholder="1" value={leaveForm.daysCount} onChange={(e) => setLeaveForm({ ...leaveForm, daysCount: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Reason')}</label>
+              <input placeholder={t('Reason')} required value={leaveForm.reason} onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]" />
+            </div>
             <button type="submit" className="px-3 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg">{t('Request Leave')}</button>
           </form>
           <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">

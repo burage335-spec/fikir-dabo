@@ -6,6 +6,15 @@ import { createSession, createHandoffCode, consumeHandoffCode, loadUserById, req
 import { buildBilingualManualPdfBuffer } from './manualPdf.ts';
 import { evaluatePasswordPolicy } from '../src/passwordPolicy.ts';
 import { attachCustomerPortalMeta } from './routes_credit.ts';
+import {
+  roundQty,
+  roundMoney,
+  resolveDefaultWarehouseId,
+  generateNextSkuDetails,
+  generateUniqueSku,
+  propagateProductCostChange,
+  applyWarehouseStockChange,
+} from './productUtils.ts';
 
 export const coreRouter = Router();
 
@@ -1518,38 +1527,12 @@ coreRouter.delete('/categories/:id', requireAuth, requirePermission('categories'
   res.json({ ok: true, message: `Category "${cat.name}" removed.` });
 });
 
-function resolveDefaultWarehouseId(productType: string, preferredBranchId: number, requestedWarehouseId?: unknown): number | null {
-  if (requestedWarehouseId !== undefined && requestedWarehouseId !== null && requestedWarehouseId !== '') {
-    const wid = Number(requestedWarehouseId);
-    if (!Number.isInteger(wid) || wid <= 0) return null;
-    const exists = db.prepare('SELECT id FROM warehouses WHERE id = ? AND is_active = 1').get(wid) as { id: number } | undefined;
-    return exists ? exists.id : null;
-  }
-
-  if (productType === 'Finished Good') {
-    const branchRetail = db.prepare(
-      "SELECT id FROM warehouses WHERE branch_id = ? AND is_active = 1 AND type LIKE '%Retail%' ORDER BY id ASC LIMIT 1"
-    ).get(preferredBranchId) as { id: number } | undefined;
-    if (branchRetail) return branchRetail.id;
-
-    const anyRetail = db.prepare(
-      "SELECT id FROM warehouses WHERE is_active = 1 AND type LIKE '%Retail%' ORDER BY id ASC LIMIT 1"
-    ).get() as { id: number } | undefined;
-    if (anyRetail) return anyRetail.id;
-  } else {
-    const rawWh = db.prepare(
-      "SELECT id FROM warehouses WHERE is_active = 1 AND type LIKE '%Raw%' ORDER BY id ASC LIMIT 1"
-    ).get() as { id: number } | undefined;
-    if (rawWh) return rawWh.id;
-  }
-
-  const fallback = db.prepare('SELECT id FROM warehouses WHERE is_active = 1 ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined;
-  return fallback ? fallback.id : null;
-}
-
-function roundQty(value: number): number {
-  return Math.round(value * 10000) / 10000;
-}
+coreRouter.get('/products/next-sku', requireAuth, (req, res) => {
+  const productType = typeof req.query.productType === 'string' ? req.query.productType : 'Finished Good';
+  const categoryId = req.query.categoryId ? Number(req.query.categoryId) : null;
+  const details = generateNextSkuDetails(productType, Number.isFinite(categoryId) ? categoryId : null);
+  res.json(details);
+});
 
 coreRouter.get('/products', requireAuth, (_req, res) => {
   const prods = db.prepare(`
@@ -1593,26 +1576,36 @@ coreRouter.get('/products', requireAuth, (_req, res) => {
 });
 
 coreRouter.post('/products', requireAuth, requirePermission('products', 'create'), (req, res) => {
-  const { code, barcode, barcodeFormat, name, categoryId, productType, unit, costPrice, sellingPrice, taxRate, taxInclusive, reorderLevel, isWeightBased, imageUrl, initialQty, warehouseId } = req.body || {};
-  if (!code || !name || !categoryId) {
-    res.status(400).json({ error: 'Product code, name, and category are required.' });
+  const { code, autoSku, barcode, barcodeFormat, name, categoryId, productType, unit, costPrice, sellingPrice, taxRate, taxInclusive, reorderLevel, isWeightBased, imageUrl, initialQty, warehouseId } = req.body || {};
+  if (!name || !String(name).trim() || !categoryId) {
+    res.status(400).json({ error: 'Product name and category are required.' });
     return;
   }
-  const cleanCode = String(code).trim().toUpperCase();
-  const cleanBarcode = barcode?.trim() || `2001${String(Math.floor(100000000 + Math.random() * 899999999))}`;
   const cleanType = typeof productType === 'string' && productType.trim() ? productType.trim() : 'Finished Good';
+  const cleanCatId = Number(categoryId);
+  if (!Number.isInteger(cleanCatId) || cleanCatId <= 0) {
+    res.status(400).json({ error: 'Valid category is required.' });
+    return;
+  }
+  const useAutoSku = autoSku === true || !code || !String(code).trim();
+  const cleanBarcode = barcode?.trim() || `2001${String(Math.floor(100000000 + Math.random() * 899999999))}`;
   const startQty = initialQty === undefined || initialQty === null || initialQty === '' ? 0 : Number(initialQty);
   if (!Number.isFinite(startQty) || startQty < 0) {
     res.status(400).json({ error: 'Initial quantity must be a valid non-negative number.' });
     return;
   }
-  if (imageUrl && typeof imageUrl === 'string' && !imageUrl.startsWith('data:image/') && !imageUrl.startsWith('/src/assets/')) {
-    res.status(400).json({ error: 'Invalid image source format.' });
+  const parsedCost = costPrice === undefined || costPrice === null || costPrice === '' ? 0 : Number(costPrice);
+  const parsedSell = sellingPrice === undefined || sellingPrice === null || sellingPrice === '' ? 0 : Number(sellingPrice);
+  if (!Number.isFinite(parsedCost) || parsedCost < 0) {
+    res.status(400).json({ error: 'Cost price must be a valid non-negative number.' });
     return;
   }
-  const dup = db.prepare('SELECT id FROM products WHERE code = ? OR barcode = ?').get(cleanCode, cleanBarcode);
-  if (dup) {
-    res.status(400).json({ error: 'Duplicate internal product code or barcode detected.' });
+  if (!Number.isFinite(parsedSell) || parsedSell < 0) {
+    res.status(400).json({ error: 'Selling price must be a valid non-negative number.' });
+    return;
+  }
+  if (imageUrl && typeof imageUrl === 'string' && !imageUrl.startsWith('data:image/') && !imageUrl.startsWith('/src/assets/')) {
+    res.status(400).json({ error: 'Invalid image source format.' });
     return;
   }
   const targetWhId = startQty > 0 ? resolveDefaultWarehouseId(cleanType, req.authUser!.branch_id, warehouseId) : null;
@@ -1623,13 +1616,24 @@ coreRouter.post('/products', requireAuth, requirePermission('products', 'create'
 
   db.exec('BEGIN');
   try {
-    const cleanCost = Number(costPrice || 0);
+    const cleanCode = useAutoSku
+      ? generateUniqueSku(cleanType, cleanCatId)
+      : String(code).trim().toUpperCase();
+    const dup = db.prepare('SELECT id FROM products WHERE UPPER(code) = UPPER(?) OR barcode = ?').get(cleanCode, cleanBarcode);
+    if (dup) {
+      db.exec('ROLLBACK');
+      res.status(400).json({ error: 'Duplicate internal product code or barcode detected.' });
+      return;
+    }
+
+    const cleanCost = roundMoney(parsedCost);
+    const cleanSell = roundMoney(parsedSell);
     const r = db.prepare(`
       INSERT INTO products (code, barcode, barcode_format, name, category_id, product_type, unit, cost_price, selling_price, tax_rate, tax_inclusive, reorder_level, is_weight_based, image_url)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      cleanCode, cleanBarcode, barcodeFormat || 'EAN13', String(name).trim(), Number(categoryId),
-      cleanType, unit || 'pcs', Number.isFinite(cleanCost) && cleanCost >= 0 ? cleanCost : 0, Number(sellingPrice || 0),
+      cleanCode, cleanBarcode, barcodeFormat || 'EAN13', String(name).trim(), cleanCatId,
+      cleanType, String(unit || 'pcs').trim() || 'pcs', cleanCost, cleanSell,
       Number(taxRate ?? 15), taxInclusive ? 1 : 0, Number(reorderLevel ?? 10), isWeightBased ? 1 : 0, imageUrl || null
     );
     const prodId = Number(r.lastInsertRowid);
@@ -1639,15 +1643,14 @@ coreRouter.post('/products', requireAuth, requirePermission('products', 'create'
     }
     if (startQty > 0 && targetWhId) {
       const roundedStart = roundQty(startQty);
-      const unitCost = Number.isFinite(cleanCost) && cleanCost >= 0 ? cleanCost : 0;
       db.prepare(`
         INSERT INTO inventory (warehouse_id, product_id, batch_number, qty_on_hand, unit_cost)
         VALUES (?, ?, 'OPENING-STOCK', ?, ?)
-      `).run(targetWhId, prodId, roundedStart, unitCost);
+      `).run(targetWhId, prodId, roundedStart, cleanCost);
       db.prepare(`
         INSERT INTO stock_movements (warehouse_id, product_id, batch_number, movement_type, qty_change, unit_cost, reference_type, reference_id, notes, created_by)
         VALUES (?, ?, 'OPENING-STOCK', 'Opening Stock', ?, ?, 'Product Catalog', ?, ?, ?)
-      `).run(targetWhId, prodId, roundedStart, unitCost, cleanCode, 'Initial quantity entered on product creation', req.authUser!.id);
+      `).run(targetWhId, prodId, roundedStart, cleanCost, cleanCode, 'Initial quantity entered on product creation', req.authUser!.id);
     }
     logAudit(
       req.authUser!,
@@ -1711,79 +1714,53 @@ coreRouter.post('/products/:id/stock', requireAuth, requirePermission('products'
   db.exec('BEGIN');
   try {
     const wh = db.prepare('SELECT id, name FROM warehouses WHERE id = ?').get(targetWhId) as { id: number; name: string };
-    const batches = db.prepare(`
-      SELECT * FROM inventory
-      WHERE warehouse_id = ? AND product_id = ?
-      ORDER BY COALESCE(expiry_date, '9999-12-31') ASC, id ASC
-    `).all(targetWhId, id) as any[];
+    const preQty = roundQty(
+      Number(
+        (
+          db
+            .prepare('SELECT COALESCE(SUM(qty_on_hand), 0) as qty FROM inventory WHERE warehouse_id = ? AND product_id = ?')
+            .get(targetWhId, id) as { qty: number }
+        ).qty || 0
+      )
+    );
+    const previewDelta = mode === 'add' ? cleanQty : mode === 'deduct' ? -cleanQty : roundQty(cleanQty - preQty);
+    const movementType = cleanReason
+      ? `${previewDelta > 0 ? 'Stock Addition' : 'Stock Deduction'} (${cleanReason})`
+      : previewDelta > 0
+        ? 'Stock Addition'
+        : 'Stock Deduction';
+    const noteText =
+      cleanNotes ||
+      (mode === 'set'
+        ? `Set quantity from ${preQty} to ${cleanQty} ${prod.unit}`
+        : `${previewDelta > 0 ? 'Added' : 'Deducted'} ${Math.abs(previewDelta)} ${prod.unit} in Products catalog`);
 
-    const currentWhQty = roundQty(batches.reduce((sum, b) => sum + Number(b.qty_on_hand || 0), 0));
-    let delta = 0;
-    if (mode === 'add') delta = cleanQty;
-    else if (mode === 'deduct') delta = -cleanQty;
-    else delta = roundQty(cleanQty - currentWhQty);
+    const adj = applyWarehouseStockChange({
+      productId: id,
+      productCode: prod.code,
+      productUnit: prod.unit,
+      productCost: Number(prod.cost_price || 0),
+      warehouseId: targetWhId,
+      warehouseName: wh.name,
+      mode: mode as 'add' | 'deduct' | 'set',
+      qty: cleanQty,
+      movementType,
+      referenceType: 'Product Catalog',
+      referenceId: prod.code,
+      notes: noteText,
+      userId: req.authUser!.id,
+    });
 
-    if (delta < 0 && Math.abs(delta) > currentWhQty) {
-      db.exec('ROLLBACK');
-      res.status(400).json({
-        error: `Cannot deduct ${Math.abs(delta)} ${prod.unit}. Only ${currentWhQty} ${prod.unit} available in ${wh.name}.`,
-      });
-      return;
-    }
-
-    if (delta > 0) {
-      const targetBatch = batches.find((b) => b.batch_number === 'BATCH-001') || batches.find((b) => b.batch_number === 'OPENING-STOCK');
-      if (targetBatch) {
-        db.prepare('UPDATE inventory SET qty_on_hand = ? WHERE id = ?').run(
-          roundQty(Number(targetBatch.qty_on_hand || 0) + delta),
-          targetBatch.id
-        );
-      } else {
-        db.prepare(`
-          INSERT INTO inventory (warehouse_id, product_id, batch_number, qty_on_hand, unit_cost)
-          VALUES (?, ?, 'BATCH-001', ?, ?)
-        `).run(targetWhId, id, delta, Number(prod.cost_price || 0));
-      }
-    } else if (delta < 0) {
-      let remaining = Math.abs(delta);
-      for (const batch of batches) {
-        if (remaining <= 0) break;
-        const onHand = Number(batch.qty_on_hand || 0);
-        if (onHand <= 0) continue;
-        const deduct = Math.min(onHand, remaining);
-        db.prepare('UPDATE inventory SET qty_on_hand = ? WHERE id = ?').run(roundQty(onHand - deduct), batch.id);
-        remaining = roundQty(remaining - deduct);
-      }
-    }
-
-    if (delta !== 0) {
-      const movementType = cleanReason
-        ? `${delta > 0 ? 'Stock Addition' : 'Stock Deduction'} (${cleanReason})`
-        : delta > 0
-          ? 'Stock Addition'
-          : 'Stock Deduction';
-      const noteText = cleanNotes || (mode === 'set' ? `Set quantity from ${currentWhQty} to ${cleanQty} ${prod.unit}` : `${delta > 0 ? 'Added' : 'Deducted'} ${Math.abs(delta)} ${prod.unit} in Products catalog`);
-      db.prepare(`
-        INSERT INTO stock_movements (warehouse_id, product_id, batch_number, movement_type, qty_change, unit_cost, reference_type, reference_id, notes, created_by)
-        VALUES (?, ?, 'BATCH-001', ?, ?, ?, 'Product Catalog', ?, ?, ?)
-      `).run(targetWhId, id, movementType, delta, Number(prod.cost_price || 0), prod.code, noteText, req.authUser!.id);
-
+    if (adj.delta !== 0) {
       logAudit(
         req.authUser!,
         'Products',
-        delta > 0 ? 'Added Product Quantity' : 'Deducted Product Quantity',
+        adj.delta > 0 ? 'Added Product Quantity' : 'Deducted Product Quantity',
         'Product',
         prod.code,
-        `${prod.name}: ${delta > 0 ? '+' : ''}${delta} ${prod.unit} at ${wh.name} (${currentWhQty} -> ${roundQty(currentWhQty + delta)})${cleanReason ? ` · ${cleanReason}` : ''}`
+        `${prod.name}: ${adj.delta > 0 ? '+' : ''}${adj.delta} ${prod.unit} at ${wh.name} (${adj.previousWarehouseQty} -> ${adj.warehouseQty})${cleanReason ? ` · ${cleanReason}` : ''}`
       );
     }
-
-    const updatedWhQty = roundQty(
-      Number((db.prepare('SELECT COALESCE(SUM(qty_on_hand), 0) as qty FROM inventory WHERE warehouse_id = ? AND product_id = ?').get(targetWhId, id) as { qty: number }).qty || 0)
-    );
-    const updatedTotalStock = roundQty(
-      Number((db.prepare('SELECT COALESCE(SUM(qty_on_hand), 0) as qty FROM inventory WHERE product_id = ?').get(id) as { qty: number }).qty || 0)
-    );
 
     db.exec('COMMIT');
     res.json({
@@ -1791,14 +1768,14 @@ coreRouter.post('/products/:id/stock', requireAuth, requirePermission('products'
       productId: id,
       warehouseId: targetWhId,
       warehouseName: wh.name,
-      previousWarehouseQty: currentWhQty,
-      warehouseQty: updatedWhQty,
-      totalStock: updatedTotalStock,
-      delta,
+      previousWarehouseQty: adj.previousWarehouseQty,
+      warehouseQty: adj.warehouseQty,
+      totalStock: adj.totalStock,
+      delta: adj.delta,
       message:
-        delta === 0
-          ? `No change needed for ${prod.name}. Current quantity is ${updatedWhQty} ${prod.unit}.`
-          : `${delta > 0 ? 'Added' : 'Deducted'} ${Math.abs(delta)} ${prod.unit} ${delta > 0 ? 'to' : 'from'} ${prod.name}. Total stock: ${updatedTotalStock} ${prod.unit}.`,
+        adj.delta === 0
+          ? `No change needed for ${prod.name}. Current quantity is ${adj.warehouseQty} ${prod.unit}.`
+          : `${adj.delta > 0 ? 'Added' : 'Deducted'} ${Math.abs(adj.delta)} ${prod.unit} ${adj.delta > 0 ? 'to' : 'from'} ${prod.name}. Total stock: ${adj.totalStock} ${prod.unit}.`,
     });
   } catch (err: any) {
     db.exec('ROLLBACK');
@@ -1808,9 +1785,65 @@ coreRouter.post('/products/:id/stock', requireAuth, requirePermission('products'
 
 coreRouter.put('/products/:id', requireAuth, requirePermission('products', 'edit'), (req, res) => {
   const id = Number(req.params.id);
-  const { name, categoryId, unit, costPrice, sellingPrice, taxRate, taxInclusive, reorderLevel, isWeightBased, isActive, barcode, imageUrl, clearImage } = req.body || {};
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid product ID.' });
+    return;
+  }
+  const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Product not found.' });
+    return;
+  }
+
+  const {
+    name,
+    categoryId,
+    unit,
+    costPrice,
+    sellingPrice,
+    taxRate,
+    taxInclusive,
+    reorderLevel,
+    isWeightBased,
+    isActive,
+    barcode,
+    imageUrl,
+    clearImage,
+    qty,
+    warehouseId,
+  } = req.body || {};
+
+  if (name !== undefined && !String(name).trim()) {
+    res.status(400).json({ error: 'Product name cannot be empty.' });
+    return;
+  }
+  if (unit !== undefined && !String(unit).trim()) {
+    res.status(400).json({ error: 'Unit cannot be empty.' });
+    return;
+  }
+  if (costPrice !== undefined && costPrice !== null && costPrice !== '') {
+    const parsedCost = Number(costPrice);
+    if (!Number.isFinite(parsedCost) || parsedCost < 0) {
+      res.status(400).json({ error: 'Cost price must be a valid non-negative number.' });
+      return;
+    }
+  }
+  if (sellingPrice !== undefined && sellingPrice !== null && sellingPrice !== '') {
+    const parsedSell = Number(sellingPrice);
+    if (!Number.isFinite(parsedSell) || parsedSell < 0) {
+      res.status(400).json({ error: 'Selling price must be a valid non-negative number.' });
+      return;
+    }
+  }
+  if (qty !== undefined && qty !== null && qty !== '') {
+    const parsedQty = Number(qty);
+    if (!Number.isFinite(parsedQty) || parsedQty < 0) {
+      res.status(400).json({ error: 'Quantity must be a valid non-negative number.' });
+      return;
+    }
+  }
   if (barcode) {
-    const dup = db.prepare('SELECT id FROM products WHERE barcode = ? AND id != ?').get(barcode.trim(), id);
+    const dup = db.prepare('SELECT id FROM products WHERE barcode = ? AND id != ?').get(String(barcode).trim(), id);
     if (dup) {
       res.status(400).json({ error: 'Barcode already assigned to another product.' });
       return;
@@ -1820,32 +1853,124 @@ coreRouter.put('/products/:id', requireAuth, requirePermission('products', 'edit
     res.status(400).json({ error: 'Invalid image source format.' });
     return;
   }
-  db.prepare(`
-    UPDATE products SET
-      name = COALESCE(?, name),
-      category_id = COALESCE(?, category_id),
-      unit = COALESCE(?, unit),
-      cost_price = COALESCE(?, cost_price),
-      selling_price = COALESCE(?, selling_price),
-      tax_rate = COALESCE(?, tax_rate),
-      tax_inclusive = COALESCE(?, tax_inclusive),
-      reorder_level = COALESCE(?, reorder_level),
-      is_weight_based = COALESCE(?, is_weight_based),
-      is_active = COALESCE(?, is_active),
-      barcode = COALESCE(?, barcode)
-    WHERE id = ?
-  `).run(name ?? null, categoryId ?? null, unit ?? null, costPrice ?? null, sellingPrice ?? null, taxRate ?? null, taxInclusive ?? null, reorderLevel ?? null, isWeightBased ?? null, isActive ?? null, barcode ?? null, id);
 
-  if (clearImage) {
-    db.prepare('UPDATE products SET image_url = NULL WHERE id = ?').run(id);
-  } else if (imageUrl && typeof imageUrl === 'string') {
-    db.prepare('UPDATE product_images SET is_primary = 0 WHERE product_id = ?').run(id);
-    db.prepare('UPDATE products SET image_url = ? WHERE id = ?').run(imageUrl, id);
-    db.prepare('INSERT INTO product_images (product_id, image_url, caption, is_primary) VALUES (?, ?, ?, 1)').run(id, imageUrl, 'Product photo');
+  const nextCost =
+    costPrice !== undefined && costPrice !== null && costPrice !== ''
+      ? roundMoney(Number(costPrice))
+      : null;
+  const nextSell =
+    sellingPrice !== undefined && sellingPrice !== null && sellingPrice !== ''
+      ? roundMoney(Number(sellingPrice))
+      : null;
+  const nextUnit = unit !== undefined ? String(unit).trim() : null;
+  const nextName = name !== undefined ? String(name).trim() : null;
+  const nextBarcode = barcode !== undefined && barcode !== '' ? String(barcode).trim() : null;
+
+  db.exec('BEGIN');
+  try {
+    db.prepare(`
+      UPDATE products SET
+        name = COALESCE(?, name),
+        category_id = COALESCE(?, category_id),
+        unit = COALESCE(?, unit),
+        cost_price = COALESCE(?, cost_price),
+        selling_price = COALESCE(?, selling_price),
+        tax_rate = COALESCE(?, tax_rate),
+        tax_inclusive = COALESCE(?, tax_inclusive),
+        reorder_level = COALESCE(?, reorder_level),
+        is_weight_based = COALESCE(?, is_weight_based),
+        is_active = COALESCE(?, is_active),
+        barcode = COALESCE(?, barcode)
+      WHERE id = ?
+    `).run(
+      nextName,
+      categoryId ?? null,
+      nextUnit,
+      nextCost,
+      nextSell,
+      taxRate ?? null,
+      taxInclusive ?? null,
+      reorderLevel ?? null,
+      isWeightBased ?? null,
+      isActive ?? null,
+      nextBarcode,
+      id
+    );
+
+    if (clearImage) {
+      db.prepare('UPDATE products SET image_url = NULL WHERE id = ?').run(id);
+    } else if (imageUrl && typeof imageUrl === 'string') {
+      db.prepare('UPDATE product_images SET is_primary = 0 WHERE product_id = ?').run(id);
+      db.prepare('UPDATE products SET image_url = ? WHERE id = ?').run(imageUrl, id);
+      db.prepare('INSERT INTO product_images (product_id, image_url, caption, is_primary) VALUES (?, ?, ?, 1)').run(id, imageUrl, 'Product photo');
+    }
+
+    const updatedProd = db.prepare('SELECT * FROM products WHERE id = ?').get(id) as any;
+
+    let costPropagation = null;
+    if (nextCost !== null) {
+      costPropagation = propagateProductCostChange(id, nextCost, { updateInventoryBatches: true });
+    }
+
+    let stockAdjustment = null;
+    if (qty !== undefined && qty !== null && qty !== '') {
+      const targetWhId = resolveDefaultWarehouseId(updatedProd.product_type, req.authUser!.branch_id, warehouseId);
+      if (!targetWhId) {
+        throw new Error('Selected warehouse was not found or is inactive.');
+      }
+      const wh = db.prepare('SELECT id, name FROM warehouses WHERE id = ?').get(targetWhId) as { id: number; name: string };
+      stockAdjustment = applyWarehouseStockChange({
+        productId: id,
+        productCode: updatedProd.code,
+        productUnit: updatedProd.unit,
+        productCost: Number(updatedProd.cost_price || 0),
+        warehouseId: targetWhId,
+        warehouseName: wh.name,
+        mode: 'set',
+        qty: Number(qty),
+        movementType: 'Stock Edit',
+        referenceType: 'Product Catalog',
+        referenceId: updatedProd.code,
+        notes: `Edited product quantity to ${roundQty(Number(qty))} ${updatedProd.unit}`,
+        userId: req.authUser!.id,
+      });
+    }
+
+    const auditParts: string[] = [];
+    if (nextName && nextName !== existing.name) auditParts.push(`Name: ${existing.name} -> ${nextName}`);
+    if (nextUnit && nextUnit !== existing.unit) auditParts.push(`Unit: ${existing.unit} -> ${nextUnit}`);
+    if (nextCost !== null && nextCost !== Number(existing.cost_price || 0)) {
+      auditParts.push(`Cost: ${existing.cost_price} -> ${nextCost} ETB`);
+    }
+    if (nextSell !== null && nextSell !== Number(existing.selling_price || 0)) {
+      auditParts.push(`Price: ${existing.selling_price} -> ${nextSell} ETB`);
+    }
+    if (stockAdjustment && stockAdjustment.delta !== 0) {
+      auditParts.push(`Qty: ${stockAdjustment.previousWarehouseQty} -> ${stockAdjustment.warehouseQty} ${updatedProd.unit}`);
+    }
+    if (costPropagation && (costPropagation.updatedRecipes > 0 || costPropagation.updatedInventoryRows > 0)) {
+      auditParts.push(`Synced ${costPropagation.updatedInventoryRows} stock batch(es), ${costPropagation.updatedRecipes} recipe(s)`);
+    }
+
+    logAudit(
+      req.authUser!,
+      'Products',
+      'Updated Product',
+      'Product',
+      updatedProd.code,
+      auditParts.length > 0 ? auditParts.join(' · ') : updatedProd.name
+    );
+
+    db.exec('COMMIT');
+    res.json({
+      ...updatedProd,
+      costPropagation,
+      stockAdjustment,
+    });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message || 'Failed to update product.' });
   }
-
-  logAudit(req.authUser!, 'Products', 'Updated Product', 'Product', id);
-  res.json(db.prepare('SELECT * FROM products WHERE id = ?').get(id));
 });
 
 coreRouter.delete('/products/:id', requireAuth, requirePermission('products', 'delete'), (req, res) => {

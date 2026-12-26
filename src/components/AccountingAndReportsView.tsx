@@ -618,15 +618,27 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
           </div>
 
           <form onSubmit={postManualJournal} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
-            <input required placeholder="Journal Description" value={jeForm.description} onChange={(e) => setJeForm({ ...jeForm, description: e.target.value })} className="sm:col-span-2 px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            <select value={jeForm.debitAcc} onChange={(e) => setJeForm({ ...jeForm, debitAcc: e.target.value })} className="px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-              {accounts.map((a) => <option key={a.code} value={a.code}>DR {a.code} {a.name}</option>)}
-            </select>
-            <select value={jeForm.creditAcc} onChange={(e) => setJeForm({ ...jeForm, creditAcc: e.target.value })} className="px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-              {accounts.map((a) => <option key={a.code} value={a.code}>CR {a.code} {a.name}</option>)}
-            </select>
-            <div className="flex gap-2">
-              <input type="number" required placeholder="ETB" value={jeForm.amount} onChange={(e) => setJeForm({ ...jeForm, amount: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Journal Description')}</label>
+              <input required placeholder="e.g. Monthly equipment depreciation" value={jeForm.description} onChange={(e) => setJeForm({ ...jeForm, description: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Debit Account (DR)')}</label>
+              <select value={jeForm.debitAcc} onChange={(e) => setJeForm({ ...jeForm, debitAcc: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                {accounts.map((a) => <option key={a.code} value={a.code}>DR {a.code} {a.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Credit Account (CR)')}</label>
+              <select value={jeForm.creditAcc} onChange={(e) => setJeForm({ ...jeForm, creditAcc: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                {accounts.map((a) => <option key={a.code} value={a.code}>CR {a.code} {a.name}</option>)}
+              </select>
+            </div>
+            <div className="flex items-end gap-2">
+              <div className="flex-1">
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Amount (ETB)')}</label>
+                <input type="number" min="0.01" step="0.01" required placeholder="0.00" value={jeForm.amount} onChange={(e) => setJeForm({ ...jeForm, amount: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+              </div>
               <button type="submit" className="px-3 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg whitespace-nowrap">{t('Post JE')}</button>
             </div>
           </form>
@@ -683,31 +695,43 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
               <form onSubmit={createAccount} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-md space-y-3">
                 <h3 className="text-sm font-semibold">{t('Add GL Account')}</h3>
                 <div className="grid grid-cols-2 gap-2">
-                  <input required placeholder="Account Code (e.g. 6400)" value={accForm.code} onChange={(e) => setAccForm({ ...accForm, code: e.target.value })} className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
-                  <select
-                    value={accForm.accountType}
-                    onChange={(e) => {
-                      const nextType = e.target.value;
-                      setAccForm({
-                        ...accForm,
-                        accountType: nextType,
-                        normalBalance: ['Asset', 'Expense'].includes(nextType) ? 'Debit' : 'Credit',
-                      });
-                    }}
-                    className="px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
-                  >
-                    <option>Asset</option>
-                    <option>Liability</option>
-                    <option>Equity</option>
-                    <option>Revenue</option>
-                    <option>Expense</option>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Account Code')}</label>
+                    <input required placeholder="e.g. 6400" value={accForm.code} onChange={(e) => setAccForm({ ...accForm, code: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Account Type')}</label>
+                    <select
+                      value={accForm.accountType}
+                      onChange={(e) => {
+                        const nextType = e.target.value;
+                        setAccForm({
+                          ...accForm,
+                          accountType: nextType,
+                          normalBalance: ['Asset', 'Expense'].includes(nextType) ? 'Debit' : 'Credit',
+                        });
+                      }}
+                      className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+                    >
+                      <option>Asset</option>
+                      <option>Liability</option>
+                      <option>Equity</option>
+                      <option>Revenue</option>
+                      <option>Expense</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Account Name')}</label>
+                  <input required placeholder="e.g. Packaging & Delivery Supplies" value={accForm.name} onChange={(e) => setAccForm({ ...accForm, name: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Normal Balance')}</label>
+                  <select value={accForm.normalBalance} onChange={(e) => setAccForm({ ...accForm, normalBalance: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                    <option value="Debit">Debit</option>
+                    <option value="Credit">Credit</option>
                   </select>
                 </div>
-                <input required placeholder="Account Name (e.g. Packaging & Delivery Supplies)" value={accForm.name} onChange={(e) => setAccForm({ ...accForm, name: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-                <select value={accForm.normalBalance} onChange={(e) => setAccForm({ ...accForm, normalBalance: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-                  <option value="Debit">Normal Balance: Debit</option>
-                  <option value="Credit">Normal Balance: Credit</option>
-                </select>
                 <div className="flex justify-end gap-2 pt-2">
                   <button type="button" onClick={() => setShowAccountModal(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">{t('Cancel')}</button>
                   <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">{t('Save Account')}</button>
@@ -935,44 +959,62 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
           </div>
 
           <form onSubmit={submitExpense} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-9 gap-2.5 items-end">
-            <select value={expForm.branchId} onChange={(e) => setExpForm({ ...expForm, branchId: e.target.value })} className="px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-              {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-            </select>
-            <select
-              value={expForm.category}
-              onChange={(e) => {
-                const cat = e.target.value;
-                const isPerm = (PERMANENT_EXPENSE_CATEGORIES as readonly string[]).includes(cat);
-                setExpForm({ ...expForm, category: cat, expenseType: isPerm ? 'Permanent' : 'One-Off' });
-              }}
-              className="sm:col-span-2 px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
-            >
-              <optgroup label="Permanent Expense Categories">
-                {PERMANENT_EXPENSE_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>{t(c)}</option>
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Branch')}</label>
+              <select value={expForm.branchId} onChange={(e) => setExpForm({ ...expForm, branchId: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Category')}</label>
+              <select
+                value={expForm.category}
+                onChange={(e) => {
+                  const cat = e.target.value;
+                  const isPerm = (PERMANENT_EXPENSE_CATEGORIES as readonly string[]).includes(cat);
+                  setExpForm({ ...expForm, category: cat, expenseType: isPerm ? 'Permanent' : 'One-Off' });
+                }}
+                className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+              >
+                <optgroup label="Permanent Expense Categories">
+                  {PERMANENT_EXPENSE_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>{t(c)}</option>
+                  ))}
+                </optgroup>
+                <optgroup label="General Operating Categories">
+                  {GENERAL_EXPENSE_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>{t(c)}</option>
+                  ))}
+                </optgroup>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Type')}</label>
+              <select
+                value={expForm.expenseType}
+                onChange={(e) => setExpForm({ ...expForm, expenseType: e.target.value as 'Permanent' | 'One-Off' })}
+                className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+              >
+                <option value="Permanent">{t('Permanent')}</option>
+                <option value="One-Off">{t('One-Off')}</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Paid From')}</label>
+              <select value={expForm.paymentAccountCode} onChange={(e) => setExpForm({ ...expForm, paymentAccountCode: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                {PAYMENT_ACCOUNTS.map((a) => (
+                  <option key={a.code} value={a.code}>{a.label}</option>
                 ))}
-              </optgroup>
-              <optgroup label="General Operating Categories">
-                {GENERAL_EXPENSE_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>{t(c)}</option>
-                ))}
-              </optgroup>
-            </select>
-            <select
-              value={expForm.expenseType}
-              onChange={(e) => setExpForm({ ...expForm, expenseType: e.target.value as 'Permanent' | 'One-Off' })}
-              className="px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
-            >
-              <option value="Permanent">{t('Permanent')}</option>
-              <option value="One-Off">{t('One-Off')}</option>
-            </select>
-            <select value={expForm.paymentAccountCode} onChange={(e) => setExpForm({ ...expForm, paymentAccountCode: e.target.value })} className="px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-              {PAYMENT_ACCOUNTS.map((a) => (
-                <option key={a.code} value={a.code}>{a.label}</option>
-              ))}
-            </select>
-            <input required placeholder={t('Description')} value={expForm.description} onChange={(e) => setExpForm({ ...expForm, description: e.target.value })} className="sm:col-span-2 px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            <input type="number" required min="1" step="0.01" placeholder={t('Amount (ETB)')} value={expForm.amount} onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })} className="px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Description')}</label>
+              <input required placeholder={t('Description')} value={expForm.description} onChange={(e) => setExpForm({ ...expForm, description: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Amount (ETB)')}</label>
+              <input type="number" required min="1" step="0.01" placeholder="0.00" value={expForm.amount} onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+            </div>
             <button type="submit" className="px-3 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center justify-center gap-1">
               <Plus className="w-3.5 h-3.5" /> {t('Log Expense')}
             </button>

@@ -604,6 +604,43 @@ export function initDatabase() {
       notes TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS inventory_counts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      count_no TEXT NOT NULL UNIQUE,
+      count_type TEXT NOT NULL CHECK (count_type IN ('Daily', 'Weekly', 'Monthly')),
+      warehouse_id INTEGER REFERENCES warehouses(id),
+      product_type_filter TEXT NOT NULL DEFAULT 'all',
+      count_date TEXT NOT NULL,
+      period_start TEXT NOT NULL,
+      period_end TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Draft' CHECK (status IN ('Draft', 'Applied')),
+      total_system_qty REAL NOT NULL DEFAULT 0,
+      total_counted_qty REAL NOT NULL DEFAULT 0,
+      total_variance_qty REAL NOT NULL DEFAULT 0,
+      total_variance_value REAL NOT NULL DEFAULT 0,
+      notes TEXT,
+      counted_by INTEGER REFERENCES users(id),
+      applied_by INTEGER REFERENCES users(id),
+      applied_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS inventory_count_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      count_id INTEGER NOT NULL REFERENCES inventory_counts(id) ON DELETE CASCADE,
+      warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),
+      product_id INTEGER NOT NULL REFERENCES products(id),
+      period_in_qty REAL NOT NULL DEFAULT 0,
+      period_out_qty REAL NOT NULL DEFAULT 0,
+      system_qty REAL NOT NULL DEFAULT 0,
+      counted_qty REAL NOT NULL DEFAULT 0,
+      variance_qty REAL NOT NULL DEFAULT 0,
+      unit_cost REAL NOT NULL DEFAULT 0,
+      variance_value REAL NOT NULL DEFAULT 0,
+      notes TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS customers (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       code TEXT NOT NULL UNIQUE,
