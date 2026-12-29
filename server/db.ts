@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { evaluatePasswordPolicy } from '../src/passwordPolicy.ts';
+import { computeNetToGrossPayrollItem, round2 } from '../src/utils/payrollCalc.ts';
 
 export const IS_SERVERLESS = Boolean(
   process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NETLIFY
@@ -917,8 +918,12 @@ export function initDatabase() {
       period_month TEXT NOT NULL,
       branch_id INTEGER REFERENCES branches(id),
       total_gross REAL NOT NULL DEFAULT 0,
+      total_tax REAL NOT NULL DEFAULT 0,
+      total_employee_pension REAL NOT NULL DEFAULT 0,
+      total_employer_pension REAL NOT NULL DEFAULT 0,
       total_deductions REAL NOT NULL DEFAULT 0,
       total_net REAL NOT NULL DEFAULT 0,
+      total_company_cost REAL NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'Draft',
       created_by INTEGER REFERENCES users(id),
       approved_by INTEGER REFERENCES users(id),
@@ -930,11 +935,13 @@ export function initDatabase() {
       payroll_id INTEGER NOT NULL REFERENCES payroll_runs(id) ON DELETE CASCADE,
       employee_id INTEGER NOT NULL REFERENCES employees(id),
       basic_salary REAL NOT NULL,
+      gross_salary REAL NOT NULL DEFAULT 0,
       allowances REAL NOT NULL DEFAULT 0,
       overtime_pay REAL NOT NULL DEFAULT 0,
       bonuses REAL NOT NULL DEFAULT 0,
       tax_deduction REAL NOT NULL DEFAULT 0,
       pension_deduction REAL NOT NULL DEFAULT 0,
+      employer_pension REAL NOT NULL DEFAULT 0,
       advances REAL NOT NULL DEFAULT 0,
       net_salary REAL NOT NULL
     );
@@ -2490,6 +2497,118 @@ export function initDatabase() {
   }
   if (!recipeColNames.has('unit_weight_unit')) {
     db.exec("ALTER TABLE recipes ADD COLUMN unit_weight_unit TEXT NOT NULL DEFAULT 'g'");
+  }
+
+  // Idempotent column migration: Net-to-Gross payroll & 7% / 11% pension tracking
+  const prCols = new Set(
+    (db.prepare('PRAGMA table_info(payroll_runs)').all() as Array<{ name: string }>).map((c) => c.name)
+  );
+  if (!prCols.has('total_tax')) {
+    db.exec('ALTER TABLE payroll_runs ADD COLUMN total_tax REAL NOT NULL DEFAULT 0');
+  }
+  if (!prCols.has('total_employee_pension')) {
+    db.exec('ALTER TABLE payroll_runs ADD COLUMN total_employee_pension REAL NOT NULL DEFAULT 0');
+  }
+  if (!prCols.has('total_employer_pension')) {
+    db.exec('ALTER TABLE payroll_runs ADD COLUMN total_employer_pension REAL NOT NULL DEFAULT 0');
+  }
+  if (!prCols.has('total_company_cost')) {
+    db.exec('ALTER TABLE payroll_runs ADD COLUMN total_company_cost REAL NOT NULL DEFAULT 0');
+  }
+
+  const piCols = new Set(
+    (db.prepare('PRAGMA table_info(payroll_items)').all() as Array<{ name: string }>).map((c) => c.name)
+  );
+  if (!piCols.has('gross_salary')) {
+    db.exec('ALTER TABLE payroll_items ADD COLUMN gross_salary REAL NOT NULL DEFAULT 0');
+  }
+  if (!piCols.has('employer_pension')) {
+    db.exec('ALTER TABLE payroll_items ADD COLUMN employer_pension REAL NOT NULL DEFAULT 0');
+  }
+
+  // One-time idempotent recalculation of existing DRAFT payroll runs under Net-to-Gross
+  const payrollGrossUpDone = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'recalc_draft_payroll_net_to_gross_v1'")
+    .get() as { value: string } | undefined;
+  if (payrollGrossUpDone?.value !== '1') {
+    db.exec('BEGIN');
+    try {
+      const draftRuns = db
+        .prepare("SELECT id FROM payroll_runs WHERE status = 'Draft'")
+        .all() as Array<{ id: number }>;
+      const getItems = db.prepare(`
+        SELECT pi.*, e.housing_allowance, e.transport_allowance
+        FROM payroll_items pi
+        JOIN employees e ON e.id = pi.employee_id
+        WHERE pi.payroll_id = ?
+      `);
+      const updItem = db.prepare(`
+        UPDATE payroll_items
+        SET gross_salary = ?, tax_deduction = ?, pension_deduction = ?, employer_pension = ?, net_salary = ?
+        WHERE id = ?
+      `);
+      const updRun = db.prepare(`
+        UPDATE payroll_runs
+        SET total_gross = ?, total_tax = ?, total_employee_pension = ?, total_employer_pension = ?, total_deductions = ?, total_net = ?, total_company_cost = ?
+        WHERE id = ?
+      `);
+
+      for (const run of draftRuns) {
+        const items = getItems.all(run.id) as any[];
+        let totalGross = 0;
+        let totalTax = 0;
+        let totalEmpPen = 0;
+        let totalErPen = 0;
+        let totalDed = 0;
+        let totalNet = 0;
+        let totalCost = 0;
+
+        for (const it of items) {
+          const calc = computeNetToGrossPayrollItem({
+            basicSalary: Number(it.basic_salary || 0),
+            housingAllowance: Number(it.housing_allowance || 0),
+            transportAllowance: Number(it.transport_allowance || 0),
+            overtimePay: Number(it.overtime_pay || 0),
+            bonuses: Number(it.bonuses || 0),
+            advances: Number(it.advances || 0),
+          });
+          updItem.run(
+            calc.grossTotal,
+            calc.incomeTax,
+            calc.employeePension,
+            calc.employerPension,
+            calc.netSalary,
+            it.id
+          );
+          totalGross += calc.grossTotal;
+          totalTax += calc.incomeTax;
+          totalEmpPen += calc.employeePension;
+          totalErPen += calc.employerPension;
+          totalDed += calc.totalDeductions;
+          totalNet += calc.netSalary;
+          totalCost += calc.totalCompanyCost;
+        }
+
+        updRun.run(
+          round2(totalGross),
+          round2(totalTax),
+          round2(totalEmpPen),
+          round2(totalErPen),
+          round2(totalDed),
+          round2(totalNet),
+          round2(totalCost),
+          run.id
+        );
+      }
+
+      db.prepare(
+        "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('recalc_draft_payroll_net_to_gross_v1', '1')"
+      ).run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   const hasRemotePg = Boolean(

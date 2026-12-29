@@ -22,20 +22,11 @@ import {
 import { evaluatePasswordPolicy } from '../src/passwordPolicy.ts';
 import { requireAuth, requirePermission, logAudit, postJournalEntry } from './security.ts';
 import { pushErpSnapshotToCloudSql } from '../src/db/cloudSync.ts';
+import { computeNetToGrossPayrollItem, round2 } from '../src/utils/payrollCalc.ts';
 
 const execFileAsync = promisify(execFile);
 
 export const adminRouter = Router();
-
-// Ethiopian Employment Income Tax schedule (ETB)
-function computeEthiopianIncomeTax(taxable: number): number {
-  if (taxable <= 2000) return 0;
-  if (taxable <= 4000) return Math.max(0, taxable * 0.15 - 300);
-  if (taxable <= 7000) return taxable * 0.2 - 500;
-  if (taxable <= 10000) return taxable * 0.25 - 850;
-  if (taxable <= 14000) return taxable * 0.3 - 1350;
-  return taxable * 0.35 - 2050;
-}
 
 // ---------------- HR, ATTENDANCE, LEAVE & PAYROLL ----------------
 adminRouter.get('/departments', requireAuth, (_req, res) => {
@@ -388,33 +379,80 @@ adminRouter.post('/payroll', requireAuth, requirePermission('payroll', 'create')
     const payrollId = Number(runRes.lastInsertRowid);
 
     let totalGross = 0;
+    let totalTax = 0;
+    let totalEmpPension = 0;
+    let totalEmployerPension = 0;
     let totalDed = 0;
     let totalNet = 0;
+    let totalCompanyCost = 0;
     const insItem = db.prepare(`
-      INSERT INTO payroll_items (payroll_id, employee_id, basic_salary, allowances, overtime_pay, bonuses, tax_deduction, pension_deduction, advances, net_salary)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO payroll_items (payroll_id, employee_id, basic_salary, gross_salary, allowances, overtime_pay, bonuses, tax_deduction, pension_deduction, employer_pension, advances, net_salary)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (const e of emps) {
-      const allowances = Number(e.housing_allowance || 0) + Number(e.transport_allowance || 0);
+      const housingAllowance = Number(e.housing_allowance || 0);
+      const transportAllowance = Number(e.transport_allowance || 0);
       const otRow = db.prepare("SELECT COALESCE(SUM(overtime_hours), 0) as hrs FROM attendance WHERE employee_id = ? AND substr(work_date, 1, 7) = ?").get(e.id, period) as { hrs: number };
-      const overtimePay = Number(((e.basic_salary / 160) * 1.5 * (otRow?.hrs || 0)).toFixed(2));
+      const overtimePay = round2((Number(e.basic_salary || 0) / 160) * 1.5 * (otRow?.hrs || 0));
       const bonuses = 0;
-      const gross = e.basic_salary + allowances + overtimePay + bonuses;
-      const tax = Number(computeEthiopianIncomeTax(e.basic_salary + overtimePay + e.housing_allowance).toFixed(2));
-      const pension = Number((e.basic_salary * 0.07).toFixed(2)); // 7% employee pension contribution
-      const net = Number((gross - tax - pension).toFixed(2));
 
-      totalGross += gross;
-      totalDed += tax + pension;
-      totalNet += net;
-      insItem.run(payrollId, e.id, e.basic_salary, allowances, overtimePay, bonuses, tax, pension, 0, net);
+      // Net-to-Gross: basic_salary entered on employee record is monthly NET take-home pay.
+      const calc = computeNetToGrossPayrollItem({
+        basicSalary: Number(e.basic_salary || 0),
+        housingAllowance,
+        transportAllowance,
+        overtimePay,
+        bonuses,
+        advances: 0,
+      });
+
+      totalGross += calc.grossTotal;
+      totalTax += calc.incomeTax;
+      totalEmpPension += calc.employeePension;
+      totalEmployerPension += calc.employerPension;
+      totalDed += calc.totalDeductions;
+      totalNet += calc.netSalary;
+      totalCompanyCost += calc.totalCompanyCost;
+
+      insItem.run(
+        payrollId,
+        e.id,
+        calc.basicSalaryNetTarget,
+        calc.grossTotal,
+        calc.allowances,
+        calc.overtimePay,
+        calc.bonuses,
+        calc.incomeTax,
+        calc.employeePension,
+        calc.employerPension,
+        0,
+        calc.netSalary
+      );
     }
 
-    db.prepare('UPDATE payroll_runs SET total_gross = ?, total_deductions = ?, total_net = ? WHERE id = ?').run(
-      Number(totalGross.toFixed(2)), Number(totalDed.toFixed(2)), Number(totalNet.toFixed(2)), payrollId
+    db.prepare(`
+      UPDATE payroll_runs
+      SET total_gross = ?, total_tax = ?, total_employee_pension = ?, total_employer_pension = ?, total_deductions = ?, total_net = ?, total_company_cost = ?
+      WHERE id = ?
+    `).run(
+      round2(totalGross),
+      round2(totalTax),
+      round2(totalEmpPension),
+      round2(totalEmployerPension),
+      round2(totalDed),
+      round2(totalNet),
+      round2(totalCompanyCost),
+      payrollId
     );
-    logAudit(req.authUser!, 'Payroll', 'Generated Monthly Payroll', 'PayrollRun', payrollNo, `Net: ${totalNet.toFixed(2)} ETB`);
+    logAudit(
+      req.authUser!,
+      'Payroll',
+      'Generated Monthly Payroll (Net-to-Gross)',
+      'PayrollRun',
+      payrollNo,
+      `Gross: ${round2(totalGross).toFixed(2)}, Tax: ${round2(totalTax).toFixed(2)}, Pen 7%: ${round2(totalEmpPension).toFixed(2)}, Pen 11%: ${round2(totalEmployerPension).toFixed(2)}, Net: ${round2(totalNet).toFixed(2)} ETB`
+    );
     db.exec('COMMIT');
     res.json(db.prepare('SELECT * FROM payroll_runs WHERE id = ?').get(payrollId));
   } catch (err: any) {
@@ -432,6 +470,9 @@ adminRouter.post('/payroll/:id/approve', requireAuth, requirePermission('payroll
   }
   db.exec('BEGIN');
   try {
+    const employerPension = round2(Number(pr.total_employer_pension || 0));
+    const totalExpense = round2(Number(pr.total_gross || 0) + employerPension);
+    const totalStatutoryPayable = round2(Number(pr.total_deductions || 0) + employerPension);
     db.prepare("UPDATE payroll_runs SET status = 'Approved', approved_by = ? WHERE id = ?").run(req.authUser!.id, id);
     postJournalEntry({
       date: new Date().toISOString().slice(0, 10),
@@ -441,12 +482,12 @@ adminRouter.post('/payroll/:id/approve', requireAuth, requirePermission('payroll
       branchId: pr.branch_id,
       createdBy: req.authUser!.id,
       lines: [
-        { accountCode: '6000', debit: pr.total_gross, credit: 0, memo: `Gross Salaries (${pr.period_month})` },
-        { accountCode: '2200', debit: 0, credit: pr.total_net, memo: 'Net Salaries Payable' },
-        { accountCode: '2100', debit: 0, credit: pr.total_deductions, memo: 'Income Tax & Pension Withheld' },
+        { accountCode: '6000', debit: totalExpense, credit: 0, memo: `Gross Salaries + 11% Employer Pension (${pr.period_month})` },
+        { accountCode: '2200', debit: 0, credit: round2(Number(pr.total_net || 0)), memo: 'Net Salaries Payable (Take-Home)' },
+        { accountCode: '2100', debit: 0, credit: totalStatutoryPayable, memo: 'Income Tax (PAYE) & Pension (7% + 11%) Payable' },
       ],
     });
-    logAudit(req.authUser!, 'Payroll', 'Approved & Posted Payroll', 'PayrollRun', pr.payroll_no, `Total Gross: ${pr.total_gross} ETB`);
+    logAudit(req.authUser!, 'Payroll', 'Approved & Posted Payroll', 'PayrollRun', pr.payroll_no, `Total Cost: ${totalExpense} ETB`);
     db.exec('COMMIT');
     res.json({ ok: true });
   } catch (err: any) {

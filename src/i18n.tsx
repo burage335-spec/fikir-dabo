@@ -1198,6 +1198,22 @@ const AMHARIC_TRANSLATIONS: Record<string, string> = {
   'Total Daily Expense': 'ጠቅላላ ዕለታዊ ወጪ',
   'Production Date': 'የምርት ቀን',
   'Expense Date': 'የወጪ ቀን',
+  'Basic Salary (Net Take-Home)': 'መሠረታዊ ደሞዝ (የተጣራ ተከፋይ)',
+  'Ethiopian Payroll & Tax Authority Schedule (Net-to-Gross)': 'የኢትዮጵያ ደሞዝ እና የግብር ባለስልጣን ሰንጠረዥ (ከተጣራ ወደ ጠቅላላ)',
+  'Entered Basic Salary = Monthly Net Take-Home Pay. Income Tax (PAYE), Employee Pension (7%), and Employer Pension (11%) are grossed up on top.': 'የገባው መሠረታዊ ደሞዝ ሠራተኛው በየወሩ የሚያገኘው የተጣራ ክፍያ ነው። የገቢ ግብር (PAYE)፣ የሠራተኛ ጡረታ (7%) እና የአሠሪ ጡረታ (11%) ከላይ ተጨምረው ይሰላሉ።',
+  'Pension PDF (7% + 11%)': 'የጡረታ ሪፖርት PDF (7% + 11%)',
+  'Income Tax PDF (PAYE)': 'የገቢ ግብር ሪፖርት PDF (PAYE)',
+  'Gross Salary (Taxable)': 'ጠቅላላ ደሞዝ (ግብር የሚከፈልበት)',
+  'Income Tax (PAYE)': 'የገቢ ግብር (PAYE)',
+  'Emp. Pension (7%)': 'የሠራተኛ ጡረታ (7%)',
+  'Employer Pension (11%)': 'የአሠሪ ጡረታ (11%)',
+  'Net Pay (Take-Home)': 'የተጣራ ክፍያ (ተከፋይ)',
+  'Total Pension (18%)': 'ጠቅላላ ጡረታ (18%)',
+  'Total Cost': 'ጠቅላላ ወጪ',
+  'Gross Salary': 'ጠቅላላ ደሞዝ',
+  'Employer (11%)': 'አሠሪ (11%)',
+  'Net Pay (Basic)': 'የተጣራ ክፍያ (መሠረታዊ)',
+  'Allow. + OT': 'አበል + ትርፍ ሰዓት',
 };
 
 interface PreferencesContextValue {

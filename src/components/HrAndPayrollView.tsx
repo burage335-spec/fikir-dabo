@@ -4,7 +4,12 @@ import { apiFetch } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import { formatETB, hasModuleAccess, type AuthUser } from '../types.ts';
 import { extractShopInfo, type ShopHeaderInfo } from '../utils/orderPdf.ts';
-import { downloadPayrollBankPdf } from '../utils/payrollPdf.ts';
+import {
+  downloadPayrollBankPdf,
+  downloadPensionReportPdf,
+  downloadIncomeTaxReportPdf,
+} from '../utils/payrollPdf.ts';
+import { resolvePayrollItemDisplay, round2 } from '../utils/payrollCalc.ts';
 import type { PrintableReportConfig } from '../utils/reportPdf.ts';
 import { AMHARIC_KEY_FAMILIES, transliterateToAmharic } from '../utils/amharicInput.ts';
 import { ReportPrintModal } from './ReportPrintModal.tsx';
@@ -631,15 +636,18 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
 
   const openPayrollReport = (pr: any) => {
     const items = pr.items || [];
-    const totalBasic = items.reduce((s: number, it: any) => s + Number(it.basic_salary || 0), 0);
-    const totalAllow = items.reduce((s: number, it: any) => s + Number(it.allowances || 0) + Number(it.overtime_pay || 0), 0);
-    const totalTax = items.reduce((s: number, it: any) => s + Number(it.tax_deduction || 0), 0);
-    const totalPension = items.reduce((s: number, it: any) => s + Number(it.pension_deduction || 0), 0);
+    const totalGross = items.reduce((s: number, it: any) => s + resolvePayrollItemDisplay(it).grossSalary, 0);
+    const totalAllow = items.reduce((s: number, it: any) => s + resolvePayrollItemDisplay(it).allowancesAndOt, 0);
+    const totalTax = items.reduce((s: number, it: any) => s + resolvePayrollItemDisplay(it).incomeTax, 0);
+    const totalEmpPen = items.reduce((s: number, it: any) => s + resolvePayrollItemDisplay(it).empPension, 0);
+    const totalErPen = items.reduce((s: number, it: any) => s + resolvePayrollItemDisplay(it).employerPension, 0);
+    const totalPenAll = round2(totalEmpPen + totalErPen);
+    const totalNet = items.reduce((s: number, it: any) => s + resolvePayrollItemDisplay(it).netSalary, 0);
 
     setPrintReport({
       reportKey: `payroll-${pr.payroll_no}`,
-      title: `Monthly Payroll & Bank Schedule (${pr.payroll_no})`,
-      subtitle: `Period: ${pr.period_month} · Branch: ${pr.branch_name || 'All Branches'} · Status: ${pr.status}`,
+      title: `Monthly Payroll & Tax Schedule (${pr.payroll_no})`,
+      subtitle: `Period: ${pr.period_month} · Branch: ${pr.branch_name || 'All Branches'} · Status: ${pr.status} · Net-to-Gross`,
       defaultOrientation: 'landscape',
       meta: [
         { label: 'Payroll Run', value: pr.payroll_no },
@@ -648,43 +656,49 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
         { label: 'Run Status', value: pr.status },
       ],
       kpis: [
-        { label: 'Total Gross Pay', value: formatETB(pr.total_gross), tone: 'accent' },
-        { label: 'Income Tax', value: formatETB(totalTax), tone: 'negative' },
-        { label: 'Employee Pension (7%)', value: formatETB(totalPension), tone: 'negative' },
-        { label: 'Total Net Transfer', value: formatETB(pr.total_net), tone: 'positive' },
+        { label: 'Calculated Gross Pay', value: formatETB(totalGross), tone: 'accent' },
+        { label: 'Income Tax (PAYE)', value: formatETB(totalTax), tone: 'negative' },
+        { label: 'Total Pension (7%+11%)', value: formatETB(totalPenAll), tone: 'negative' },
+        { label: 'Net Take-Home Paid', value: formatETB(totalNet), tone: 'positive' },
       ],
       sections: [
         {
-          title: 'Payroll Distribution & Bank Transfer Register',
+          title: 'Payroll Distribution, Tax & Pension Register (Net-to-Gross)',
           columns: [
             { key: 'emp', label: 'Employee' },
-            { key: 'dept', label: 'Department / Position' },
-            { key: 'bank', label: 'Bank Account' },
-            { key: 'basic', label: 'Basic', align: 'right' },
+            { key: 'dept', label: 'Position / Dept' },
+            { key: 'gross', label: 'Gross Salary', align: 'right' },
             { key: 'allow', label: 'Allow + OT', align: 'right' },
             { key: 'tax', label: 'Income Tax', align: 'right' },
-            { key: 'pension', label: 'Pension (7%)', align: 'right' },
+            { key: 'empPen', label: 'Emp. Pen (7%)', align: 'right' },
+            { key: 'erPen', label: 'Empr. Pen (11%)', align: 'right' },
+            { key: 'totPen', label: 'Total Pen (18%)', align: 'right' },
             { key: 'net', label: 'Net Pay (ETB)', align: 'right' },
           ],
-          rows: items.map((it: any) => ({
-            emp: `${displayEmpName(it)}${secondaryEmpName(it) ? ` · ${secondaryEmpName(it)}` : ''} (${it.emp_code})`,
-            dept: `${displayPos(it)} · ${displayDept(it.department_name, it.department_name_am)}`,
-            bank: it.bank_account_number ? `${it.bank_name || 'CBE'} · ${it.bank_account_number}` : '—',
-            basic: formatETB(it.basic_salary),
-            allow: formatETB(Number(it.allowances || 0) + Number(it.overtime_pay || 0)),
-            tax: formatETB(it.tax_deduction),
-            pension: formatETB(it.pension_deduction),
-            net: formatETB(it.net_salary),
-          })),
+          rows: items.map((it: any) => {
+            const d = resolvePayrollItemDisplay(it);
+            return {
+              emp: `${displayEmpName(it)}${secondaryEmpName(it) ? ` · ${secondaryEmpName(it)}` : ''} (${it.emp_code})`,
+              dept: `${displayPos(it)} · ${displayDept(it.department_name, it.department_name_am)}`,
+              gross: formatETB(d.grossSalary),
+              allow: formatETB(d.allowancesAndOt),
+              tax: formatETB(d.incomeTax),
+              empPen: formatETB(d.empPension),
+              erPen: formatETB(d.employerPension),
+              totPen: formatETB(d.totalPension),
+              net: formatETB(d.netSalary),
+            };
+          }),
           totalsRow: {
             emp: `TOTAL (${items.length})`,
             dept: '',
-            bank: '',
-            basic: formatETB(totalBasic),
+            gross: formatETB(totalGross),
             allow: formatETB(totalAllow),
             tax: formatETB(totalTax),
-            pension: formatETB(totalPension),
-            net: formatETB(pr.total_net),
+            empPen: formatETB(totalEmpPen),
+            erPen: formatETB(totalErPen),
+            totPen: formatETB(totalPenAll),
+            net: formatETB(totalNet),
           },
         },
       ],
@@ -1304,8 +1318,8 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
 
                 <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Basic Salary')}</label>
-                    <input type="number" placeholder={t('Basic Salary')} value={empForm.basicSalary} onChange={(e) => setEmpForm({ ...empForm, basicSalary: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Basic Salary (Net Take-Home)')}</label>
+                    <input type="number" placeholder={t('Basic Salary (Net Take-Home)')} value={empForm.basicSalary} onChange={(e) => setEmpForm({ ...empForm, basicSalary: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
                   </div>
                   <div>
                     <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">Housing Allow.</label>
@@ -1822,10 +1836,13 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
       {mode === 'payroll' && (
         <div className="space-y-4">
           <form onSubmit={generatePayroll} className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
-            <div>
-              <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Ethiopian Payroll & Bank Transfer Schedule')}</h2>
+            <div className="space-y-0.5">
+              <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Ethiopian Payroll & Tax Authority Schedule (Net-to-Gross)')}</h2>
               <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
-                Tax schedule: 0–2,000 (0%) · 2,001–4,000 (15% − 300) · 4,001–7,000 (20% − 500) · 7,001–10,000 (25% − 850) · 10,001–14,000 (30% − 1,350) · Over 14,000 (35% − 2,050) + 7% Pension
+                {t('Entered Basic Salary = Monthly Net Take-Home Pay. Income Tax (PAYE), Employee Pension (7%), and Employer Pension (11%) are grossed up on top.')}
+              </p>
+              <p className="text-[11px] text-[#8C7B6E] dark:text-[#9A8D81]">
+                Tax schedule: 0–2,000 (0%) · 2,001–4,000 (15% − 300) · 4,001–7,000 (20% − 500) · 7,001–10,000 (25% − 850) · 10,001–14,000 (30% − 1,350) · Over 14,000 (35% − 2,050) · Pension 7% Emp. + 11% Empr. (18% Total)
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1840,92 +1857,172 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
             </div>
           </form>
 
-          {payrolls.map((pr) => (
-            <div key={pr.id} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F1ECE4] dark:border-[#2A201A] pb-3">
-                <div>
-                  <div className="font-mono-num text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{pr.payroll_no} · Period {pr.period_month}</div>
-                  <div className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Status: {pr.status} · Gross {formatETB(pr.total_gross)} · Deductions {formatETB(pr.total_deductions)} · Net {formatETB(pr.total_net)}</div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => openPayrollReport(pr)}
-                    className="px-3 py-1.5 text-xs font-medium bg-[#4A2C1D] hover:bg-[#3A2216] dark:bg-[#2A1D17] dark:hover:bg-[#3A2820] text-white rounded-lg inline-flex items-center gap-1.5"
-                  >
-                    <Printer className="w-3.5 h-3.5" /> {t('Print Report / Select Printer')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBankSheetModal(pr)}
-                    className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg inline-flex items-center gap-1.5"
-                  >
-                    <Building2 className="w-3.5 h-3.5 text-[#B47B2B] dark:text-[#E5B966]" /> {t('Preview Bank Sheet')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => downloadPayrollBankPdf(pr, shopInfo)}
-                    className="px-3 py-1.5 text-xs bg-[#B47B2B] hover:bg-[#996622] text-white rounded-lg inline-flex items-center gap-1.5"
-                  >
-                    <Download className="w-3.5 h-3.5" /> {t('Bank Transfer PDF')}
-                  </button>
-                  {pr.status !== 'Approved' && hasModuleAccess(user, 'payroll', 'approve') && (
-                    <button onClick={() => approvePayroll(pr.id)} className="px-3 py-1.5 text-xs bg-[#15803D] text-white rounded-lg">
-                      {t('Approve & Post to Accounting')}
+          {payrolls.map((pr) => {
+            const items = pr.items || [];
+            const sumGross = items.reduce((s: number, it: any) => s + resolvePayrollItemDisplay(it).grossSalary, 0);
+            const sumAllow = items.reduce((s: number, it: any) => s + resolvePayrollItemDisplay(it).allowancesAndOt, 0);
+            const sumTax = items.reduce((s: number, it: any) => s + resolvePayrollItemDisplay(it).incomeTax, 0);
+            const sumEmpPen = items.reduce((s: number, it: any) => s + resolvePayrollItemDisplay(it).empPension, 0);
+            const sumErPen = items.reduce((s: number, it: any) => s + resolvePayrollItemDisplay(it).employerPension, 0);
+            const sumTotPen = round2(sumEmpPen + sumErPen);
+            const sumNet = items.reduce((s: number, it: any) => s + resolvePayrollItemDisplay(it).netSalary, 0);
+            const sumCost = round2(sumGross + sumErPen);
+
+            return (
+              <div key={pr.id} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F1ECE4] dark:border-[#2A201A] pb-3">
+                  <div>
+                    <div className="font-mono-num text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
+                      {pr.payroll_no} · {t('Period')} {pr.period_month} ({items.length} {t('Employees')})
+                    </div>
+                    <div className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+                      {t('Status')}: {pr.status} · {t('Branch')}: {pr.branch_name || t('All Branches')}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => downloadPensionReportPdf(pr, shopInfo)}
+                      className="px-3 py-1.5 text-xs font-medium bg-[#1D4ED8] hover:bg-[#1E40AF] text-white rounded-lg inline-flex items-center gap-1.5"
+                    >
+                      <FileText className="w-3.5 h-3.5" /> {t('Pension PDF (7% + 11%)')}
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => downloadIncomeTaxReportPdf(pr, shopInfo)}
+                      className="px-3 py-1.5 text-xs font-medium bg-[#B91C1C] hover:bg-[#991B1B] text-white rounded-lg inline-flex items-center gap-1.5"
+                    >
+                      <FileText className="w-3.5 h-3.5" /> {t('Income Tax PDF (PAYE)')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadPayrollBankPdf(pr, shopInfo)}
+                      className="px-3 py-1.5 text-xs bg-[#B47B2B] hover:bg-[#996622] text-white rounded-lg inline-flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" /> {t('Bank Transfer PDF')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBankSheetModal(pr)}
+                      className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg inline-flex items-center gap-1.5"
+                    >
+                      <Building2 className="w-3.5 h-3.5 text-[#B47B2B] dark:text-[#E5B966]" /> {t('Preview Bank Sheet')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openPayrollReport(pr)}
+                      className="px-3 py-1.5 text-xs font-medium bg-[#4A2C1D] hover:bg-[#3A2216] dark:bg-[#2A1D17] dark:hover:bg-[#3A2820] text-white rounded-lg inline-flex items-center gap-1.5"
+                    >
+                      <Printer className="w-3.5 h-3.5" /> {t('Print Report')}
+                    </button>
+                    {pr.status !== 'Approved' && hasModuleAccess(user, 'payroll', 'approve') && (
+                      <button onClick={() => approvePayroll(pr.id)} className="px-3 py-1.5 text-xs bg-[#15803D] hover:bg-[#166534] text-white rounded-lg">
+                        {t('Approve & Post to Accounting')}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-              {(pr.items || []).length > 0 && (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead className="bg-[#FAF8F5] dark:bg-[#241C17] text-[#4A2C1D] dark:text-[#E5B966]">
-                      <tr>
-                        <th className="text-left px-3 py-2">{t('Employee')}</th>
-                        <th className="text-left px-3 py-2">{t('ID Number')}</th>
-                        <th className="text-left px-3 py-2">{t('Bank Account')}</th>
-                        <th className="text-right px-3 py-2">{t('Basic')}</th>
-                        <th className="text-right px-3 py-2">{t('Allowances + OT')}</th>
-                        <th className="text-right px-3 py-2">{t('Income Tax')}</th>
-                        <th className="text-right px-3 py-2">{t('Pension (7%)')}</th>
-                        <th className="text-right px-3 py-2">{t('Net Pay')}</th>
-                        <th className="text-right px-3 py-2">{t('Payslip')}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
-                      {pr.items.map((it: any) => (
-                        <tr key={it.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
-                          <td className="px-3 py-2">
-                            <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">
-                              {displayEmpName(it)}{secondaryEmpName(it) ? ` · ${secondaryEmpName(it)}` : ''} ({it.emp_code})
-                            </div>
-                            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
-                              {displayPos(it)} · {displayDept(it.department_name, it.department_name_am)}
-                            </div>
-                          </td>
-                          <td className="px-3 py-2 font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{it.id_number || '—'}</td>
-                          <td className="px-3 py-2">
-                            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{it.bank_name || '—'}</div>
-                            <div className="font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{it.bank_account_number || '—'}</div>
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{formatETB(it.basic_salary)}</td>
-                          <td className="px-3 py-2 text-right font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{formatETB(it.allowances + it.overtime_pay)}</td>
-                          <td className="px-3 py-2 text-right font-mono-num text-[#B91C1C] dark:text-[#F87171]">{formatETB(it.tax_deduction)}</td>
-                          <td className="px-3 py-2 text-right font-mono-num text-[#B91C1C] dark:text-[#F87171]">{formatETB(it.pension_deduction)}</td>
-                          <td className="px-3 py-2 text-right font-mono-num font-semibold text-[#15803D] dark:text-[#4ADE80]">{formatETB(it.net_salary)}</td>
-                          <td className="px-3 py-2 text-right">
-                            <button onClick={() => setPayslipModal({ ...it, period: pr.period_month, payrollNo: pr.payroll_no })} className="text-xs text-[#B47B2B] dark:text-[#E5B966] hover:underline">
-                              {t('View Payslip')}
-                            </button>
-                          </td>
+
+                {/* Payroll Statutory Breakdown Summary */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+                  <div className="bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg p-2.5">
+                    <div className="text-[10px] uppercase tracking-wide text-[#6B5E53] dark:text-[#B5A89B]">{t('Gross Salary (Taxable)')}</div>
+                    <div className="font-mono-num font-bold text-[#1F1713] dark:text-[#F5EFE6] mt-0.5">{formatETB(sumGross)}</div>
+                  </div>
+                  <div className="bg-[#FEF2F2] dark:bg-[#2B1414] border border-[#FECACA] dark:border-[#7F1D1D] rounded-lg p-2.5">
+                    <div className="text-[10px] uppercase tracking-wide text-[#991B1B] dark:text-[#FCA5A5]">{t('Income Tax (PAYE)')}</div>
+                    <div className="font-mono-num font-bold text-[#B91C1C] dark:text-[#F87171] mt-0.5">{formatETB(sumTax)}</div>
+                  </div>
+                  <div className="bg-[#EFF6FF] dark:bg-[#172033] border border-[#BFDBFE] dark:border-[#1E3A8A] rounded-lg p-2.5">
+                    <div className="text-[10px] uppercase tracking-wide text-[#1E40AF] dark:text-[#93C5FD]">{t('Emp. Pension (7%)')}</div>
+                    <div className="font-mono-num font-bold text-[#1D4ED8] dark:text-[#60A5FA] mt-0.5">{formatETB(sumEmpPen)}</div>
+                  </div>
+                  <div className="bg-[#EFF6FF] dark:bg-[#172033] border border-[#BFDBFE] dark:border-[#1E3A8A] rounded-lg p-2.5">
+                    <div className="text-[10px] uppercase tracking-wide text-[#1E40AF] dark:text-[#93C5FD]">{t('Employer Pension (11%)')}</div>
+                    <div className="font-mono-num font-bold text-[#1D4ED8] dark:text-[#60A5FA] mt-0.5">{formatETB(sumErPen)}</div>
+                  </div>
+                  <div className="bg-[#F0FDF4] dark:bg-[#12261B] border border-[#BBF7D0] dark:border-[#166534] rounded-lg p-2.5">
+                    <div className="text-[10px] uppercase tracking-wide text-[#166534] dark:text-[#86EFAC]">{t('Net Pay (Take-Home)')}</div>
+                    <div className="font-mono-num font-bold text-[#15803D] dark:text-[#4ADE80] mt-0.5">{formatETB(sumNet)}</div>
+                  </div>
+                  <div className="bg-[#FAF8F5] dark:bg-[#241C17] border border-[#D6CEC2] dark:border-[#4A3A30] rounded-lg p-2.5">
+                    <div className="text-[10px] uppercase tracking-wide text-[#4A2C1D] dark:text-[#E5B966]">{t('Total Pension (18%)')} / {t('Cost')}</div>
+                    <div className="font-mono-num font-bold text-[#4A2C1D] dark:text-[#E5B966] mt-0.5">{formatETB(sumTotPen)}</div>
+                    <div className="text-[10px] font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Cost')}: {formatETB(sumCost)}</div>
+                  </div>
+                </div>
+
+                {items.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-[#FAF8F5] dark:bg-[#241C17] text-[#4A2C1D] dark:text-[#E5B966]">
+                        <tr>
+                          <th className="text-left px-2.5 py-2">{t('Employee')}</th>
+                          <th className="text-left px-2.5 py-2">{t('ID Number')}</th>
+                          <th className="text-left px-2.5 py-2">{t('Bank Account')}</th>
+                          <th className="text-right px-2.5 py-2">{t('Gross Salary')}</th>
+                          <th className="text-right px-2.5 py-2">{t('Allow. + OT')}</th>
+                          <th className="text-right px-2.5 py-2">{t('Income Tax')}</th>
+                          <th className="text-right px-2.5 py-2">{t('Emp. Pension (7%)')}</th>
+                          <th className="text-right px-2.5 py-2">{t('Employer (11%)')}</th>
+                          <th className="text-right px-2.5 py-2">{t('Total Pension (18%)')}</th>
+                          <th className="text-right px-2.5 py-2">{t('Net Pay (Basic)')}</th>
+                          <th className="text-right px-2.5 py-2">{t('Payslip')}</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          ))}
+                      </thead>
+                      <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+                        {items.map((it: any) => {
+                          const d = resolvePayrollItemDisplay(it);
+                          return (
+                            <tr key={it.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+                              <td className="px-2.5 py-2">
+                                <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">
+                                  {displayEmpName(it)}{secondaryEmpName(it) ? ` · ${secondaryEmpName(it)}` : ''} ({it.emp_code})
+                                </div>
+                                <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                                  {displayPos(it)} · {displayDept(it.department_name, it.department_name_am)}
+                                </div>
+                              </td>
+                              <td className="px-2.5 py-2 font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{it.id_number || '—'}</td>
+                              <td className="px-2.5 py-2">
+                                <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{it.bank_name || '—'}</div>
+                                <div className="font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{it.bank_account_number || '—'}</div>
+                              </td>
+                              <td className="px-2.5 py-2 text-right font-mono-num font-medium text-[#1F1713] dark:text-[#F5EFE6]">{formatETB(d.grossSalary)}</td>
+                              <td className="px-2.5 py-2 text-right font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{formatETB(d.allowancesAndOt)}</td>
+                              <td className="px-2.5 py-2 text-right font-mono-num text-[#B91C1C] dark:text-[#F87171]">{formatETB(d.incomeTax)}</td>
+                              <td className="px-2.5 py-2 text-right font-mono-num text-[#1D4ED8] dark:text-[#60A5FA]">{formatETB(d.empPension)}</td>
+                              <td className="px-2.5 py-2 text-right font-mono-num text-[#1D4ED8] dark:text-[#60A5FA]">{formatETB(d.employerPension)}</td>
+                              <td className="px-2.5 py-2 text-right font-mono-num font-medium text-[#4A2C1D] dark:text-[#E5B966]">{formatETB(d.totalPension)}</td>
+                              <td className="px-2.5 py-2 text-right font-mono-num font-semibold text-[#15803D] dark:text-[#4ADE80]">{formatETB(d.netSalary)}</td>
+                              <td className="px-2.5 py-2 text-right">
+                                <button onClick={() => setPayslipModal({ ...it, period: pr.period_month, payrollNo: pr.payroll_no })} className="text-xs text-[#B47B2B] dark:text-[#E5B966] hover:underline whitespace-nowrap">
+                                  {t('View Payslip')}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                      <tfoot className="bg-[#FAF8F5] dark:bg-[#241C17] border-t-2 border-[#E8E2D9] dark:border-[#332720] font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
+                        <tr>
+                          <td colSpan={3} className="px-2.5 py-2.5">{t('Total')} ({items.length} {t('Employees')})</td>
+                          <td className="px-2.5 py-2.5 text-right font-mono-num">{formatETB(sumGross)}</td>
+                          <td className="px-2.5 py-2.5 text-right font-mono-num">{formatETB(sumAllow)}</td>
+                          <td className="px-2.5 py-2.5 text-right font-mono-num text-[#B91C1C] dark:text-[#F87171]">{formatETB(sumTax)}</td>
+                          <td className="px-2.5 py-2.5 text-right font-mono-num text-[#1D4ED8] dark:text-[#60A5FA]">{formatETB(sumEmpPen)}</td>
+                          <td className="px-2.5 py-2.5 text-right font-mono-num text-[#1D4ED8] dark:text-[#60A5FA]">{formatETB(sumErPen)}</td>
+                          <td className="px-2.5 py-2.5 text-right font-mono-num text-[#4A2C1D] dark:text-[#E5B966]">{formatETB(sumTotPen)}</td>
+                          <td className="px-2.5 py-2.5 text-right font-mono-num text-[#15803D] dark:text-[#4ADE80]">{formatETB(sumNet)}</td>
+                          <td />
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -2059,31 +2156,44 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
       )}
 
       {/* Printable Official Monthly Payslip — kept crisp paper-white for accurate printing */}
-      {payslipModal && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white text-[#1F1713] rounded-xl border border-[#E8E2D9] p-6 w-full max-w-md space-y-3">
-            <div className="text-center border-b border-[#E8E2D9] pb-3">
-              <div className="font-display text-lg font-bold">{shopInfo.companyName}</div>
-              <div className="text-xs text-[#6B5E53]">Official Monthly Payslip · {payslipModal.period}</div>
-            </div>
-            <div className="text-xs space-y-1.5 font-mono-num">
-              <div className="flex justify-between"><span>Employee:</span><span className="font-sans font-semibold">{displayEmpName(payslipModal)}{secondaryEmpName(payslipModal) ? ` · ${secondaryEmpName(payslipModal)}` : ''} ({payslipModal.emp_code})</span></div>
-              <div className="flex justify-between"><span>Department / Position:</span><span className="font-sans">{displayPos(payslipModal)} · {displayDept(payslipModal.department_name, payslipModal.department_name_am)}</span></div>
-              <div className="flex justify-between"><span>ID Number:</span><span>{payslipModal.id_number || '—'}</span></div>
-              <div className="flex justify-between"><span>Bank Account:</span><span className="font-sans">{payslipModal.bank_name ? `${payslipModal.bank_name} · ` : ''}{payslipModal.bank_account_number || '—'}</span></div>
-              <div className="flex justify-between"><span>Basic Salary:</span><span>{formatETB(payslipModal.basic_salary)}</span></div>
-              <div className="flex justify-between"><span>Allowances &amp; OT:</span><span>{formatETB(payslipModal.allowances + payslipModal.overtime_pay)}</span></div>
-              <div className="flex justify-between text-[#B91C1C]"><span>Income Tax:</span><span>-{formatETB(payslipModal.tax_deduction)}</span></div>
-              <div className="flex justify-between text-[#B91C1C]"><span>Employee Pension (7%):</span><span>-{formatETB(payslipModal.pension_deduction)}</span></div>
-              <div className="flex justify-between text-sm font-bold border-t border-[#E8E2D9] pt-2"><span>Net Salary Paid:</span><span>{formatETB(payslipModal.net_salary)}</span></div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2 no-print">
-              <button onClick={() => window.print()} className="px-4 py-2 text-xs bg-[#4A2C1D] text-white rounded-lg flex items-center gap-1.5"><Printer className="w-3.5 h-3.5" /> {t('Print')}</button>
-              <button onClick={() => setPayslipModal(null)} className="px-4 py-2 text-xs border border-[#E8E2D9] text-[#1F1713] bg-white hover:bg-[#FAF8F5] rounded-lg">{t('Close')}</button>
+      {payslipModal && (() => {
+        const d = resolvePayrollItemDisplay(payslipModal);
+        return (
+          <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+            <div className="bg-white text-[#1F1713] rounded-xl border border-[#E8E2D9] p-6 w-full max-w-md space-y-3">
+              <div className="text-center border-b border-[#E8E2D9] pb-3">
+                <div className="font-display text-lg font-bold">{shopInfo.companyName}</div>
+                <div className="text-xs text-[#6B5E53]">Official Monthly Payslip · {payslipModal.period}</div>
+              </div>
+              <div className="text-xs space-y-1.5 font-mono-num">
+                <div className="flex justify-between"><span>Employee:</span><span className="font-sans font-semibold">{displayEmpName(payslipModal)}{secondaryEmpName(payslipModal) ? ` · ${secondaryEmpName(payslipModal)}` : ''} ({payslipModal.emp_code})</span></div>
+                <div className="flex justify-between"><span>Department / Position:</span><span className="font-sans">{displayPos(payslipModal)} · {displayDept(payslipModal.department_name, payslipModal.department_name_am)}</span></div>
+                <div className="flex justify-between"><span>ID Number:</span><span>{payslipModal.id_number || '—'}</span></div>
+                <div className="flex justify-between"><span>Bank Account:</span><span className="font-sans">{payslipModal.bank_name ? `${payslipModal.bank_name} · ` : ''}{payslipModal.bank_account_number || '—'}</span></div>
+                <div className="border-t border-[#F1ECE4] pt-2 mt-2 space-y-1">
+                  <div className="flex justify-between text-[#6B5E53]"><span>Basic Salary (Net Target):</span><span>{formatETB(d.basicNetTarget)}</span></div>
+                  <div className="flex justify-between font-semibold"><span>Gross Salary (Taxable):</span><span>{formatETB(d.grossSalary)}</span></div>
+                  <div className="flex justify-between"><span>Allowances &amp; OT:</span><span>{formatETB(d.allowancesAndOt)}</span></div>
+                  <div className="flex justify-between text-[#B91C1C]"><span>Income Tax (PAYE):</span><span>-{formatETB(d.incomeTax)}</span></div>
+                  <div className="flex justify-between text-[#1D4ED8]"><span>Employee Pension (7%):</span><span>-{formatETB(d.empPension)}</span></div>
+                </div>
+                <div className="flex justify-between text-sm font-bold text-[#15803D] border-t border-[#E8E2D9] pt-2">
+                  <span>Net Salary Paid:</span><span>{formatETB(d.netSalary)}</span>
+                </div>
+                <div className="bg-[#FAF8F5] border border-[#E8E2D9] rounded-lg p-2.5 mt-2 space-y-1 text-[11px]">
+                  <div className="font-sans font-semibold text-[#4A2C1D]">Employer Statutory Contribution</div>
+                  <div className="flex justify-between text-[#1D4ED8]"><span>Employer Pension (11%):</span><span>{formatETB(d.employerPension)}</span></div>
+                  <div className="flex justify-between font-semibold text-[#4A2C1D]"><span>Total Pension Remitted (18%):</span><span>{formatETB(d.totalPension)}</span></div>
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 no-print">
+                <button onClick={() => window.print()} className="px-4 py-2 text-xs bg-[#4A2C1D] text-white rounded-lg flex items-center gap-1.5"><Printer className="w-3.5 h-3.5" /> {t('Print')}</button>
+                <button onClick={() => setPayslipModal(null)} className="px-4 py-2 text-xs border border-[#E8E2D9] text-[#1F1713] bg-white hover:bg-[#FAF8F5] rounded-lg">{t('Close')}</button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       <ReportPrintModal
         report={printReport}
