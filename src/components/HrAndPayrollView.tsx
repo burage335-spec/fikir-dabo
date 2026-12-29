@@ -8,6 +8,7 @@ import {
   downloadPayrollBankPdf,
   downloadPensionReportPdf,
   downloadIncomeTaxReportPdf,
+  downloadSalarySigningSheetPdf,
 } from '../utils/payrollPdf.ts';
 import { resolvePayrollItemDisplay, round2 } from '../utils/payrollCalc.ts';
 import type { PrintableReportConfig } from '../utils/reportPdf.ts';
@@ -1893,6 +1894,13 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                       className="px-3 py-1.5 text-xs font-medium bg-[#B91C1C] hover:bg-[#991B1B] text-white rounded-lg inline-flex items-center gap-1.5"
                     >
                       <FileText className="w-3.5 h-3.5" /> {t('Income Tax PDF (PAYE)')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadSalarySigningSheetPdf(pr, shopInfo)}
+                      className="px-3 py-1.5 text-xs font-medium bg-[#15803D] hover:bg-[#166534] text-white rounded-lg inline-flex items-center gap-1.5"
+                    >
+                      <FileText className="w-3.5 h-3.5" /> {t('Salary Signing Sheet PDF')}
                     </button>
                     <button
                       type="button"

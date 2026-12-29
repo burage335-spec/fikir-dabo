@@ -2611,6 +2611,30 @@ export function initDatabase() {
     }
   }
 
+  // Ensure Salaries & Wages Expense (6000) is always classified as a Debit Expense (never Revenue/Profit)
+  db.prepare("UPDATE accounts SET account_type = 'Expense', normal_balance = 'Debit' WHERE code = '6000'").run();
+  const syncPermPayrollDone = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'sync_payroll_perm_expense_v1'")
+    .get() as { value: string } | undefined;
+  if (syncPermPayrollDone?.value !== '1') {
+    const latestRun = db
+      .prepare('SELECT total_company_cost, total_gross, total_employer_pension FROM payroll_runs ORDER BY id DESC LIMIT 1')
+      .get() as { total_company_cost?: number; total_gross?: number; total_employer_pension?: number } | undefined;
+    if (latestRun) {
+      const payrollExpenseAmt = round2(
+        Number(latestRun.total_company_cost || 0) > 0
+          ? Number(latestRun.total_company_cost)
+          : Number(latestRun.total_gross || 0) + Number(latestRun.total_employer_pension || 0)
+      );
+      if (payrollExpenseAmt > 0) {
+        db.prepare("UPDATE permanent_expenses SET default_amount = ? WHERE category = 'Payroll'").run(payrollExpenseAmt);
+      }
+    }
+    db.prepare(
+      "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('sync_payroll_perm_expense_v1', '1')"
+    ).run();
+  }
+
   const hasRemotePg = Boolean(
     (process.env['SQL_HOST']?.trim() &&
       process.env['SQL_USER']?.trim() &&

@@ -853,3 +853,224 @@ export function downloadIncomeTaxReportPdf(run: PayrollBankPdfRun, shop: ShopHea
   const doc = generateIncomeTaxReportPdf(run, shop);
   doc.save(`${run.payroll_no}-Income-Tax-PAYE-FIKIR.pdf`);
 }
+
+/**
+ * Generates a printable Monthly Salary Receipt & Signing Sheet PDF listing
+ * every employee with their ID number, net salary to receive, date received,
+ * and a generous blank signature box to record salary disbursement.
+ */
+export function generateSalarySigningSheetPdf(run: PayrollBankPdfRun, shop: ShopHeaderInfo): jsPDF {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 12;
+
+  // Top bar
+  doc.setFillColor(74, 44, 29);
+  doc.rect(0, 0, pageWidth, 4, 'F');
+
+  doc.setTextColor(31, 23, 19);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text(shop.companyName.toUpperCase(), margin, 14);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  doc.setTextColor(107, 94, 83);
+  doc.text(shop.address, margin, 19, { maxWidth: 105 });
+
+  doc.setFontSize(8.2);
+  doc.setTextColor(31, 23, 19);
+  doc.setFont('helvetica', 'bold');
+  doc.text(`TIN: ${shop.tin}`, pageWidth - margin, 13, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.text(`Tel: ${shop.phone}`, pageWidth - margin, 17.5, { align: 'right' });
+  doc.text(`Email: ${shop.email}`, pageWidth - margin, 22, { align: 'right' });
+
+  doc.setDrawColor(180, 123, 43);
+  doc.setLineWidth(0.7);
+  doc.line(margin, 25.5, pageWidth - margin, 25.5);
+
+  // Title banner
+  doc.setFillColor(250, 248, 245);
+  doc.setDrawColor(232, 226, 217);
+  doc.roundedRect(margin, 29, pageWidth - margin * 2, 12, 1.5, 1.5, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(74, 44, 29);
+  doc.text('MONTHLY SALARY RECEIPT & SIGNING SHEET', margin + 4, 36.2);
+  doc.setFontSize(8.6);
+  doc.setTextColor(31, 23, 19);
+  doc.text(`${run.payroll_no}  |  Period: ${run.period_month}`, pageWidth - margin - 4, 36.2, { align: 'right' });
+
+  const items = run.items || [];
+  const totalNet = items.reduce((s, it) => s + resolvePayrollItemDisplay(it).netSalary, 0);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(75, 65, 58);
+  doc.text(
+    `Branch: ${run.branch_name || 'All Branches'}   |   Total Staff: ${items.length}   |   Total Net Salary to Disburse: ${fmtMoney(round2(totalNet))}   |   Sheet Date: ${new Date().toISOString().slice(0, 10)}`,
+    margin,
+    46
+  );
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(7.6);
+  doc.text(
+    'By signing below, each employee acknowledges receiving their full monthly net salary listed opposite their name.',
+    margin,
+    50.5
+  );
+
+  // Portrait usable width: 210 - 24 = 186mm
+  const rows = items.map((it, idx) => {
+    const d = resolvePayrollItemDisplay(it);
+    return [
+      String(idx + 1),
+      it.id_number || it.emp_code || '-',
+      it.full_name,
+      it.position || '-',
+      fmtAmount(d.netSalary),
+      '',
+      '',
+    ];
+  });
+
+  autoTable(doc, {
+    startY: 54,
+    margin: { left: margin, right: margin, bottom: 14 },
+    head: [[
+      '#',
+      'ID Number',
+      'Employee Full Name',
+      'Position',
+      'Salary (ETB)',
+      'Date',
+      'Employee Signature',
+    ]],
+    body: rows.length > 0 ? rows : [['-', '-', 'No employees in payroll run', '-', '0.00', '', '']],
+    foot: [[
+      '',
+      '',
+      `TOTAL NET SALARY (${items.length} Staff)`,
+      '',
+      fmtAmount(round2(totalNet)),
+      '',
+      '',
+    ]],
+    showHead: 'everyPage',
+    showFoot: 'lastPage',
+    theme: 'grid',
+    headStyles: {
+      fillColor: [74, 44, 29],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 7.8,
+      halign: 'center',
+    },
+    bodyStyles: {
+      fontSize: 7.8,
+      textColor: [31, 23, 19],
+      minCellHeight: 11,
+      valign: 'middle',
+      cellPadding: { top: 2.5, bottom: 2.5, left: 2, right: 2 },
+    },
+    footStyles: {
+      fillColor: [244, 239, 232],
+      textColor: [74, 44, 29],
+      fontStyle: 'bold',
+      fontSize: 8.2,
+    },
+    alternateRowStyles: {
+      fillColor: [252, 250, 247],
+    },
+    columnStyles: {
+      0: { cellWidth: 9, halign: 'center' },
+      1: { cellWidth: 26, halign: 'center' },
+      2: { cellWidth: 44 },
+      3: { cellWidth: 28 },
+      4: { cellWidth: 24, halign: 'right', fontStyle: 'bold' },
+      5: { cellWidth: 19, halign: 'center' },
+      6: { cellWidth: 36, halign: 'center' },
+    },
+  });
+
+  let footerTopY = ((doc as any).lastAutoTable?.finalY || 140) + 10;
+  if (footerTopY > pageHeight - 48) {
+    doc.addPage();
+    footerTopY = 20;
+  }
+
+  doc.setDrawColor(214, 206, 195);
+  doc.setLineWidth(0.35);
+  doc.line(margin, footerTopY - 3, pageWidth - margin, footerTopY - 3);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(74, 44, 29);
+  doc.text('DISBURSEMENT VERIFICATION, SIGNATURES & COMPANY STAMP', margin, footerTopY + 1);
+
+  const boxGap = 5;
+  const boxW = (pageWidth - margin * 2 - boxGap * 2) / 3;
+  const boxY = footerTopY + 4;
+  const boxH = 30;
+  const sigs = [
+    { title: 'Cashier / Paymaster', subtitle: 'Paid & Witnessed By', name: '' },
+    { title: 'HR / Owner Approval', subtitle: 'Verified & Authorized', name: 'Sisay Dejene' },
+  ];
+  sigs.forEach((b, idx) => {
+    const x = margin + idx * (boxW + boxGap);
+    doc.setFillColor(250, 248, 245);
+    doc.setDrawColor(214, 206, 195);
+    doc.roundedRect(x, boxY, boxW, boxH, 1.5, 1.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(31, 23, 19);
+    doc.text(b.title, x + 3, boxY + 5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.8);
+    doc.setTextColor(107, 94, 83);
+    doc.text(b.subtitle, x + 3, boxY + 8.5);
+    doc.setTextColor(31, 23, 19);
+    doc.text(b.name ? `Name: ${b.name}` : 'Name: ___________________', x + 3, boxY + 15.5);
+    doc.text('Signature: _______________', x + 3, boxY + 21.5);
+    doc.text('Date: ____________________', x + 3, boxY + 27);
+  });
+
+  const stampX = margin + 2 * (boxW + boxGap);
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(180, 123, 43);
+  doc.setLineWidth(0.5);
+  doc.roundedRect(stampX, boxY, boxW, boxH, 1.5, 1.5, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.6);
+  doc.setTextColor(74, 44, 29);
+  doc.text('COMPANY STAMP', stampX + boxW / 2, boxY + 5, { align: 'center' });
+  const cx = stampX + boxW / 2;
+  const cy = boxY + 18;
+  doc.setDrawColor(180, 123, 43);
+  doc.setLineWidth(0.35);
+  doc.circle(cx, cy, 9, 'S');
+  doc.setLineWidth(0.2);
+  doc.circle(cx, cy, 7.2, 'S');
+  doc.setFontSize(5.5);
+  doc.setTextColor(180, 123, 43);
+  doc.text('OFFICIAL', cx, cy - 1, { align: 'center' });
+  doc.text('STAMP / SEAL', cx, cy + 2, { align: 'center' });
+
+  const pageCount = doc.getNumberOfPages();
+  for (let p = 1; p <= pageCount; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(107, 94, 83);
+    doc.text(`${shop.companyName}  ·  TIN: ${shop.tin}  ·  Tel: ${shop.phone}`, margin, pageHeight - 6);
+    doc.text(`Page ${p} of ${pageCount}`, pageWidth - margin, pageHeight - 6, { align: 'right' });
+  }
+
+  return doc;
+}
+
+export function downloadSalarySigningSheetPdf(run: PayrollBankPdfRun, shop: ShopHeaderInfo) {
+  const doc = generateSalarySigningSheetPdf(run, shop);
+  doc.save(`${run.payroll_no}-Salary-Signing-Sheet-FIKIR.pdf`);
+}
+

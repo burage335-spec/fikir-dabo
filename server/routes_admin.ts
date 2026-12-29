@@ -561,30 +561,107 @@ adminRouter.get('/accounting/statements', requireAuth, requirePermission('financ
   const accounts = db.prepare('SELECT * FROM accounts ORDER BY code ASC').all() as any[];
   const revenue = accounts.filter(a => a.account_type === 'Revenue');
   const expenses = accounts.filter(a => a.account_type === 'Expense');
+  const cogsExpenses = expenses.filter(a => String(a.code || '').startsWith('5'));
+  const payrollExpenses = expenses.filter(
+    a => String(a.code || '') === '6000' || String(a.name || '').toLowerCase().includes('salar') || String(a.name || '').toLowerCase().includes('payroll')
+  );
+  const operatingExpenses = expenses.filter(
+    a => !cogsExpenses.includes(a) && !payrollExpenses.includes(a)
+  );
   const assets = accounts.filter(a => a.account_type === 'Asset');
   const liabilities = accounts.filter(a => a.account_type === 'Liability');
   const equity = accounts.filter(a => a.account_type === 'Equity');
 
-  const totalRevenue = revenue.reduce((s, a) => s + (a.normal_balance === 'Credit' ? a.balance : -a.balance), 0);
-  const totalExpenses = expenses.reduce((s, a) => s + a.balance, 0);
-  const netProfit = totalRevenue - totalExpenses;
+  const totalRevenue = round2(revenue.reduce((s, a) => s + (a.normal_balance === 'Credit' ? Number(a.balance || 0) : -Number(a.balance || 0)), 0));
+  const totalCogs = round2(cogsExpenses.reduce((s, a) => s + Number(a.balance || 0), 0));
+  const grossProfit = round2(totalRevenue - totalCogs);
+  // Expenses (including Payroll Expense) are strictly positive deductions from Revenue/Gross Profit
+  const totalPayrollExpense = round2(payrollExpenses.reduce((s, a) => s + Number(a.balance || 0), 0));
+  const totalOperatingExpenses = round2(operatingExpenses.reduce((s, a) => s + Number(a.balance || 0), 0));
+  const totalExpenses = round2(totalCogs + totalPayrollExpense + totalOperatingExpenses);
+  const netProfit = round2(totalRevenue - totalExpenses);
 
-  const totalAssets = assets.reduce((s, a) => s + a.balance, 0);
-  const totalLiabilities = liabilities.reduce((s, a) => s + a.balance, 0);
-  const totalEquity = equity.reduce((s, a) => s + a.balance, 0) + netProfit;
+  const totalAssets = round2(assets.reduce((s, a) => s + Number(a.balance || 0), 0));
+  const totalLiabilities = round2(liabilities.reduce((s, a) => s + Number(a.balance || 0), 0));
+  const baseEquity = round2(equity.reduce((s, a) => s + Number(a.balance || 0), 0));
+  const totalEquity = round2(baseEquity + netProfit);
+  const totalLiabilitiesAndEquity = round2(totalLiabilities + totalEquity);
 
-  const cashBalance = accounts.filter(a => ['1000', '1010', '1020', '1030'].includes(a.code)).reduce((s, a) => s + a.balance, 0);
+  const cashAccounts = accounts.filter(a => ['1000', '1010', '1020', '1030'].includes(a.code));
+  const cashBalance = round2(cashAccounts.reduce((s, a) => s + Number(a.balance || 0), 0));
   const operatingInflows = totalRevenue;
   const operatingOutflows = totalExpenses;
 
+  const trialBalance = accounts.map((a) => {
+    const bal = Number(a.balance || 0);
+    const isDebitNormal = a.normal_balance === 'Debit';
+    const debit = isDebitNormal ? (bal >= 0 ? bal : 0) : (bal < 0 ? -bal : 0);
+    const credit = !isDebitNormal ? (bal >= 0 ? bal : 0) : (bal < 0 ? -bal : 0);
+    return {
+      code: a.code,
+      name: a.name,
+      account_type: a.account_type,
+      normal_balance: a.normal_balance,
+      debit: round2(debit),
+      credit: round2(credit),
+    };
+  });
+  const totalTrialDebit = round2(trialBalance.reduce((s, r) => s + r.debit, 0));
+  const totalTrialCredit = round2(trialBalance.reduce((s, r) => s + r.credit, 0));
+
+  const payrollRuns = db.prepare(`
+    SELECT pr.id, pr.payroll_no, pr.period_month, pr.status, pr.total_gross, pr.total_tax,
+           pr.total_employee_pension, pr.total_employer_pension, pr.total_deductions, pr.total_net, pr.total_company_cost,
+           b.name as branch_name
+    FROM payroll_runs pr
+    LEFT JOIN branches b ON b.id = pr.branch_id
+    ORDER BY pr.id DESC
+    LIMIT 12
+  `).all() as any[];
+
   res.json({
-    profitAndLoss: { revenue, expenses, totalRevenue, totalExpenses, netProfit },
-    balanceSheet: { assets, liabilities, equity, totalAssets, totalLiabilities, totalEquity },
+    profitAndLoss: {
+      revenue,
+      cogsExpenses,
+      payrollExpenses,
+      operatingExpenses,
+      expenses,
+      totalRevenue,
+      totalCogs,
+      grossProfit,
+      totalPayrollExpense,
+      totalOperatingExpenses,
+      totalExpenses,
+      netProfit,
+    },
+    balanceSheet: {
+      assets,
+      liabilities,
+      equity,
+      totalAssets,
+      totalLiabilities,
+      baseEquity,
+      retainedNetProfit: netProfit,
+      totalEquity,
+      totalLiabilitiesAndEquity,
+    },
     cashFlow: {
+      cashAccounts,
       cashAndBankTotal: cashBalance,
       operatingInflows,
       operatingOutflows,
-      netOperatingCashFlow: operatingInflows - operatingOutflows,
+      payrollOutflow: totalPayrollExpense,
+      netOperatingCashFlow: round2(operatingInflows - operatingOutflows),
+    },
+    trialBalance: {
+      rows: trialBalance,
+      totalDebit: totalTrialDebit,
+      totalCredit: totalTrialCredit,
+      balanced: Math.abs(totalTrialDebit - totalTrialCredit) < 0.05,
+    },
+    payrollExpenseSummary: {
+      glPayrollExpense: totalPayrollExpense,
+      runs: payrollRuns,
     },
   });
 });

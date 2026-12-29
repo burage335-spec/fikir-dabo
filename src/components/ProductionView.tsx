@@ -18,6 +18,8 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
   const [consumptions, setConsumptions] = useState<any[]>([]);
   const [dailyProduced, setDailyProduced] = useState<any[]>([]);
   const [dailyProducedFilter, setDailyProducedFilter] = useState('');
+  const [fgMatchDate, setFgMatchDate] = useState(new Date().toISOString().slice(0, 10));
+  const [fgSearch, setFgSearch] = useState('');
   const [creditDemand, setCreditDemand] = useState<any>(null);
   const [demandDate, setDemandDate] = useState('');
   const [shopInfo, setShopInfo] = useState<ShopHeaderInfo>(() => extractShopInfo({}));
@@ -786,6 +788,104 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
     .filter((d) => d.production_date === todayIso)
     .reduce((sum, d) => sum + Number(d.qty_produced || 0), 0);
 
+  // Map active recipe per finished product for authoritative recipe unit cost
+  const recipeByProductId = new Map<number, any>();
+  for (const r of recipes) {
+    if (!recipeByProductId.has(Number(r.product_id))) {
+      recipeByProductId.set(Number(r.product_id), r);
+    }
+  }
+  const stockByProductId = new Map<number, number>();
+  for (const invRow of inventory) {
+    const pid = Number(invRow.product_id);
+    stockByProductId.set(pid, (stockByProductId.get(pid) || 0) + Number(invRow.qty_on_hand || 0));
+  }
+  const matchDateProducedRows = dailyProduced.filter((d) => !fgMatchDate || d.production_date === fgMatchDate);
+  const producedQtyByProduct = new Map<number, number>();
+  const producedCostByProduct = new Map<number, number>();
+  for (const dp of matchDateProducedRows) {
+    const pid = Number(dp.product_id);
+    const rec = recipeByProductId.get(pid);
+    const prodObj = products.find((x) => Number(x.id) === pid);
+    const unitCost = Number(rec?.unit_cost || dp.unit_cost || prodObj?.cost_price || 0);
+    const qty = Number(dp.qty_produced || 0);
+    producedQtyByProduct.set(pid, (producedQtyByProduct.get(pid) || 0) + qty);
+    producedCostByProduct.set(pid, (producedCostByProduct.get(pid) || 0) + qty * unitCost);
+  }
+  // Also include completed production orders on the same date so nothing is missed
+  const completedOrdersOnDate = orders.filter(
+    (o) => o.status === 'Completed' && (!fgMatchDate || String(o.completed_at || o.scheduled_date || '').slice(0, 10) === fgMatchDate)
+  );
+  for (const ord of completedOrdersOnDate) {
+    const pid = Number(ord.product_id);
+    const rec = recipeByProductId.get(pid);
+    const unitCost = Number(rec?.unit_cost || ord.unit_cost || 0);
+    const qty = Number(ord.actual_qty || ord.planned_qty || 0);
+    producedQtyByProduct.set(pid, (producedQtyByProduct.get(pid) || 0) + qty);
+    producedCostByProduct.set(pid, (producedCostByProduct.get(pid) || 0) + qty * unitCost);
+  }
+
+  const finishedGoodsRows = products
+    .filter((p) => p.product_type === 'Finished Good' && Boolean(p.is_active))
+    .map((p) => {
+      const pid = Number(p.id);
+      const rec = recipeByProductId.get(pid);
+      const recipeUnitCost = Number(rec?.unit_cost ?? 0);
+      const effectiveUnitCost = recipeUnitCost > 0 ? recipeUnitCost : Number(p.cost_price || 0);
+      const qtyProduced = producedQtyByProduct.get(pid) || 0;
+      const totalProdCost = producedCostByProduct.get(pid) ?? qtyProduced * effectiveUnitCost;
+      return {
+        id: pid,
+        code: p.code,
+        name: p.name,
+        category_name: p.category_name || '',
+        unit: p.unit || 'pcs',
+        hasRecipe: Boolean(rec),
+        recipeName: rec?.name || '',
+        recipeUnitCost: effectiveUnitCost,
+        sellingPrice: Number(p.selling_price || 0),
+        qtyProduced,
+        totalProdCost,
+        stockOnHand: stockByProductId.get(pid) || 0,
+      };
+    })
+    .sort((a, b) => {
+      // Produced items first, then alphabetical
+      if ((b.qtyProduced > 0 ? 1 : 0) !== (a.qtyProduced > 0 ? 1 : 0)) {
+        return (b.qtyProduced > 0 ? 1 : 0) - (a.qtyProduced > 0 ? 1 : 0);
+      }
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+
+  const visibleFinishedGoodsRows = finishedGoodsRows.filter((row) => {
+    const q = fgSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      row.name.toLowerCase().includes(q) ||
+      (getAmharicName(row.name) || '').toLowerCase().includes(q) ||
+      row.code.toLowerCase().includes(q) ||
+      row.category_name.toLowerCase().includes(q)
+    );
+  });
+
+  const matchConsumptionsOnDate = consumptions.filter((c) => !fgMatchDate || c.consumption_date === fgMatchDate);
+  const matchConsumptionCost = matchConsumptionsOnDate.reduce((sum, c) => sum + Number(c.total_cost || 0), 0);
+  const matchTotalProducedQty = finishedGoodsRows.reduce((sum, r) => sum + r.qtyProduced, 0);
+  const matchTotalProductionCost = finishedGoodsRows.reduce((sum, r) => sum + r.totalProdCost, 0);
+  const matchVariance = matchTotalProductionCost - matchConsumptionCost;
+  const matchStatusLabel =
+    matchTotalProductionCost === 0 && matchConsumptionCost === 0
+      ? t('No activity for date')
+      : matchConsumptionCost === 0
+      ? t('Log Kitchen Consumption')
+      : matchTotalProductionCost === 0
+      ? t('Log Finished Goods Produced')
+      : Math.abs(matchVariance) <= Math.max(50, matchConsumptionCost * 0.05)
+      ? t('Matched')
+      : matchVariance > 0
+      ? t('Output > Consumed')
+      : t('Material Over-Use');
+
   return (
     <div className="space-y-5">
       <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
@@ -794,7 +894,7 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
             {mode === 'production_planning' ? t('Daily Production Planning') : t('Bakery Production & Daily Kitchen Consumption')}
           </h2>
           <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
-            {t('Record daily finished goods produced, schedule baking batches, and log all daily kitchen expenses in one place')}
+            {t('Finished goods catalog with recipe unit costs, daily production totals, and matching against daily kitchen consumption')}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -827,6 +927,137 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
       </div>
       {error && <div className="p-3 bg-[#FEF2F2] dark:bg-[#2B1414] border border-[#FECACA] dark:border-[#7F1D1D] rounded-lg text-xs text-[#B91C1C] dark:text-[#FCA5A5]">{error}</div>}
       {okMsg && <div className="p-3 bg-[#F0FDF4] dark:bg-[#112618] border border-[#BBF7D0] dark:border-[#166534] rounded-lg text-xs text-[#15803D] dark:text-[#86EFAC]">{okMsg}</div>}
+
+      {/* Finished Goods & Daily Kitchen Consumption Matching */}
+      <section className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
+              {t('Finished Goods & Daily Kitchen Consumption Match')}
+            </h3>
+            <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+              {t('Compare recipe unit costs and total produced finished goods value against materials consumed in the kitchen')}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={fgSearch}
+              onChange={(e) => setFgSearch(e.target.value)}
+              placeholder={t('Search finished good...')}
+              className="px-2.5 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg w-44"
+            />
+            <input
+              type="date"
+              value={fgMatchDate}
+              onChange={(e) => {
+                setFgMatchDate(e.target.value);
+                setDailyProducedFilter(e.target.value);
+                setKcDateFilter(e.target.value);
+              }}
+              className="px-2.5 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+            />
+            {fgMatchDate && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFgMatchDate('');
+                  setDailyProducedFilter('');
+                  setKcDateFilter('');
+                }}
+                className="px-2.5 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+              >
+                {t('All Dates')}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="bg-[#F0FDF4] dark:bg-[#12261B] border border-[#BBF7D0] dark:border-[#166534] rounded-xl p-3">
+            <div className="text-[10px] uppercase tracking-wide text-[#166534] dark:text-[#86EFAC]">{t('Finished Goods Produced Cost')}</div>
+            <div className="font-mono-num text-base font-bold text-[#15803D] dark:text-[#4ADE80] mt-1">{formatETB(matchTotalProductionCost)}</div>
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5 font-mono-num">{matchTotalProducedQty} {t('units produced')}</div>
+          </div>
+          <div className="bg-[#FFF7ED] dark:bg-[#2B1D12] border border-[#FED7AA] dark:border-[#9A3412] rounded-xl p-3">
+            <div className="text-[10px] uppercase tracking-wide text-[#9A3412] dark:text-[#FDBA74]">{t('Kitchen Materials Consumed')}</div>
+            <div className="font-mono-num text-base font-bold text-[#C2410C] dark:text-[#FB923C] mt-1">{formatETB(matchConsumptionCost)}</div>
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5 font-mono-num">{matchConsumptionsOnDate.length} {t('consumption log(s)')}</div>
+          </div>
+          <div className={`border rounded-xl p-3 ${matchVariance >= 0 ? 'bg-[#FAF8F5] dark:bg-[#241C17] border-[#E8E2D9] dark:border-[#332720]' : 'bg-[#FEF2F2] dark:bg-[#2B1414] border-[#FECACA] dark:border-[#7F1D1D]'}`}>
+            <div className="text-[10px] uppercase tracking-wide text-[#6B5E53] dark:text-[#B5A89B]">{t('Variance (Produced − Consumed)')}</div>
+            <div className={`font-mono-num text-base font-bold mt-1 ${matchVariance >= 0 ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#B91C1C] dark:text-[#F87171]'}`}>
+              {matchVariance >= 0 ? '+' : ''}{formatETB(matchVariance)}
+            </div>
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5">{fgMatchDate || t('All Dates')}</div>
+          </div>
+          <div className="bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3">
+            <div className="text-[10px] uppercase tracking-wide text-[#6B5E53] dark:text-[#B5A89B]">{t('Reconciliation Status')}</div>
+            <div className="text-sm font-bold text-[#4A2C1D] dark:text-[#E5B966] mt-1.5">{matchStatusLabel}</div>
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5">{finishedGoodsRows.length} {t('finished items')}</div>
+          </div>
+        </div>
+
+        <div className="border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto max-h-[420px] overflow-y-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-[#F4EFE8] dark:bg-[#241C17] border-b border-[#E8E2D9] dark:border-[#332720] sticky top-0">
+              <tr>
+                <th className="text-left px-3 py-2.5">{t('SKU')}</th>
+                <th className="text-left px-3 py-2.5">{t('Finished Product')}</th>
+                <th className="text-right px-3 py-2.5">{t('Recipe Unit Cost')}</th>
+                <th className="text-right px-3 py-2.5">{t('Selling Price')}</th>
+                <th className="text-right px-3 py-2.5">{t('Total Produced')}</th>
+                <th className="text-right px-3 py-2.5">{t('Total Production Cost')}</th>
+                <th className="text-right px-3 py-2.5">{t('Stock On Hand')}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+              {visibleFinishedGoodsRows.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-6 text-center text-[#6B5E53] dark:text-[#B5A89B]">
+                    {t('No finished goods match your search.')}
+                  </td>
+                </tr>
+              ) : (
+                visibleFinishedGoodsRows.map((row) => (
+                  <tr key={row.id} className={row.qtyProduced > 0 ? 'bg-[#F0FDF4]/50 dark:bg-[#12261B]/40' : 'hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]'}>
+                    <td className="px-3 py-2 font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{row.code}</td>
+                    <td className="px-3 py-2">
+                      <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">{t(row.name)}</div>
+                      <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                        {row.category_name}{row.hasRecipe ? ` · ${t('Recipe')}: ${row.recipeName}` : ` · ${t('No recipe linked')}`}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono-num font-medium text-[#4A2C1D] dark:text-[#E5B966]">
+                      {formatETB(row.recipeUnitCost)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">
+                      {formatETB(row.sellingPrice)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono-num font-semibold text-[#15803D] dark:text-[#4ADE80]">
+                      {row.qtyProduced} {row.unit}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono-num font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
+                      {formatETB(row.totalProdCost)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">
+                      {row.stockOnHand} {row.unit}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+            <tfoot className="bg-[#F4EFE8] dark:bg-[#241C17] border-t-2 border-[#E8E2D9] dark:border-[#332720] font-semibold sticky bottom-0">
+              <tr>
+                <td colSpan={4} className="px-3 py-2.5">{t('Total')} ({visibleFinishedGoodsRows.length} {t('finished items')})</td>
+                <td className="px-3 py-2.5 text-right font-mono-num text-[#15803D] dark:text-[#4ADE80]">{matchTotalProducedQty}</td>
+                <td className="px-3 py-2.5 text-right font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{formatETB(matchTotalProductionCost)}</td>
+                <td />
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </section>
 
       {/* Daily Finished Goods Produced Record (Top of Production) */}
       <section className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 space-y-3">

@@ -20,7 +20,7 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
   const [error, setError] = useState('');
   const [okMsg, setOkMsg] = useState('');
   const [showProdModal, setShowProdModal] = useState(false);
-  const [productSubTab, setProductSubTab] = useState<'catalog' | 'finished' | 'store_request' | 'purchase_request' | 'issuing' | 'receiving' | 'daily_report'>('catalog');
+  const [productSubTab, setProductSubTab] = useState<'catalog' | 'store_request' | 'purchase_request' | 'issuing' | 'receiving' | 'daily_report'>('catalog');
   const [skuManual, setSkuManual] = useState(false);
   const [skuLoading, setSkuLoading] = useState(false);
   const [skuMeta, setSkuMeta] = useState<{ prefix: string; lastCode: string | null }>({ prefix: '', lastCode: null });
@@ -131,7 +131,7 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
   };
 
   const openCreateProduct = () => {
-    const defaultType = 'Finished Good';
+    const defaultType = 'Raw Material';
     const matchingCat = categories.find((c) => String(c.type || '').toLowerCase() === defaultType.toLowerCase()) || categories[0];
     const defaultCatId = String(matchingCat?.id || 1);
     setEditingProduct(null);
@@ -617,37 +617,24 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
 
   const filteredProducts = products
     .filter((p) => {
+      if (p.product_type === 'Finished Good') return false;
       const matchActive = showArchived ? true : Boolean(p.is_active);
-      const matchType =
-        productSubTab === 'finished'
-          ? p.product_type === 'Finished Good'
-          : typeFilter === 'all' || p.product_type === typeFilter;
+      const matchType = typeFilter === 'all' || p.product_type === typeFilter;
       const q = search.trim().toLowerCase();
       const amName = (getAmharicName(p.name) || '').toLowerCase();
       const matchQ = !q || p.name.toLowerCase().includes(q) || amName.includes(q) || p.code.toLowerCase().includes(q) || String(p.barcode).toLowerCase().includes(q);
       return matchActive && matchType && matchQ;
     })
-    .sort((a, b) => {
-      const aFg = a.product_type === 'Finished Good' ? 0 : 1;
-      const bFg = b.product_type === 'Finished Good' ? 0 : 1;
-      if (aFg !== bFg) return aFg - bFg;
-      if (aFg === 0) {
-        const diff = Number(a.selling_price || 0) - Number(b.selling_price || 0);
-        if (diff !== 0) return diff;
-        return String(a.name || '').localeCompare(String(b.name || ''));
-      }
-      return Number(a.id || 0) - Number(b.id || 0);
-    });
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
 
-  const showCatalogTable = productSubTab === 'catalog' || productSubTab === 'finished';
+  const showCatalogTable = productSubTab === 'catalog';
 
-  // Products Master Catalog & Store Workflow Hub
+  // Products Master Catalog & Store Workflow Hub (Raw Materials, Packaging & Consumables only; Finished Goods live in Production)
   return (
     <div className="space-y-4">
       <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-2 flex flex-wrap items-center gap-1.5">
         {[
-          { id: 'catalog', label: t('All Products') },
-          { id: 'finished', label: t('Finished Goods') },
+          { id: 'catalog', label: t('Materials & Store Items') },
           { id: 'store_request', label: t('Store Request') },
           { id: 'purchase_request', label: t('Purchase Request') },
           { id: 'issuing', label: t('Issuing (SIV)') },
@@ -682,7 +669,7 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
         <InventoryAndPurchasingView mode="stock_receiving" user={user} embedded={true} />
       )}
       {productSubTab === 'daily_report' && (
-        <InventoryCountsPanel user={user} warehouses={warehouses} defaultCountType="Daily" onStockChanged={load} />
+        <InventoryCountsPanel user={user} warehouses={warehouses} defaultCountType="Daily" materialsOnly={true} onStockChanged={load} />
       )}
 
       {showCatalogTable && (
@@ -690,12 +677,10 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
         <div>
           <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
-            {productSubTab === 'finished' ? t('Finished Goods Products') : t('Master Product & Material Catalog')}
+            {t('Materials, Packaging & Consumables Catalog')}
           </h2>
           <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
-            {productSubTab === 'finished'
-              ? t('Breads, cakes, pastries, and cookies tracked separately from raw material inventory')
-              : t('Create, edit, and remove finished pastries, breads, cakes, raw materials, packaging, and pricing')}
+            {t('Raw materials, packaging, and consumables listed alphabetically. Finished goods are tracked in Production alongside daily consumption and recipe costs.')}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -708,15 +693,12 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
               className="pl-8 pr-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg w-48"
             />
           </div>
-          {productSubTab === 'catalog' && (
-            <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} className="px-2.5 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-              <option value="all">{t('All Types')}</option>
-              <option value="Finished Good">Finished Good</option>
-              <option value="Consumables">Consumables</option>
-              <option value="Packaging">Packaging</option>
-              <option value="Raw Material">Raw Material</option>
-            </select>
-          )}
+          <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} className="px-2.5 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+            <option value="all">{t('All Materials')}</option>
+            <option value="Consumables">Consumables</option>
+            <option value="Packaging">Packaging</option>
+            <option value="Raw Material">Raw Material</option>
+          </select>
           <label className="inline-flex items-center gap-1.5 text-xs text-[#6B5E53] dark:text-[#B5A89B] px-2">
             <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} className="accent-[#4A2C1D]" />
             {t('Show Archived')}

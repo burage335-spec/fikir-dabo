@@ -49,6 +49,8 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
   const [error, setError] = useState('');
   const [okMsg, setOkMsg] = useState('');
   const [expenseTab, setExpenseTab] = useState<'operating' | 'maintenance' | 'insurance'>('operating');
+  const [accountingTab, setAccountingTab] = useState<'coa' | 'journal' | 'manual_je' | 'trial_balance' | 'pl' | 'bs' | 'cf' | 'payroll_exp'>('coa');
+  const [statementTab, setStatementTab] = useState<'pl' | 'bs' | 'cf' | 'trial_balance' | 'payroll_exp'>('pl');
 
   const [expForm, setExpForm] = useState({
     branchId: '1',
@@ -87,9 +89,14 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
     setBranches(brs);
     setShopInfo(extractShopInfo(cfg || {}));
     if (mode === 'accounting') {
-      const [accs, jes] = await Promise.all([apiFetch('/api/accounting/accounts'), apiFetch('/api/accounting/journal-entries')]);
+      const [accs, jes, stmts] = await Promise.all([
+        apiFetch('/api/accounting/accounts'),
+        apiFetch('/api/accounting/journal-entries'),
+        apiFetch('/api/accounting/statements').catch(() => null),
+      ]);
       setAccounts(accs);
       setJournals(jes);
+      setStatements(stmts);
     } else if (mode === 'expenses') {
       const [exps, perms] = await Promise.all([apiFetch('/api/expenses'), apiFetch('/api/permanent-expenses')]);
       setExpenses(exps);
@@ -396,109 +403,225 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
     });
   };
 
-  const openFinancialStatementsReport = (focus: 'all' | 'pl' | 'bs') => {
+  const openFinancialStatementsReport = (focus: 'pl' | 'bs' | 'cf' | 'trial_balance' | 'payroll_exp') => {
     if (!statements) return;
-    const revRows = (statements.profitAndLoss.revenue || []).map((r: any) => ({
-      code: r.code,
-      name: r.name,
-      amount: formatETB(r.normal_balance === 'Credit' ? r.balance : -r.balance),
-    }));
-    const expRows = (statements.profitAndLoss.expenses || []).map((e: any) => ({
-      code: e.code,
-      name: e.name,
-      amount: formatETB(e.balance),
-    }));
-    const totalRev = (statements.profitAndLoss.revenue || []).reduce(
-      (s: number, r: any) => s + Number(r.normal_balance === 'Credit' ? r.balance : -r.balance),
-      0
-    );
-    const totalExp = (statements.profitAndLoss.expenses || []).reduce((s: number, e: any) => s + Number(e.balance || 0), 0);
+    const pl = statements.profitAndLoss;
+    const bs = statements.balanceSheet;
+    const cf = statements.cashFlow;
+    const tb = statements.trialBalance;
+    const pe = statements.payrollExpenseSummary;
 
     const sections: PrintableReportConfig['sections'] = [];
-    if (focus === 'all' || focus === 'pl') {
+    let title = 'Financial Statement (ETB)';
+    let subtitle = 'Ethiopian Birr (ETB) Double-Entry General Ledger';
+    let kpis: PrintableReportConfig['kpis'] = [];
+
+    if (focus === 'pl') {
+      title = 'Profit & Loss Statement (Income Statement)';
+      subtitle = 'Revenue minus Cost of Goods Sold, Payroll Expense, and Operating Expenses';
+      kpis = [
+        { label: 'Total Revenue', value: formatETB(pl.totalRevenue), tone: 'positive' },
+        { label: 'COGS', value: `-${formatETB(pl.totalCogs || 0)}`, tone: 'negative' },
+        { label: 'Payroll Expense', value: `-${formatETB(pl.totalPayrollExpense || 0)}`, tone: 'negative' },
+        {
+          label: pl.netProfit >= 0 ? 'Net Profit' : 'Net Loss',
+          value: formatETB(pl.netProfit),
+          tone: pl.netProfit >= 0 ? 'positive' : 'negative',
+        },
+      ];
       sections.push(
         {
-          title: 'Profit & Loss — Revenue',
+          title: '1. Revenue',
           columns: [
-            { key: 'code', label: 'Account Code' },
+            { key: 'code', label: 'Code' },
             { key: 'name', label: 'Revenue Account' },
-            { key: 'amount', label: 'Balance (ETB)', align: 'right' },
+            { key: 'amount', label: 'Amount (ETB)', align: 'right' },
           ],
-          rows: revRows,
-          totalsRow: { code: '', name: 'Total Revenue', amount: formatETB(totalRev) },
+          rows: (pl.revenue || []).map((r: any) => ({
+            code: r.code,
+            name: r.name,
+            amount: formatETB(r.normal_balance === 'Credit' ? r.balance : -r.balance),
+          })),
+          totalsRow: { code: '', name: 'Total Revenue', amount: formatETB(pl.totalRevenue) },
         },
         {
-          title: 'Profit & Loss — COGS & Operating Expenses',
+          title: '2. Cost of Goods Sold (Expense — Deducted)',
           columns: [
-            { key: 'code', label: 'Account Code' },
-            { key: 'name', label: 'Expense Account' },
-            { key: 'amount', label: 'Balance (ETB)', align: 'right' },
+            { key: 'code', label: 'Code' },
+            { key: 'name', label: 'Account' },
+            { key: 'amount', label: 'Expense (ETB)', align: 'right' },
           ],
-          rows: expRows,
+          rows: (pl.cogsExpenses || []).map((e: any) => ({
+            code: e.code,
+            name: e.name,
+            amount: `-${formatETB(e.balance)}`,
+          })),
+          totalsRow: { code: '', name: `Gross Profit: ${formatETB(pl.grossProfit ?? pl.totalRevenue)}`, amount: `-${formatETB(pl.totalCogs || 0)}` },
+        },
+        {
+          title: '3. Payroll Expense (Deducted From Profit)',
+          columns: [
+            { key: 'code', label: 'Code' },
+            { key: 'name', label: 'Account' },
+            { key: 'amount', label: 'Expense (ETB)', align: 'right' },
+          ],
+          rows: (pl.payrollExpenses || []).map((e: any) => ({
+            code: e.code,
+            name: e.name,
+            amount: `-${formatETB(e.balance)}`,
+          })),
+          totalsRow: { code: '', name: 'Total Payroll Expense', amount: `-${formatETB(pl.totalPayrollExpense || 0)}` },
+        },
+        {
+          title: '4. Other Operating Expenses (Deducted)',
+          columns: [
+            { key: 'code', label: 'Code' },
+            { key: 'name', label: 'Account' },
+            { key: 'amount', label: 'Expense (ETB)', align: 'right' },
+          ],
+          rows: (pl.operatingExpenses || []).map((e: any) => ({
+            code: e.code,
+            name: e.name,
+            amount: `-${formatETB(e.balance)}`,
+          })),
           totalsRow: {
             code: '',
-            name: `Total Expenses (Net Profit: ${formatETB(statements.profitAndLoss.netProfit)})`,
-            amount: formatETB(totalExp),
+            name: `Total Expenses (−)  |  ${pl.netProfit >= 0 ? 'Net Profit' : 'Net Loss'}: ${formatETB(pl.netProfit)}`,
+            amount: `-${formatETB(pl.totalExpenses)}`,
           },
         }
       );
-    }
-    if (focus === 'all' || focus === 'bs') {
+    } else if (focus === 'bs') {
+      title = 'Balance Sheet Statement';
+      subtitle = 'Assets, Liabilities & Owner Equity (ETB)';
+      kpis = [
+        { label: 'Total Assets', value: formatETB(bs.totalAssets), tone: 'accent' },
+        { label: 'Total Liabilities', value: formatETB(bs.totalLiabilities), tone: 'negative' },
+        { label: 'Retained Net Profit/(Loss)', value: formatETB(bs.retainedNetProfit ?? pl.netProfit), tone: pl.netProfit >= 0 ? 'positive' : 'negative' },
+        { label: 'Total Equity', value: formatETB(bs.totalEquity), tone: 'positive' },
+      ];
       sections.push(
         {
-          title: 'Balance Sheet — Assets',
+          title: 'Assets',
           columns: [
-            { key: 'code', label: 'Account Code' },
+            { key: 'code', label: 'Code' },
             { key: 'name', label: 'Asset Account' },
             { key: 'amount', label: 'Balance (ETB)', align: 'right' },
           ],
-          rows: (statements.balanceSheet.assets || []).map((a: any) => ({
-            code: a.code,
-            name: a.name,
-            amount: formatETB(a.balance),
-          })),
-          totalsRow: { code: '', name: 'Total Assets', amount: formatETB(statements.balanceSheet.totalAssets) },
+          rows: (bs.assets || []).map((a: any) => ({ code: a.code, name: a.name, amount: formatETB(a.balance) })),
+          totalsRow: { code: '', name: 'Total Assets', amount: formatETB(bs.totalAssets) },
         },
         {
-          title: 'Balance Sheet — Liabilities & Equity',
+          title: 'Liabilities',
           columns: [
-            { key: 'code', label: 'Account Code' },
-            { key: 'name', label: 'Liability / Equity Account' },
+            { key: 'code', label: 'Code' },
+            { key: 'name', label: 'Liability Account' },
             { key: 'amount', label: 'Balance (ETB)', align: 'right' },
           ],
-          rows: (statements.balanceSheet.liabilities || []).map((l: any) => ({
-            code: l.code,
-            name: l.name,
-            amount: formatETB(l.balance),
-          })),
-          totalsRow: {
-            code: '',
-            name: 'Total Equity + Retained Net Profit',
-            amount: formatETB(statements.balanceSheet.totalEquity),
-          },
+          rows: (bs.liabilities || []).map((l: any) => ({ code: l.code, name: l.name, amount: formatETB(l.balance) })),
+          totalsRow: { code: '', name: 'Total Liabilities', amount: formatETB(bs.totalLiabilities) },
+        },
+        {
+          title: 'Owner Equity & Retained Earnings',
+          columns: [
+            { key: 'code', label: 'Code' },
+            { key: 'name', label: 'Equity Account' },
+            { key: 'amount', label: 'Balance (ETB)', align: 'right' },
+          ],
+          rows: [
+            ...(bs.equity || []).map((eq: any) => ({ code: eq.code, name: eq.name, amount: formatETB(eq.balance) })),
+            { code: 'RE', name: 'Current Period Net Profit / (Loss)', amount: formatETB(bs.retainedNetProfit ?? pl.netProfit) },
+          ],
+          totalsRow: { code: '', name: 'Total Liabilities + Equity', amount: formatETB(bs.totalLiabilitiesAndEquity ?? (bs.totalLiabilities + bs.totalEquity)) },
         }
       );
+    } else if (focus === 'cf') {
+      title = 'Cash Flow Statement';
+      subtitle = 'Liquid Cash & Bank Balances and Operating Cash Flows (ETB)';
+      kpis = [
+        { label: 'Cash & Bank Total', value: formatETB(cf.cashAndBankTotal), tone: 'accent' },
+        { label: 'Operating Inflows', value: formatETB(cf.operatingInflows), tone: 'positive' },
+        { label: 'Operating Outflows', value: `-${formatETB(cf.operatingOutflows)}`, tone: 'negative' },
+        { label: 'Net Cash Flow', value: formatETB(cf.netOperatingCashFlow), tone: cf.netOperatingCashFlow >= 0 ? 'positive' : 'negative' },
+      ];
+      sections.push({
+        title: 'Cash & Bank Accounts',
+        columns: [
+          { key: 'code', label: 'Code' },
+          { key: 'name', label: 'Account' },
+          { key: 'amount', label: 'Balance (ETB)', align: 'right' },
+        ],
+        rows: (cf.cashAccounts || []).map((a: any) => ({ code: a.code, name: a.name, amount: formatETB(a.balance) })),
+        totalsRow: { code: '', name: 'Total Liquid Cash & Bank', amount: formatETB(cf.cashAndBankTotal) },
+      });
+    } else if (focus === 'trial_balance') {
+      title = 'Trial Balance Report';
+      subtitle = tb?.balanced ? 'BALANCED — Total Debits Equal Total Credits' : 'Review Debit / Credit Totals';
+      kpis = [
+        { label: 'Accounts', value: String((tb?.rows || []).length) },
+        { label: 'Total Debit (DR)', value: formatETB(tb?.totalDebit || 0), tone: 'accent' },
+        { label: 'Total Credit (CR)', value: formatETB(tb?.totalCredit || 0), tone: 'accent' },
+        { label: 'Status', value: tb?.balanced ? 'Balanced' : 'Unbalanced', tone: tb?.balanced ? 'positive' : 'negative' },
+      ];
+      sections.push({
+        title: 'General Ledger Trial Balance',
+        columns: [
+          { key: 'code', label: 'Code' },
+          { key: 'name', label: 'Account Name' },
+          { key: 'type', label: 'Type' },
+          { key: 'debit', label: 'Debit (ETB)', align: 'right' },
+          { key: 'credit', label: 'Credit (ETB)', align: 'right' },
+        ],
+        rows: (tb?.rows || []).map((r: any) => ({
+          code: r.code,
+          name: r.name,
+          type: r.account_type,
+          debit: r.debit > 0 ? formatETB(r.debit) : '—',
+          credit: r.credit > 0 ? formatETB(r.credit) : '—',
+        })),
+        totalsRow: {
+          code: '',
+          name: 'TOTAL',
+          type: '',
+          debit: formatETB(tb?.totalDebit || 0),
+          credit: formatETB(tb?.totalCredit || 0),
+        },
+      });
+    } else {
+      title = 'Payroll Expense Report (Company Cost)';
+      subtitle = 'Monthly staff payroll recorded strictly as an Operating Expense (deducted from profit)';
+      kpis = [
+        { label: 'Posted GL Payroll Expense', value: formatETB(pe?.glPayrollExpense || 0), tone: 'negative' },
+        { label: 'Payroll Runs', value: String((pe?.runs || []).length) },
+      ];
+      sections.push({
+        title: 'Payroll Runs (Expense Breakdown)',
+        columns: [
+          { key: 'no', label: 'Payroll #' },
+          { key: 'period', label: 'Period' },
+          { key: 'status', label: 'Status' },
+          { key: 'gross', label: 'Gross Salary', align: 'right' },
+          { key: 'erPen', label: 'Employer 11%', align: 'right' },
+          { key: 'cost', label: 'Total Expense', align: 'right' },
+          { key: 'net', label: 'Net Paid', align: 'right' },
+        ],
+        rows: (pe?.runs || []).map((r: any) => ({
+          no: r.payroll_no,
+          period: r.period_month,
+          status: r.status,
+          gross: formatETB(r.total_gross),
+          erPen: formatETB(r.total_employer_pension || 0),
+          cost: `-${formatETB(r.total_company_cost || Number(r.total_gross || 0) + Number(r.total_employer_pension || 0))}`,
+          net: formatETB(r.total_net),
+        })),
+      });
     }
 
     setPrintReport({
-      reportKey: `financial-statements-${focus}`,
-      title:
-        focus === 'pl'
-          ? 'Profit & Loss Statement (ETB)'
-          : focus === 'bs'
-          ? 'Balance Sheet & Cash Flow Statement (ETB)'
-          : 'Financial Statements (Profit & Loss, Balance Sheet & Cash Flow)',
-      subtitle: 'Ethiopian Birr (ETB) Double-Entry General Ledger Statements',
-      kpis: [
-        { label: 'Total Revenue', value: formatETB(totalRev), tone: 'positive' },
-        { label: 'Total Expenses', value: formatETB(totalExp), tone: 'negative' },
-        {
-          label: 'Net Profit',
-          value: formatETB(statements.profitAndLoss.netProfit),
-          tone: statements.profitAndLoss.netProfit >= 0 ? 'positive' : 'negative',
-        },
-        { label: 'Liquid Cash & Bank', value: formatETB(statements.cashFlow.cashAndBankTotal), tone: 'accent' },
-      ],
+      reportKey: `financial-statement-${focus}`,
+      title,
+      subtitle,
+      kpis,
       sections,
     });
   };
@@ -595,100 +718,162 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
       {okMsg && <div className="p-3 bg-[#F0FDF4] dark:bg-[#112618] border border-[#BBF7D0] dark:border-[#166534] rounded-lg text-xs text-[#15803D] dark:text-[#86EFAC]">{okMsg}</div>}
 
       {mode === 'accounting' && (
-        <div className="space-y-5">
+        <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
             <div>
-              <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Chart of Accounts & Double-Entry General Ledger')}</h2>
-              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Real-time ETB account balances synchronized from POS, Purchasing, Production, Payroll, and Expenses</p>
+              <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Accounting & Individual Financial Reports')}</h2>
+              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">{t('Select an individual report tab below to view or print one clean report at a time')}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={openAccountingPrintReport}
-                className="px-3.5 py-2 text-xs font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg flex items-center gap-1.5"
-              >
-                <Printer className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Print Ledger Report')}
-              </button>
-              {hasModuleAccess(user, 'accounting', 'create') && (
+              {accountingTab === 'coa' && hasModuleAccess(user, 'accounting', 'create') && (
                 <button onClick={() => setShowAccountModal(true)} className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center gap-1.5">
                   <Plus className="w-3.5 h-3.5" /> {t('Add GL Account')}
+                </button>
+              )}
+              {(accountingTab === 'coa' || accountingTab === 'journal') && (
+                <button
+                  type="button"
+                  onClick={openAccountingPrintReport}
+                  className="px-3.5 py-2 text-xs font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg flex items-center gap-1.5"
+                >
+                  <Printer className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Print Report')}
+                </button>
+              )}
+              {(['pl', 'bs', 'cf', 'trial_balance', 'payroll_exp'] as const).includes(accountingTab as any) && statements && (
+                <button
+                  type="button"
+                  onClick={() => openFinancialStatementsReport(accountingTab as any)}
+                  className="px-3.5 py-2 text-xs font-medium bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center gap-1.5"
+                >
+                  <Printer className="w-3.5 h-3.5" /> {t('Print Preview')}
                 </button>
               )}
             </div>
           </div>
 
-          <form onSubmit={postManualJournal} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
-            <div className="sm:col-span-2">
-              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Journal Description')}</label>
-              <input required placeholder="e.g. Monthly equipment depreciation" value={jeForm.description} onChange={(e) => setJeForm({ ...jeForm, description: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            </div>
-            <div>
-              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Debit Account (DR)')}</label>
-              <select value={jeForm.debitAcc} onChange={(e) => setJeForm({ ...jeForm, debitAcc: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-                {accounts.map((a) => <option key={a.code} value={a.code}>DR {a.code} {a.name}</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Credit Account (CR)')}</label>
-              <select value={jeForm.creditAcc} onChange={(e) => setJeForm({ ...jeForm, creditAcc: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-                {accounts.map((a) => <option key={a.code} value={a.code}>CR {a.code} {a.name}</option>)}
-              </select>
-            </div>
-            <div className="flex items-end gap-2">
-              <div className="flex-1">
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-2 flex flex-wrap gap-1.5 no-print">
+            {[
+              { id: 'coa', label: t('Chart of Accounts') },
+              { id: 'journal', label: t('General Ledger Journal') },
+              { id: 'manual_je', label: t('Manual Journal Entry') },
+              { id: 'trial_balance', label: t('Trial Balance') },
+              { id: 'pl', label: t('Profit & Loss') },
+              { id: 'bs', label: t('Balance Sheet') },
+              { id: 'cf', label: t('Cash Flow') },
+              { id: 'payroll_exp', label: t('Payroll Expense') },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setAccountingTab(tab.id as any)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                  accountingTab === tab.id
+                    ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+                    : 'bg-[#FAF8F5] dark:bg-[#241C17] text-[#1F1713] dark:text-[#F5EFE6] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {accountingTab === 'manual_je' && (
+            <form onSubmit={postManualJournal} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+              <div className="sm:col-span-2 lg:col-span-4">
+                <h3 className="text-sm font-semibold mb-1">{t('Post Manual Double-Entry Journal')}</h3>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Journal Description')}</label>
+                <input required placeholder="e.g. Monthly equipment depreciation" value={jeForm.description} onChange={(e) => setJeForm({ ...jeForm, description: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Debit Account (DR)')}</label>
+                <select value={jeForm.debitAcc} onChange={(e) => setJeForm({ ...jeForm, debitAcc: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                  {accounts.map((a) => <option key={a.code} value={a.code}>DR {a.code} {a.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Credit Account (CR)')}</label>
+                <select value={jeForm.creditAcc} onChange={(e) => setJeForm({ ...jeForm, creditAcc: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                  {accounts.map((a) => <option key={a.code} value={a.code}>CR {a.code} {a.name}</option>)}
+                </select>
+              </div>
+              <div>
                 <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Amount (ETB)')}</label>
                 <input type="number" min="0.01" step="0.01" required placeholder="0.00" value={jeForm.amount} onChange={(e) => setJeForm({ ...jeForm, amount: e.target.value })} className="w-full px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
               </div>
-              <button type="submit" className="px-3 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg whitespace-nowrap">{t('Post JE')}</button>
-            </div>
-          </form>
+              <div>
+                <button type="submit" className="w-full px-4 py-2 text-xs font-medium bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">{t('Post JE')}</button>
+              </div>
+            </form>
+          )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {accountingTab === 'coa' && (
             <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
               <div className="px-4 py-3 border-b border-[#E8E2D9] dark:border-[#332720] text-sm font-semibold">{t('Chart of Accounts')}</div>
               <table className="w-full text-xs">
                 <thead className="bg-[#F4EFE8] dark:bg-[#241C17]">
                   <tr>
                     <th className="text-left px-4 py-2.5">{t('Code')}</th>
-                    <th className="text-left px-4 py-2.5">Account</th>
+                    <th className="text-left px-4 py-2.5">{t('Account')}</th>
                     <th className="text-left px-4 py-2.5">{t('Type')}</th>
-                    <th className="text-right px-4 py-2.5">Balance</th>
+                    <th className="text-left px-4 py-2.5">{t('Normal Balance')}</th>
+                    <th className="text-right px-4 py-2.5">{t('Balance')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
-                  {accounts.map((a) => (
-                    <tr key={a.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
-                      <td className="px-4 py-2 font-mono-num">{a.code}</td>
-                      <td className="px-4 py-2 font-medium">{a.name}</td>
-                      <td className="px-4 py-2 text-[#6B5E53] dark:text-[#B5A89B]">{a.account_type}</td>
-                      <td className="px-4 py-2 text-right font-mono-num font-semibold">{formatETB(a.balance)}</td>
-                    </tr>
-                  ))}
+                  {accounts.map((a) => {
+                    const isExpense = a.account_type === 'Expense';
+                    const isRev = a.account_type === 'Revenue';
+                    return (
+                      <tr key={a.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+                        <td className="px-4 py-2 font-mono-num">{a.code}</td>
+                        <td className="px-4 py-2 font-medium">{a.name}</td>
+                        <td className={`px-4 py-2 font-medium ${isExpense ? 'text-[#B91C1C] dark:text-[#F87171]' : isRev ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#6B5E53] dark:text-[#B5A89B]'}`}>
+                          {a.account_type}
+                        </td>
+                        <td className="px-4 py-2 text-[#6B5E53] dark:text-[#B5A89B]">{a.normal_balance}</td>
+                        <td className={`px-4 py-2 text-right font-mono-num font-semibold ${isExpense && Number(a.balance || 0) > 0 ? 'text-[#B91C1C] dark:text-[#F87171]' : ''}`}>
+                          {isExpense && Number(a.balance || 0) > 0 ? `-${formatETB(a.balance)}` : formatETB(a.balance)}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
+          )}
 
-            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 space-y-3 max-h-[540px] overflow-y-auto">
-              <div className="text-sm font-semibold border-b border-[#E8E2D9] dark:border-[#332720] pb-2">{t('General Ledger Journal Audit Trail')}</div>
-              {journals.map((j) => (
-                <div key={j.id} className="border border-[#F1ECE4] dark:border-[#2A201A] rounded-lg p-3 text-xs space-y-1.5">
-                  <div className="flex justify-between font-semibold">
-                    <span className="font-mono-num text-[#4A2C1D] dark:text-[#E5B966]">{j.ref_no} · {j.source_module}</span>
-                    <span className="font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{j.entry_date}</span>
+          {accountingTab === 'journal' && (
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 space-y-3">
+              <div className="text-sm font-semibold border-b border-[#E8E2D9] dark:border-[#332720] pb-2">{t('General Ledger Journal Audit Trail')} ({journals.length})</div>
+              {journals.length === 0 ? (
+                <div className="py-8 text-center text-xs text-[#6B5E53] dark:text-[#B5A89B]">{t('No journal entries posted yet.')}</div>
+              ) : (
+                journals.map((j) => (
+                  <div key={j.id} className="border border-[#F1ECE4] dark:border-[#2A201A] rounded-lg p-3 text-xs space-y-1.5">
+                    <div className="flex justify-between font-semibold">
+                      <span className="font-mono-num text-[#4A2C1D] dark:text-[#E5B966]">{j.ref_no} · {j.source_module}</span>
+                      <span className="font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{j.entry_date}</span>
+                    </div>
+                    <div className="text-[#1F1713] dark:text-[#F5EFE6]">{j.description}</div>
+                    <div className="pt-1 space-y-0.5 text-[11px] font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">
+                      {(j.lines || []).map((l: any) => (
+                        <div key={l.id} className="flex justify-between">
+                          <span>{l.account_code} {l.account_name}</span>
+                          <span>{l.debit > 0 ? `DR ${formatETB(l.debit)}` : `CR ${formatETB(l.credit)}`}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                  <div className="text-[#1F1713] dark:text-[#F5EFE6]">{j.description}</div>
-                  <div className="pt-1 space-y-0.5 text-[11px] font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">
-                    {(j.lines || []).map((l: any) => (
-                      <div key={l.id} className="flex justify-between">
-                        <span>{l.account_code} {l.account_name}</span>
-                        <span>{l.debit > 0 ? `DR ${formatETB(l.debit)}` : `CR ${formatETB(l.credit)}`}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
-          </div>
+          )}
+
+          {accountingTab === 'pl' && statements && renderProfitLossCard(statements, t, openFinancialStatementsReport)}
+          {accountingTab === 'bs' && statements && renderBalanceSheetCard(statements, t, openFinancialStatementsReport)}
+          {accountingTab === 'cf' && statements && renderCashFlowCard(statements, t, openFinancialStatementsReport)}
+          {accountingTab === 'trial_balance' && statements && renderTrialBalanceCard(statements, t, openFinancialStatementsReport)}
+          {accountingTab === 'payroll_exp' && statements && renderPayrollExpenseCard(statements, t, openFinancialStatementsReport)}
 
           {showAccountModal && (
             <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
@@ -1214,78 +1399,49 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
       )}
 
       {mode === 'financial_reports' && statements && (
-        <div className="space-y-5">
+        <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 no-print">
             <div>
               <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Financial Statements (ETB)')}</h2>
-              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Live Profit &amp; Loss, Balance Sheet, and Cash Flow Statement</p>
+              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">{t('View each financial report individually with dedicated print & PDF export')}</p>
             </div>
             <button
               type="button"
-              onClick={() => openFinancialStatementsReport('all')}
+              onClick={() => openFinancialStatementsReport(statementTab)}
               className="px-3.5 py-2 text-xs font-medium bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center gap-1.5"
             >
-              <Printer className="w-3.5 h-3.5" /> {t('Print Preview & Select Printer')}
+              <Printer className="w-3.5 h-3.5" /> {t('Print Current Report')}
             </button>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-3 text-xs">
-              <div className="flex items-center justify-between border-b border-[#E8E2D9] dark:border-[#332720] pb-2">
-                <h3 className="text-sm font-semibold">{t('Profit & Loss Statement')}</h3>
-                <button
-                  type="button"
-                  onClick={() => openFinancialStatementsReport('pl')}
-                  className="px-2.5 py-1 text-[11px] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-md inline-flex items-center gap-1 text-[#4A2C1D] dark:text-[#E5B966]"
-                >
-                  <Printer className="w-3 h-3" /> {t('Print Preview')}
-                </button>
-              </div>
-              <div className="font-semibold text-[#4A2C1D] dark:text-[#E5B966]">{t('Revenue')}</div>
-              {statements.profitAndLoss.revenue.map((r: any) => (
-                <div key={r.code} className="flex justify-between"><span>{r.name}</span><span className="font-mono-num">{formatETB(r.normal_balance === 'Credit' ? r.balance : -r.balance)}</span></div>
-              ))}
-              <div className="font-semibold text-[#4A2C1D] dark:text-[#E5B966] pt-2">{t('COGS & Operating Expenses')}</div>
-              {statements.profitAndLoss.expenses.map((e: any) => (
-                <div key={e.code} className="flex justify-between"><span>{e.name}</span><span className="font-mono-num">{formatETB(e.balance)}</span></div>
-              ))}
-              <div className="border-t border-[#E8E2D9] dark:border-[#332720] pt-2 flex justify-between text-sm font-bold">
-                <span>{t('Net Profit')}</span>
-                <span className={`font-mono-num ${statements.profitAndLoss.netProfit >= 0 ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#B91C1C] dark:text-[#F87171]'}`}>
-                  {formatETB(statements.profitAndLoss.netProfit)}
-                </span>
-              </div>
-            </div>
-
-            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-3 text-xs">
-              <div className="flex items-center justify-between border-b border-[#E8E2D9] dark:border-[#332720] pb-2">
-                <h3 className="text-sm font-semibold">{t('Balance Sheet & Cash Flow')}</h3>
-                <button
-                  type="button"
-                  onClick={() => openFinancialStatementsReport('bs')}
-                  className="px-2.5 py-1 text-[11px] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-md inline-flex items-center gap-1 text-[#4A2C1D] dark:text-[#E5B966]"
-                >
-                  <Printer className="w-3 h-3" /> {t('Print Preview')}
-                </button>
-              </div>
-              <div className="font-semibold text-[#4A2C1D] dark:text-[#E5B966]">{t('Assets')} ({formatETB(statements.balanceSheet.totalAssets)})</div>
-              {statements.balanceSheet.assets.map((a: any) => (
-                <div key={a.code} className="flex justify-between"><span>{a.name}</span><span className="font-mono-num">{formatETB(a.balance)}</span></div>
-              ))}
-              <div className="font-semibold text-[#4A2C1D] dark:text-[#E5B966] pt-2">{t('Liabilities')} ({formatETB(statements.balanceSheet.totalLiabilities)})</div>
-              {statements.balanceSheet.liabilities.map((l: any) => (
-                <div key={l.code} className="flex justify-between"><span>{l.name}</span><span className="font-mono-num">{formatETB(l.balance)}</span></div>
-              ))}
-              <div className="border-t border-[#E8E2D9] dark:border-[#332720] pt-2 flex justify-between font-bold">
-                <span>{t('Total Equity + Retained Net Profit')}</span>
-                <span className="font-mono-num">{formatETB(statements.balanceSheet.totalEquity)}</span>
-              </div>
-              <div className="bg-[#FAF8F5] dark:bg-[#241C17] p-3 rounded-lg mt-2 flex justify-between font-semibold">
-                <span>{t('Liquid Cash & Bank Balances')}</span>
-                <span className="font-mono-num text-[#4A2C1D] dark:text-[#E5B966]">{formatETB(statements.cashFlow.cashAndBankTotal)}</span>
-              </div>
-            </div>
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-2 flex flex-wrap gap-1.5 no-print">
+            {[
+              { id: 'pl', label: t('Profit & Loss') },
+              { id: 'bs', label: t('Balance Sheet') },
+              { id: 'cf', label: t('Cash Flow') },
+              { id: 'trial_balance', label: t('Trial Balance') },
+              { id: 'payroll_exp', label: t('Payroll Expense') },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatementTab(tab.id as any)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                  statementTab === tab.id
+                    ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+                    : 'bg-[#FAF8F5] dark:bg-[#241C17] text-[#1F1713] dark:text-[#F5EFE6] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
+
+          {statementTab === 'pl' && renderProfitLossCard(statements, t, openFinancialStatementsReport)}
+          {statementTab === 'bs' && renderBalanceSheetCard(statements, t, openFinancialStatementsReport)}
+          {statementTab === 'cf' && renderCashFlowCard(statements, t, openFinancialStatementsReport)}
+          {statementTab === 'trial_balance' && renderTrialBalanceCard(statements, t, openFinancialStatementsReport)}
+          {statementTab === 'payroll_exp' && renderPayrollExpenseCard(statements, t, openFinancialStatementsReport)}
         </div>
       )}
 
@@ -1359,3 +1515,328 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
     </div>
   );
 }
+
+function renderProfitLossCard(
+  statements: any,
+  t: (s: string) => string,
+  onPrint: (focus: 'pl' | 'bs' | 'cf' | 'trial_balance' | 'payroll_exp') => void
+) {
+  const pl = statements.profitAndLoss;
+  return (
+    <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-4 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8E2D9] dark:border-[#332720] pb-3">
+        <div>
+          <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Profit & Loss Statement (Income Statement)')}</h3>
+          <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Payroll, COGS, and operating expenses are deducted (−) from revenue')}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onPrint('pl')}
+          className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1.5 text-[#4A2C1D] dark:text-[#E5B966]"
+        >
+          <Printer className="w-3.5 h-3.5" /> {t('Print Preview')}
+        </button>
+      </div>
+
+      {/* Revenue */}
+      <div className="space-y-1.5">
+        <div className="font-semibold text-[#15803D] dark:text-[#4ADE80] uppercase tracking-wide text-[11px]">{t('Revenue')}</div>
+        {(pl.revenue || []).map((r: any) => (
+          <div key={r.code} className="flex justify-between px-2 py-1 rounded hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+            <span><span className="font-mono-num text-[#6B5E53] mr-2">{r.code}</span>{r.name}</span>
+            <span className="font-mono-num text-[#15803D] dark:text-[#4ADE80]">{formatETB(r.normal_balance === 'Credit' ? r.balance : -r.balance)}</span>
+          </div>
+        ))}
+        <div className="flex justify-between px-2 py-1.5 font-semibold border-t border-[#F1ECE4] dark:border-[#2A201A]">
+          <span>{t('Total Revenue')}</span>
+          <span className="font-mono-num text-[#15803D] dark:text-[#4ADE80]">{formatETB(pl.totalRevenue)}</span>
+        </div>
+      </div>
+
+      {/* COGS */}
+      <div className="space-y-1.5">
+        <div className="font-semibold text-[#B91C1C] dark:text-[#F87171] uppercase tracking-wide text-[11px]">{t('Cost of Goods Sold (Expense)')}</div>
+        {(pl.cogsExpenses || []).map((e: any) => (
+          <div key={e.code} className="flex justify-between px-2 py-1 rounded hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+            <span><span className="font-mono-num text-[#6B5E53] mr-2">{e.code}</span>{e.name}</span>
+            <span className="font-mono-num text-[#B91C1C] dark:text-[#F87171]">−{formatETB(e.balance)}</span>
+          </div>
+        ))}
+        <div className="flex justify-between px-2 py-1.5 font-semibold bg-[#FAF8F5] dark:bg-[#241C17] rounded">
+          <span>{t('Gross Profit')}</span>
+          <span className={`font-mono-num ${(pl.grossProfit ?? 0) >= 0 ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#B91C1C] dark:text-[#F87171]'}`}>
+            {formatETB(pl.grossProfit ?? (pl.totalRevenue - (pl.totalCogs || 0)))}
+          </span>
+        </div>
+      </div>
+
+      {/* Payroll Expense */}
+      <div className="space-y-1.5 bg-[#FEF2F2]/60 dark:bg-[#2B1414]/40 border border-[#FECACA] dark:border-[#7F1D1D] rounded-lg p-3">
+        <div className="font-semibold text-[#B91C1C] dark:text-[#FCA5A5] uppercase tracking-wide text-[11px]">
+          {t('Payroll Expense (Deducted From Profit)')}
+        </div>
+        {(pl.payrollExpenses || []).map((e: any) => (
+          <div key={e.code} className="flex justify-between py-0.5">
+            <span><span className="font-mono-num text-[#991B1B] dark:text-[#FCA5A5] mr-2">{e.code}</span>{e.name}</span>
+            <span className="font-mono-num font-semibold text-[#B91C1C] dark:text-[#F87171]">−{formatETB(e.balance)}</span>
+          </div>
+        ))}
+        <div className="flex justify-between pt-1.5 font-semibold border-t border-[#FECACA] dark:border-[#7F1D1D] text-[#B91C1C] dark:text-[#F87171]">
+          <span>{t('Total Payroll Expense')}</span>
+          <span className="font-mono-num">−{formatETB(pl.totalPayrollExpense || 0)}</span>
+        </div>
+      </div>
+
+      {/* Other Operating Expenses */}
+      <div className="space-y-1.5">
+        <div className="font-semibold text-[#B91C1C] dark:text-[#F87171] uppercase tracking-wide text-[11px]">{t('Other Operating Expenses')}</div>
+        {(pl.operatingExpenses || []).map((e: any) => (
+          <div key={e.code} className="flex justify-between px-2 py-1 rounded hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+            <span><span className="font-mono-num text-[#6B5E53] mr-2">{e.code}</span>{e.name}</span>
+            <span className="font-mono-num text-[#B91C1C] dark:text-[#F87171]">−{formatETB(e.balance)}</span>
+          </div>
+        ))}
+        <div className="flex justify-between px-2 py-1.5 font-semibold border-t border-[#F1ECE4] dark:border-[#2A201A] text-[#B91C1C] dark:text-[#F87171]">
+          <span>{t('Total Expenses')} (COGS + {t('Payroll Expense')} + {t('Operating')})</span>
+          <span className="font-mono-num">−{formatETB(pl.totalExpenses)}</span>
+        </div>
+      </div>
+
+      <div className={`border-t-2 border-[#E8E2D9] dark:border-[#332720] pt-3 flex justify-between text-base font-bold ${pl.netProfit >= 0 ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#B91C1C] dark:text-[#F87171]'}`}>
+        <span>{pl.netProfit >= 0 ? t('Net Profit') : t('Net Loss')}</span>
+        <span className="font-mono-num">{formatETB(pl.netProfit)}</span>
+      </div>
+    </div>
+  );
+}
+
+function renderBalanceSheetCard(
+  statements: any,
+  t: (s: string) => string,
+  onPrint: (focus: 'pl' | 'bs' | 'cf' | 'trial_balance' | 'payroll_exp') => void
+) {
+  const bs = statements.balanceSheet;
+  const pl = statements.profitAndLoss;
+  return (
+    <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-4 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8E2D9] dark:border-[#332720] pb-3">
+        <h3 className="text-sm font-semibold">{t('Balance Sheet Statement')}</h3>
+        <button type="button" onClick={() => onPrint('bs')} className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1.5 text-[#4A2C1D] dark:text-[#E5B966]">
+          <Printer className="w-3.5 h-3.5" /> {t('Print Preview')}
+        </button>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div className="space-y-1.5">
+          <div className="font-semibold text-[#4A2C1D] dark:text-[#E5B966] uppercase tracking-wide text-[11px]">{t('Assets')}</div>
+          {(bs.assets || []).map((a: any) => (
+            <div key={a.code} className="flex justify-between py-1 border-b border-[#F1ECE4]/60 dark:border-[#2A201A]/60">
+              <span><span className="font-mono-num text-[#6B5E53] mr-2">{a.code}</span>{a.name}</span>
+              <span className="font-mono-num">{formatETB(a.balance)}</span>
+            </div>
+          ))}
+          <div className="flex justify-between pt-2 font-bold text-sm">
+            <span>{t('Total Assets')}</span>
+            <span className="font-mono-num">{formatETB(bs.totalAssets)}</span>
+          </div>
+        </div>
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <div className="font-semibold text-[#4A2C1D] dark:text-[#E5B966] uppercase tracking-wide text-[11px]">{t('Liabilities')}</div>
+            {(bs.liabilities || []).map((l: any) => (
+              <div key={l.code} className="flex justify-between py-1 border-b border-[#F1ECE4]/60 dark:border-[#2A201A]/60">
+                <span><span className="font-mono-num text-[#6B5E53] mr-2">{l.code}</span>{l.name}</span>
+                <span className="font-mono-num">{formatETB(l.balance)}</span>
+              </div>
+            ))}
+            <div className="flex justify-between pt-1.5 font-semibold">
+              <span>{t('Total Liabilities')}</span>
+              <span className="font-mono-num">{formatETB(bs.totalLiabilities)}</span>
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <div className="font-semibold text-[#4A2C1D] dark:text-[#E5B966] uppercase tracking-wide text-[11px]">{t('Equity & Retained Earnings')}</div>
+            {(bs.equity || []).map((eq: any) => (
+              <div key={eq.code} className="flex justify-between py-1 border-b border-[#F1ECE4]/60 dark:border-[#2A201A]/60">
+                <span><span className="font-mono-num text-[#6B5E53] mr-2">{eq.code}</span>{eq.name}</span>
+                <span className="font-mono-num">{formatETB(eq.balance)}</span>
+              </div>
+            ))}
+            <div className="flex justify-between py-1 border-b border-[#F1ECE4]/60 dark:border-[#2A201A]/60">
+              <span>{t('Current Period Net Profit / (Loss)')}</span>
+              <span className={`font-mono-num ${pl.netProfit >= 0 ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#B91C1C] dark:text-[#F87171]'}`}>{formatETB(bs.retainedNetProfit ?? pl.netProfit)}</span>
+            </div>
+            <div className="flex justify-between pt-2 font-bold text-sm">
+              <span>{t('Total Liabilities + Equity')}</span>
+              <span className="font-mono-num">{formatETB(bs.totalLiabilitiesAndEquity ?? (bs.totalLiabilities + bs.totalEquity))}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function renderCashFlowCard(
+  statements: any,
+  t: (s: string) => string,
+  onPrint: (focus: 'pl' | 'bs' | 'cf' | 'trial_balance' | 'payroll_exp') => void
+) {
+  const cf = statements.cashFlow;
+  return (
+    <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-4 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8E2D9] dark:border-[#332720] pb-3">
+        <h3 className="text-sm font-semibold">{t('Cash Flow Statement')}</h3>
+        <button type="button" onClick={() => onPrint('cf')} className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1.5 text-[#4A2C1D] dark:text-[#E5B966]">
+          <Printer className="w-3.5 h-3.5" /> {t('Print Preview')}
+        </button>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="bg-[#F0FDF4] dark:bg-[#12261B] border border-[#BBF7D0] dark:border-[#166534] rounded-xl p-3">
+          <div className="text-[10px] uppercase text-[#166534] dark:text-[#86EFAC]">{t('Operating Inflows (Revenue)')}</div>
+          <div className="font-mono-num text-base font-bold text-[#15803D] dark:text-[#4ADE80] mt-1">{formatETB(cf.operatingInflows)}</div>
+        </div>
+        <div className="bg-[#FEF2F2] dark:bg-[#2B1414] border border-[#FECACA] dark:border-[#7F1D1D] rounded-xl p-3">
+          <div className="text-[10px] uppercase text-[#991B1B] dark:text-[#FCA5A5]">{t('Operating Outflows (Expenses & Payroll)')}</div>
+          <div className="font-mono-num text-base font-bold text-[#B91C1C] dark:text-[#F87171] mt-1">−{formatETB(cf.operatingOutflows)}</div>
+        </div>
+        <div className="bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3">
+          <div className="text-[10px] uppercase text-[#6B5E53] dark:text-[#B5A89B]">{t('Net Operating Cash Flow')}</div>
+          <div className={`font-mono-num text-base font-bold mt-1 ${cf.netOperatingCashFlow >= 0 ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#B91C1C] dark:text-[#F87171]'}`}>{formatETB(cf.netOperatingCashFlow)}</div>
+        </div>
+      </div>
+      <div className="space-y-1.5">
+        <div className="font-semibold text-[#4A2C1D] dark:text-[#E5B966] uppercase tracking-wide text-[11px]">{t('Liquid Cash & Bank Balances')}</div>
+        {(cf.cashAccounts || []).map((a: any) => (
+          <div key={a.code} className="flex justify-between py-1 border-b border-[#F1ECE4] dark:border-[#2A201A]">
+            <span><span className="font-mono-num text-[#6B5E53] mr-2">{a.code}</span>{a.name}</span>
+            <span className="font-mono-num font-medium">{formatETB(a.balance)}</span>
+          </div>
+        ))}
+        <div className="flex justify-between pt-2 font-bold text-sm">
+          <span>{t('Total Cash & Bank')}</span>
+          <span className="font-mono-num text-[#4A2C1D] dark:text-[#E5B966]">{formatETB(cf.cashAndBankTotal)}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function renderTrialBalanceCard(
+  statements: any,
+  t: (s: string) => string,
+  onPrint: (focus: 'pl' | 'bs' | 'cf' | 'trial_balance' | 'payroll_exp') => void
+) {
+  const tb = statements.trialBalance || { rows: [], totalDebit: 0, totalCredit: 0, balanced: true };
+  return (
+    <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#E8E2D9] dark:border-[#332720]">
+        <div>
+          <h3 className="text-sm font-semibold">{t('Trial Balance Report')}</h3>
+          <p className={`text-[11px] font-medium ${tb.balanced ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#B91C1C] dark:text-[#F87171]'}`}>
+            {tb.balanced ? t('Balanced — Total Debits Equal Total Credits') : t('Review Debit / Credit Difference')}
+          </p>
+        </div>
+        <button type="button" onClick={() => onPrint('trial_balance')} className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1.5 text-[#4A2C1D] dark:text-[#E5B966]">
+          <Printer className="w-3.5 h-3.5" /> {t('Print Preview')}
+        </button>
+      </div>
+      <table className="w-full text-xs">
+        <thead className="bg-[#F4EFE8] dark:bg-[#241C17]">
+          <tr>
+            <th className="text-left px-4 py-2.5">{t('Code')}</th>
+            <th className="text-left px-4 py-2.5">{t('Account')}</th>
+            <th className="text-left px-4 py-2.5">{t('Type')}</th>
+            <th className="text-right px-4 py-2.5">{t('Debit (DR)')}</th>
+            <th className="text-right px-4 py-2.5">{t('Credit (CR)')}</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+          {(tb.rows || []).map((r: any) => (
+            <tr key={r.code} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+              <td className="px-4 py-2 font-mono-num">{r.code}</td>
+              <td className="px-4 py-2 font-medium">{r.name}</td>
+              <td className={`px-4 py-2 ${r.account_type === 'Expense' ? 'text-[#B91C1C] dark:text-[#F87171]' : r.account_type === 'Revenue' ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#6B5E53] dark:text-[#B5A89B]'}`}>{r.account_type}</td>
+              <td className="px-4 py-2 text-right font-mono-num">{r.debit > 0 ? formatETB(r.debit) : '—'}</td>
+              <td className="px-4 py-2 text-right font-mono-num">{r.credit > 0 ? formatETB(r.credit) : '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot className="bg-[#FAF8F5] dark:bg-[#241C17] border-t-2 border-[#E8E2D9] dark:border-[#332720] font-bold">
+          <tr>
+            <td colSpan={3} className="px-4 py-2.5">{t('Total')}</td>
+            <td className="px-4 py-2.5 text-right font-mono-num">{formatETB(tb.totalDebit)}</td>
+            <td className="px-4 py-2.5 text-right font-mono-num">{formatETB(tb.totalCredit)}</td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+  );
+}
+
+function renderPayrollExpenseCard(
+  statements: any,
+  t: (s: string) => string,
+  onPrint: (focus: 'pl' | 'bs' | 'cf' | 'trial_balance' | 'payroll_exp') => void
+) {
+  const pe = statements.payrollExpenseSummary || { glPayrollExpense: 0, runs: [] };
+  return (
+    <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-4 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8E2D9] dark:border-[#332720] pb-3">
+        <div>
+          <h3 className="text-sm font-semibold text-[#B91C1C] dark:text-[#F87171]">{t('Payroll Expense Report (Company Cost)')}</h3>
+          <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+            {t('Monthly staff salaries and 11% employer pension are strictly recorded as an Expense — deducted from profit, never added as income.')}
+          </p>
+        </div>
+        <button type="button" onClick={() => onPrint('payroll_exp')} className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1.5 text-[#4A2C1D] dark:text-[#E5B966]">
+          <Printer className="w-3.5 h-3.5" /> {t('Print Preview')}
+        </button>
+      </div>
+      <div className="bg-[#FEF2F2] dark:bg-[#2B1414] border border-[#FECACA] dark:border-[#7F1D1D] rounded-xl p-4 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-[10px] uppercase tracking-wide text-[#991B1B] dark:text-[#FCA5A5]">{t('Posted GL Payroll Expense (Account 6000)')}</div>
+          <div className="text-xs text-[#6B5E53] dark:text-[#B5A89B] mt-0.5">{t('Includes gross salaries + 11% employer pension for approved payroll runs')}</div>
+        </div>
+        <div className="font-mono-num text-lg font-bold text-[#B91C1C] dark:text-[#F87171]">−{formatETB(pe.glPayrollExpense || 0)}</div>
+      </div>
+      <div className="overflow-x-auto border border-[#E8E2D9] dark:border-[#332720] rounded-xl">
+        <table className="w-full text-xs">
+          <thead className="bg-[#F4EFE8] dark:bg-[#241C17]">
+            <tr>
+              <th className="text-left px-3 py-2.5">{t('Payroll #')}</th>
+              <th className="text-left px-3 py-2.5">{t('Period')}</th>
+              <th className="text-left px-3 py-2.5">{t('Status')}</th>
+              <th className="text-right px-3 py-2.5">{t('Gross Salary')}</th>
+              <th className="text-right px-3 py-2.5">{t('Employer (11%)')}</th>
+              <th className="text-right px-3 py-2.5">{t('Total Expense (−)')}</th>
+              <th className="text-right px-3 py-2.5">{t('Net Paid')}</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+            {(pe.runs || []).length === 0 ? (
+              <tr><td colSpan={7} className="px-4 py-6 text-center text-[#6B5E53] dark:text-[#B5A89B]">{t('No payroll runs recorded yet.')}</td></tr>
+            ) : (
+              (pe.runs || []).map((r: any) => {
+                const cost = Number(r.total_company_cost || 0) > 0
+                  ? Number(r.total_company_cost)
+                  : Number(r.total_gross || 0) + Number(r.total_employer_pension || 0);
+                return (
+                  <tr key={r.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+                    <td className="px-3 py-2 font-mono-num font-semibold">{r.payroll_no}</td>
+                    <td className="px-3 py-2 font-mono-num">{r.period_month}</td>
+                    <td className="px-3 py-2">{r.status}</td>
+                    <td className="px-3 py-2 text-right font-mono-num">{formatETB(r.total_gross)}</td>
+                    <td className="px-3 py-2 text-right font-mono-num">{formatETB(r.total_employer_pension || 0)}</td>
+                    <td className="px-3 py-2 text-right font-mono-num font-semibold text-[#B91C1C] dark:text-[#F87171]">−{formatETB(cost)}</td>
+                    <td className="px-3 py-2 text-right font-mono-num text-[#15803D] dark:text-[#4ADE80]">{formatETB(r.total_net)}</td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
