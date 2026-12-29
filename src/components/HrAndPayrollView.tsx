@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import { Plus, Check, X, Printer, Upload, FileText, Download, Calendar, Pencil, Trash2, Building2, CreditCard } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Plus, Check, X, Printer, Upload, FileText, Download, Calendar, Pencil, Trash2, Building2, CreditCard, RefreshCw, Keyboard } from 'lucide-react';
 import { apiFetch } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import { formatETB, hasModuleAccess, type AuthUser } from '../types.ts';
 import { extractShopInfo, type ShopHeaderInfo } from '../utils/orderPdf.ts';
 import { downloadPayrollBankPdf } from '../utils/payrollPdf.ts';
 import type { PrintableReportConfig } from '../utils/reportPdf.ts';
+import { AMHARIC_KEY_FAMILIES, transliterateToAmharic } from '../utils/amharicInput.ts';
 import { ReportPrintModal } from './ReportPrintModal.tsx';
 import { StaffIdGeneratorSection } from './StaffIdGeneratorSection.tsx';
 
@@ -55,6 +56,7 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const emptyEmpForm = () => ({
+    empCode: '',
     fullName: '',
     fullNameAm: '',
     idNumber: '',
@@ -77,6 +79,15 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
   });
   const [showEmpModal, setShowEmpModal] = useState(false);
   const [editingEmp, setEditingEmp] = useState<any>(null);
+  const [confirmRemoveEmp, setConfirmRemoveEmp] = useState<any>(null);
+  const [empCodeManual, setEmpCodeManual] = useState(false);
+  const [empCodeLoading, setEmpCodeLoading] = useState(false);
+  const [empCodeMeta, setEmpCodeMeta] = useState<{ lastCode: string | null }>({ lastCode: null });
+  const [showAmKeyboard, setShowAmKeyboard] = useState(false);
+  const [amPhoneticOn, setAmPhoneticOn] = useState(true);
+  const [activeAmField, setActiveAmField] = useState<'fullNameAm' | 'positionAm'>('fullNameAm');
+  const [selectedAmFamily, setSelectedAmFamily] = useState(0);
+  const isComposingRef = useRef(false);
   const [empForm, setEmpForm] = useState(emptyEmpForm);
   const [empSaving, setEmpSaving] = useState(false);
   const [empSearch, setEmpSearch] = useState('');
@@ -147,15 +158,37 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
     load().catch((e) => setError(e.message));
   }, [mode, attDate]);
 
+  const fetchNextEmpCode = async () => {
+    setEmpCodeLoading(true);
+    try {
+      const res = await apiFetch<{ empCode: string; lastCode?: string | null }>('/api/employees/next-code');
+      if (res?.empCode) {
+        setEmpForm((prev) => ({ ...prev, empCode: res.empCode }));
+        setEmpCodeMeta({ lastCode: res.lastCode || null });
+      }
+    } catch {
+      // Server will auto-generate sequential code on submit if fetch fails
+    } finally {
+      setEmpCodeLoading(false);
+    }
+  };
+
   const openNewEmployeeModal = () => {
     setEditingEmp(null);
+    setEmpCodeManual(false);
+    setEmpCodeMeta({ lastCode: null });
     setEmpForm(emptyEmpForm());
+    setActiveAmField('fullNameAm');
     setShowEmpModal(true);
+    void fetchNextEmpCode();
   };
 
   const openEditEmployeeModal = (emp: any) => {
     setEditingEmp(emp);
+    setEmpCodeManual(true);
+    setEmpCodeMeta({ lastCode: null });
     setEmpForm({
+      empCode: emp.emp_code || '',
       fullName: emp.full_name || '',
       fullNameAm: emp.full_name_am || '',
       idNumber: emp.id_number || '',
@@ -176,7 +209,33 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
       cvDataUrl: emp.cv_data_url || '',
       cvFilename: emp.cv_filename || '',
     });
+    setActiveAmField('fullNameAm');
     setShowEmpModal(true);
+  };
+
+  const handleAmFieldChange = (field: 'fullNameAm' | 'positionAm', rawValue: string) => {
+    // Never interrupt native OS / mobile Amharic IME composition
+    if (isComposingRef.current || !showAmKeyboard || !amPhoneticOn) {
+      setEmpForm((prev) => ({ ...prev, [field]: rawValue }));
+      return;
+    }
+    const converted = transliterateToAmharic(rawValue);
+    setEmpForm((prev) => ({ ...prev, [field]: converted }));
+  };
+
+  const insertAmChar = (char: string) => {
+    setEmpForm((prev) => ({
+      ...prev,
+      [activeAmField]: `${prev[activeAmField]}${char}`,
+    }));
+  };
+
+  const backspaceAmChar = () => {
+    setEmpForm((prev) => {
+      const chars = Array.from(prev[activeAmField] || '');
+      chars.pop();
+      return { ...prev, [activeAmField]: chars.join('') };
+    });
   };
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -214,17 +273,40 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
   const handleHire = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(''); setOkMsg('');
+
+    const nameEn = empForm.fullName.trim();
+    const nameAm = empForm.fullNameAm.trim();
+    const posEn = empForm.position.trim();
+    const posAm = empForm.positionAm.trim();
+    if (!nameEn && !nameAm) {
+      setError(t('Please enter the employee full name (English or Amharic).'));
+      return;
+    }
+    if (!posEn && !posAm) {
+      setError(t('Please enter the employee position (English or Amharic).'));
+      return;
+    }
+
     setEmpSaving(true);
     try {
+      const payload = {
+        ...empForm,
+        fullName: nameEn || nameAm,
+        fullNameAm: nameAm,
+        position: posEn || posAm,
+        positionAm: posAm,
+        autoEmpCode: !editingEmp && (!empCodeManual || !empForm.empCode.trim()),
+        empCode: editingEmp || empCodeManual ? empForm.empCode.trim().toUpperCase() || undefined : undefined,
+      };
       if (editingEmp) {
         await apiFetch(`/api/employees/${editingEmp.id}`, {
           method: 'PUT',
-          body: JSON.stringify(empForm),
+          body: JSON.stringify(payload),
         });
-        setOkMsg(`Updated employee profile for ${empForm.fullName}.`);
+        setOkMsg(`Updated employee profile for ${payload.fullName}.`);
       } else {
-        await apiFetch('/api/employees', { method: 'POST', body: JSON.stringify(empForm) });
-        setOkMsg(`Employee ${empForm.fullName} added to directory.`);
+        const created = await apiFetch<any>('/api/employees', { method: 'POST', body: JSON.stringify(payload) });
+        setOkMsg(`Employee ${payload.fullName} added (${created?.emp_code || empForm.empCode}).`);
       }
       setShowEmpModal(false);
       setEditingEmp(null);
@@ -233,6 +315,22 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
       setError(e.message);
     } finally {
       setEmpSaving(false);
+    }
+  };
+
+  const handleRemoveEmployee = async () => {
+    if (!confirmRemoveEmp) return;
+    setError(''); setOkMsg('');
+    try {
+      const res = await apiFetch<{ ok: boolean; message: string }>(`/api/employees/${confirmRemoveEmp.id}`, {
+        method: 'DELETE',
+      });
+      setOkMsg(res.message || `${confirmRemoveEmp.full_name} removed from employee list.`);
+      setConfirmRemoveEmp(null);
+      await load();
+    } catch (err: any) {
+      setError(err.message);
+      setConfirmRemoveEmp(null);
     }
   };
 
@@ -723,10 +821,22 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                                 {initials}
                               </div>
                             )}
-                            <div>
-                              <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">
-                                {displayEmpName(e)}
-                                {secName && <span className="ml-1.5 text-[11px] font-normal text-[#6B5E53] dark:text-[#B5A89B]">· {secName}</span>}
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="font-medium text-[#1F1713] dark:text-[#F5EFE6]">
+                                  {displayEmpName(e)}
+                                  {secName && <span className="ml-1.5 text-[11px] font-normal text-[#6B5E53] dark:text-[#B5A89B]">· {secName}</span>}
+                                </span>
+                                {hasModuleAccess(user, 'employees', 'edit') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditEmployeeModal(e)}
+                                    aria-label={`Edit ${e.full_name}`}
+                                    className="sm:hidden px-1.5 py-0.5 text-[10px] font-medium bg-[#FAF8F5] dark:bg-[#241C17] border border-[#B47B2B]/60 text-[#4A2C1D] dark:text-[#E5B966] rounded inline-flex items-center gap-0.5 shrink-0"
+                                  >
+                                    <Pencil className="w-2.5 h-2.5" /> {t('Edit')}
+                                  </button>
+                                )}
                               </div>
                               <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] font-mono-num">
                                 {e.emp_code} · ID: {e.id_number || '—'} · {e.phone}
@@ -810,10 +920,21 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                               <button
                                 type="button"
                                 onClick={() => openEditEmployeeModal(e)}
-                                title="Edit employee, photo & CV"
-                                className="px-2 py-1 text-[11px] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded inline-flex items-center gap-1"
+                                title={t('Edit employee, photo & CV')}
+                                className="px-2.5 py-1 text-[11px] font-medium bg-[#4A2C1D] hover:bg-[#3A2216] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded inline-flex items-center gap-1"
                               >
                                 <Pencil className="w-3 h-3" /> {t('Edit')}
+                              </button>
+                            )}
+                            {hasModuleAccess(user, 'employees', 'delete') && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRemoveEmp(e)}
+                                title={t('Remove employee')}
+                                aria-label={`Remove ${e.full_name}`}
+                                className="p-1.5 text-[#B91C1C] dark:text-[#FCA5A5] border border-[#FECACA] dark:border-[#7F1D1D] bg-[#FEF2F2] dark:bg-[#2B1414] hover:bg-[#FEE2E2] rounded inline-flex items-center justify-center"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             )}
                           </div>
@@ -826,19 +947,193 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
           </div>
 
           {showEmpModal && (
-            <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-              <form onSubmit={handleHire} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-lg space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-2 sm:p-4">
+              <form onSubmit={handleHire} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-4 sm:p-6 w-full max-w-lg space-y-4 max-h-[92vh] overflow-y-auto overflow-x-hidden">
                 <div className="flex items-center justify-between border-b border-[#F1ECE4] dark:border-[#2A201A] pb-3">
                   <div>
                     <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
-                      {editingEmp ? `${t('Edit')} · ${editingEmp.emp_code}` : t('New Employee')}
+                      {editingEmp ? `${t('Edit Employee')} · ${editingEmp.emp_code}` : t('New Employee')}
                     </h3>
-                    <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">Upload staff photo, attach CV document, and record hiring date</p>
+                    <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                      {t('Auto employee number, Amharic/English keyboard support, photo & CV upload')}
+                    </p>
                   </div>
                   <button type="button" onClick={() => setShowEmpModal(false)} className="p-1 text-[#6B5E53] dark:text-[#B5A89B] hover:text-[#1F1713] dark:hover:text-[#F5EFE6]">
                     <X className="w-4 h-4" />
                   </button>
                 </div>
+
+                {/* Employee Number (Auto-generated) & Amharic Keyboard toggle */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-xl">
+                  <div className="min-w-0">
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <label className="text-[11px] font-medium text-[#4A2C1D] dark:text-[#E5B966]">
+                        {t('Employee Number')} {!editingEmp && !empCodeManual && <span className="text-[#B47B2B]">({t('Auto')})</span>}
+                      </label>
+                      {!editingEmp && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (empCodeManual) {
+                              setEmpCodeManual(false);
+                              void fetchNextEmpCode();
+                            } else {
+                              setEmpCodeManual(true);
+                            }
+                          }}
+                          className="text-[10px] font-medium text-[#B47B2B] dark:text-[#E5B966] hover:underline"
+                        >
+                          {empCodeManual ? t('Use Auto') : t('Custom')}
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <input
+                        readOnly={!editingEmp && !empCodeManual}
+                        placeholder={empCodeLoading ? t('Generating...') : 'EMP-079'}
+                        value={empForm.empCode}
+                        onChange={(e) => setEmpForm({ ...empForm, empCode: e.target.value.toUpperCase() })}
+                        className={`w-full min-w-0 px-3 py-2 text-xs font-mono-num font-semibold border border-[#E8E2D9] dark:border-[#332720] rounded-lg ${
+                          !editingEmp && !empCodeManual
+                            ? 'bg-[#F4EFE8] dark:bg-[#140F0D] text-[#4A2C1D] dark:text-[#E5B966]'
+                            : 'bg-white dark:bg-[#140F0D] text-[#1F1713] dark:text-[#F5EFE6]'
+                        }`}
+                      />
+                      {!editingEmp && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEmpCodeManual(false);
+                            void fetchNextEmpCode();
+                          }}
+                          title={t('Generate next employee number')}
+                          aria-label={t('Generate next employee number')}
+                          className="px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg shrink-0 inline-flex items-center justify-center"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${empCodeLoading ? 'animate-spin' : ''}`} />
+                        </button>
+                      )}
+                    </div>
+                    {!editingEmp && !empCodeManual && empForm.empCode && (
+                      <p className="text-[10px] text-[#6B5E53] dark:text-[#B5A89B] mt-1 font-mono-num">
+                        {empCodeMeta.lastCode
+                          ? `${t('Next after last code')} ${empCodeMeta.lastCode}`
+                          : t('First code in this series')}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex flex-col justify-center">
+                    <div className="text-[11px] font-medium text-[#4A2C1D] dark:text-[#E5B966] mb-1">
+                      {t('Amharic Keyboard')} (አማርኛ)
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowAmKeyboard((v) => !v)}
+                      className={`px-3 py-2 text-xs font-medium rounded-lg border inline-flex items-center justify-center gap-1.5 transition-colors ${
+                        showAmKeyboard
+                          ? 'bg-[#B47B2B] text-white border-[#B47B2B]'
+                          : 'bg-white dark:bg-[#140F0D] border-[#E8E2D9] dark:border-[#332720] text-[#1F1713] dark:text-[#F5EFE6] hover:border-[#B47B2B]'
+                      }`}
+                    >
+                      <Keyboard className="w-3.5 h-3.5" />
+                      {showAmKeyboard ? t('Hide Amharic Keyboard') : t('Open Amharic Keyboard')}
+                    </button>
+                    <p className="text-[10px] text-[#6B5E53] dark:text-[#B5A89B] mt-1">
+                      {t('Works with phone/PC Amharic keyboard or built-in keys')}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Built-in Amharic Keyboard Pad */}
+                {showAmKeyboard && (
+                  <div className="p-3 bg-[#FAF8F5] dark:bg-[#241C17] border border-[#B47B2B]/50 rounded-xl space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[#6B5E53] dark:text-[#B5A89B]">{t('Typing into')}:</span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveAmField('fullNameAm')}
+                          className={`px-2 py-0.5 rounded border text-[10px] font-medium ${
+                            activeAmField === 'fullNameAm'
+                              ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white border-[#4A2C1D] dark:border-[#B47B2B]'
+                              : 'bg-white dark:bg-[#140F0D] border-[#E8E2D9] dark:border-[#332720]'
+                          }`}
+                        >
+                          {t('Amharic Full Name')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveAmField('positionAm')}
+                          className={`px-2 py-0.5 rounded border text-[10px] font-medium ${
+                            activeAmField === 'positionAm'
+                              ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white border-[#4A2C1D] dark:border-[#B47B2B]'
+                              : 'bg-white dark:bg-[#140F0D] border-[#E8E2D9] dark:border-[#332720]'
+                          }`}
+                        >
+                          {t('Amharic Position')}
+                        </button>
+                      </div>
+                      <label className="inline-flex items-center gap-1 text-[10px] text-[#6B5E53] dark:text-[#B5A89B] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={amPhoneticOn}
+                          onChange={(e) => setAmPhoneticOn(e.target.checked)}
+                          className="accent-[#B47B2B]"
+                        />
+                        {t('Auto-convert English (abebe → አበበ)')}
+                      </label>
+                    </div>
+
+                    {/* Selected consonant family 7-vowel order strip */}
+                    <div className="grid grid-cols-7 gap-1">
+                      {AMHARIC_KEY_FAMILIES[selectedAmFamily].map((ch) => (
+                        <button
+                          key={ch}
+                          type="button"
+                          onClick={() => insertAmChar(ch)}
+                          className="py-2 text-sm font-medium bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg hover:opacity-90 active:scale-95 transition-transform"
+                        >
+                          {ch}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Base consonant picker */}
+                    <div className="grid grid-cols-7 sm:grid-cols-9 gap-1">
+                      {AMHARIC_KEY_FAMILIES.map((family, idx) => (
+                        <button
+                          key={family[0]}
+                          type="button"
+                          onClick={() => setSelectedAmFamily(idx)}
+                          className={`py-1.5 text-xs rounded border transition-colors ${
+                            selectedAmFamily === idx
+                              ? 'bg-[#B47B2B]/20 border-[#B47B2B] text-[#4A2C1D] dark:text-[#E5B966] font-bold'
+                              : 'bg-white dark:bg-[#140F0D] border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B]'
+                          }`}
+                        >
+                          {family[0]}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => insertAmChar(' ')}
+                        className="flex-1 py-1.5 text-[11px] bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg hover:border-[#B47B2B]"
+                      >
+                        {t('Space')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={backspaceAmChar}
+                        className="px-4 py-1.5 text-[11px] bg-[#FEF2F2] dark:bg-[#2B1414] border border-[#FECACA] dark:border-[#7F1D1D] text-[#B91C1C] dark:text-[#FCA5A5] rounded-lg"
+                      >
+                        ⌫ {t('Delete')}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Photo Upload */}
                 <div className="flex items-center gap-4 bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3">
@@ -875,77 +1170,115 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Full Name')}</label>
+                  <div className="min-w-0">
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Full Name')} ({t('English or Amharic')})</label>
                     <input
-                      required
+                      lang="am"
+                      spellCheck={false}
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      inputMode="text"
                       placeholder={t('Full Name')}
                       value={empForm.fullName}
                       onChange={(e) => setEmpForm({ ...empForm, fullName: e.target.value })}
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+                      className="w-full min-w-0 px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
                     />
                   </div>
-                  <div>
-                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Amharic Full Name')}</label>
+                  <div className="min-w-0">
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Amharic Full Name')} (አማርኛ)</label>
                     <input
+                      lang="am"
+                      spellCheck={false}
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      inputMode="text"
                       placeholder="ሙሉ ስም በአማርኛ"
                       value={empForm.fullNameAm}
-                      onChange={(e) => setEmpForm({ ...empForm, fullNameAm: e.target.value })}
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+                      onFocus={() => setActiveAmField('fullNameAm')}
+                      onCompositionStart={() => { isComposingRef.current = true; }}
+                      onCompositionEnd={(e) => {
+                        isComposingRef.current = false;
+                        setEmpForm((prev) => ({ ...prev, fullNameAm: (e.target as HTMLInputElement).value }));
+                      }}
+                      onChange={(e) => handleAmFieldChange('fullNameAm', e.target.value)}
+                      className={`w-full min-w-0 px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border rounded-lg text-[#1F1713] dark:text-[#F5EFE6] ${
+                        showAmKeyboard && activeAmField === 'fullNameAm'
+                          ? 'border-[#B47B2B] ring-1 ring-[#B47B2B]/40'
+                          : 'border-[#E8E2D9] dark:border-[#332720]'
+                      }`}
                     />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('ID Number')} (National / Staff ID)</label>
                     <input
                       placeholder="e.g. ETH-ID-104821"
                       value={empForm.idNumber}
                       onChange={(e) => setEmpForm({ ...empForm, idNumber: e.target.value })}
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]"
+                      className="w-full min-w-0 px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]"
                     />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Phone Number')}</label>
                     <input
                       required
                       placeholder="+251 9..."
                       value={empForm.phone}
                       onChange={(e) => setEmpForm({ ...empForm, phone: e.target.value })}
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+                      className="w-full min-w-0 px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
                     />
                   </div>
-                  <div>
-                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">Email (Optional)</label>
+                  <div className="min-w-0">
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Email (optional)')}</label>
                     <input
                       type="email"
                       placeholder="staff@fikirbakery.com"
                       value={empForm.email}
                       onChange={(e) => setEmpForm({ ...empForm, email: e.target.value })}
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+                      className="w-full min-w-0 px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
                     />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Position / Role')}</label>
                     <input
-                      required
+                      lang="am"
+                      spellCheck={false}
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      inputMode="text"
                       placeholder="Position"
                       value={empForm.position}
                       onChange={(e) => setEmpForm({ ...empForm, position: e.target.value })}
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+                      className="w-full min-w-0 px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
                     />
                   </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Amharic Position')}</label>
+                  <div className="sm:col-span-2 min-w-0">
+                    <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Amharic Position')} (አማርኛ)</label>
                     <input
+                      lang="am"
+                      spellCheck={false}
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      inputMode="text"
                       placeholder="የሥራ ድርሻ በአማርኛ"
                       value={empForm.positionAm}
-                      onChange={(e) => setEmpForm({ ...empForm, positionAm: e.target.value })}
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
+                      onFocus={() => setActiveAmField('positionAm')}
+                      onCompositionStart={() => { isComposingRef.current = true; }}
+                      onCompositionEnd={(e) => {
+                        isComposingRef.current = false;
+                        setEmpForm((prev) => ({ ...prev, positionAm: (e.target as HTMLInputElement).value }));
+                      }}
+                      onChange={(e) => handleAmFieldChange('positionAm', e.target.value)}
+                      className={`w-full min-w-0 px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border rounded-lg text-[#1F1713] dark:text-[#F5EFE6] ${
+                        showAmKeyboard && activeAmField === 'positionAm'
+                          ? 'border-[#B47B2B] ring-1 ring-[#B47B2B]/40'
+                          : 'border-[#E8E2D9] dark:border-[#332720]'
+                      }`}
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
+                  <div className="min-w-0">
                     <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Department')}</label>
                     <select value={empForm.departmentId} onChange={(e) => setEmpForm({ ...empForm, departmentId: e.target.value })} className="w-full px-3 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
                       {departments.map((d) => <option key={d.id} value={d.id}>{displayDept(d.name, d.name_am)}</option>)}
@@ -1043,6 +1376,25 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
                   </button>
                 </div>
               </form>
+            </div>
+          )}
+
+          {confirmRemoveEmp && (
+            <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+              <div className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-sm space-y-3">
+                <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Remove Employee?')}</h3>
+                <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+                  {t('Are you sure you want to remove')} <strong>{displayEmpName(confirmRemoveEmp)}</strong> ({confirmRemoveEmp.emp_code}) {t('from the employee list? Past payroll and attendance history will stay preserved.')}
+                </p>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button type="button" onClick={() => setConfirmRemoveEmp(null)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                    {t('Cancel')}
+                  </button>
+                  <button type="button" onClick={handleRemoveEmployee} className="px-4 py-2 text-xs font-medium bg-[#B91C1C] hover:bg-[#991B1B] text-white rounded-lg inline-flex items-center gap-1.5">
+                    <Trash2 className="w-3.5 h-3.5" /> {t('Remove')}
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 

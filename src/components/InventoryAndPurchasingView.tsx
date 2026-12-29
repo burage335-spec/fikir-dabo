@@ -23,10 +23,12 @@ export function InventoryAndPurchasingView({
   mode,
   user,
   onNavigate,
+  embedded = false,
 }: {
   mode: Mode;
   user: AuthUser;
   onNavigate?: (page: PageId) => void;
+  embedded?: boolean;
 }) {
   const { t } = usePreferences();
   const [inventory, setInventory] = useState<any[]>([]);
@@ -49,6 +51,8 @@ export function InventoryAndPurchasingView({
 
   // Form states
   const [whFilter, setWhFilter] = useState('all');
+  const [invItemFilter, setInvItemFilter] = useState('all');
+  const [invTypeFilter, setInvTypeFilter] = useState<'all' | 'Raw Material' | 'Packaging' | 'Consumables'>('all');
   const [inventoryTab, setInventoryTab] = useState<'batches' | 'counts'>('batches');
   const [showWhModal, setShowWhModal] = useState(false);
   const [whForm, setWhForm] = useState({ branchId: '1', code: '', name: '', type: 'Retail & Finished' });
@@ -130,9 +134,12 @@ export function InventoryAndPurchasingView({
     }
 
     if (mode === 'inventory') {
-      const [inv, mov] = await Promise.all([apiFetch(`/api/inventory?warehouseId=${whFilter}`), apiFetch('/api/inventory/movements')]);
-      setInventory(inv);
-      setMovements(mov);
+      const [inv, mov] = await Promise.all([
+        apiFetch(`/api/inventory?warehouseId=${whFilter}&materialsOnly=1`),
+        apiFetch('/api/inventory/movements'),
+      ]);
+      setInventory(Array.isArray(inv) ? inv : []);
+      setMovements(Array.isArray(mov) ? mov : []);
     } else if (mode === 'stock_transfers') {
       setTransfers(await apiFetch('/api/transfers'));
     } else if (mode === 'stock_adjustments') {
@@ -532,7 +539,20 @@ export function InventoryAndPurchasingView({
   ];
   const orderHubTabs = allOrderHubTabs.filter((tab) => hasModuleAccess(user, tab.id, 'view'));
 
-  const showOrderHub = ['inventory', 'purchasing', 'stock_receiving', 'stock_issuing'].includes(mode) && onNavigate && orderHubTabs.length > 1;
+  const showOrderHub = !embedded && ['inventory', 'purchasing', 'stock_receiving', 'stock_issuing'].includes(mode) && onNavigate && orderHubTabs.length > 1;
+
+  // Materials-only list (Raw Material, Packaging, Consumables) sorted alphabetically A→Z
+  const materialProducts = [...products]
+    .filter((p) => p.product_type === 'Raw Material' || p.product_type === 'Packaging' || p.product_type === 'Consumables')
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  const sortedProductsAlpha = [...products].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  const dropdownMaterials = materialProducts.length > 0 ? materialProducts : sortedProductsAlpha;
+  const visibleInventory = inventory.filter((i) => {
+    if (i.product_type === 'Finished Good') return false;
+    if (invTypeFilter !== 'all' && i.product_type !== invTypeFilter) return false;
+    if (invItemFilter !== 'all' && String(i.product_id) !== invItemFilter) return false;
+    return true;
+  });
 
   return (
     <>
@@ -673,16 +693,31 @@ export function InventoryAndPurchasingView({
                 user={user}
                 warehouses={warehouses}
                 settings={settings}
+                materialsOnly={true}
                 onStockChanged={load}
               />
             ) : (
             <>
             <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
               <div>
-                <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Inventory Batches & Expiry Control (FIFO)')}</h2>
-                <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">{t('Live batch quantities, expiry dates, and weighted valuation across warehouses')}</p>
+                <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Raw Material, Packaging & Consumables Inventory')}</h2>
+                <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">{t('Finished goods are managed separately under Products. Items below are listed alphabetically.')}</p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <select value={invTypeFilter} onChange={(e) => { setInvTypeFilter(e.target.value as any); setInvItemFilter('all'); }} className="px-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
+                  <option value="all">{t('All Materials (Raw, Packaging, Consumables)')}</option>
+                  <option value="Consumables">{t('Consumables')}</option>
+                  <option value="Packaging">{t('Packaging')}</option>
+                  <option value="Raw Material">{t('Raw Material')}</option>
+                </select>
+                <select value={invItemFilter} onChange={(e) => setInvItemFilter(e.target.value)} className="px-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6] max-w-[230px]">
+                  <option value="all">{t('All Items (A–Z)')}</option>
+                  {dropdownMaterials
+                    .filter((p) => invTypeFilter === 'all' || p.product_type === invTypeFilter)
+                    .map((p) => (
+                      <option key={p.id} value={String(p.id)}>{t(p.name)} ({p.product_type})</option>
+                    ))}
+                </select>
                 <select value={whFilter} onChange={(e) => setWhFilter(e.target.value)} className="px-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
                   <option value="all">{t('All Warehouses')}</option>
                   {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
@@ -776,10 +811,17 @@ export function InventoryAndPurchasingView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
-                  {inventory.map((i) => (
+                  {visibleInventory.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-8 text-center text-[#6B5E53] dark:text-[#B5A89B]">
+                        {t('No raw material, packaging, or consumable batches match the selected filter.')}
+                      </td>
+                    </tr>
+                  ) : visibleInventory.map((i) => (
                     <tr key={i.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
                       <td className="px-4 py-2.5 font-medium text-[#1F1713] dark:text-[#F5EFE6]">
                         {t(i.product_name)} <span className="text-[#6B5E53] dark:text-[#B5A89B] font-mono-num">({i.product_code})</span>
+                        <div className="text-[10px] text-[#6B5E53] dark:text-[#B5A89B]">{t(i.product_type)}</div>
                       </td>
                       <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{i.warehouse_name}</td>
                       <td className="px-4 py-2.5 font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{i.batch_number}</td>
@@ -832,7 +874,7 @@ export function InventoryAndPurchasingView({
               <div>
                 <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Product')}</label>
                 <select value={trForm.productId} onChange={(e) => setTrForm({ ...trForm, productId: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                  {products.map((p) => <option key={p.id} value={p.id}>{t(p.name)}</option>)}
+                  {dropdownMaterials.map((p) => <option key={p.id} value={p.id}>{t(p.name)} ({p.product_type})</option>)}
                 </select>
               </div>
               <div>
@@ -892,7 +934,7 @@ export function InventoryAndPurchasingView({
               <div>
                 <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Product')}</label>
                 <select value={adjForm.productId} onChange={(e) => setAdjForm({ ...adjForm, productId: e.target.value })} className="w-full px-2.5 py-2 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]">
-                  {products.map((p) => <option key={p.id} value={p.id}>{t(p.name)}</option>)}
+                  {dropdownMaterials.map((p) => <option key={p.id} value={p.id}>{t(p.name)} ({p.product_type})</option>)}
                 </select>
               </div>
               <div>
@@ -1011,7 +1053,7 @@ export function InventoryAndPurchasingView({
                         }}
                         className="col-span-5 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
                       >
-                        {products.map((p) => <option key={p.id} value={p.id}>{t(p.name)} ({p.unit})</option>)}
+                        {dropdownMaterials.map((p) => <option key={p.id} value={p.id}>{t(p.name)} ({p.unit})</option>)}
                       </select>
                       <input type="number" step="0.1" min="0.1" aria-label="Order Qty" placeholder={t('Qty')} value={line.qtyOrdered} onChange={(e) => updatePoLine(idx, { qtyOrdered: e.target.value })} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
                       <input type="number" step="0.01" aria-label="Unit Cost" placeholder={t('Unit Cost')} value={line.unitCost} onChange={(e) => updatePoLine(idx, { unitCost: e.target.value })} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
@@ -1129,7 +1171,7 @@ export function InventoryAndPurchasingView({
                             }}
                             className="col-span-5 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
                           >
-                            {products.map((p) => <option key={p.id} value={p.id}>{t(p.name)} ({p.unit})</option>)}
+                            {dropdownMaterials.map((p) => <option key={p.id} value={p.id}>{t(p.name)} ({p.unit})</option>)}
                           </select>
                           <input type="number" step="0.1" min="0.1" aria-label="Received Qty" placeholder={t('Qty')} value={line.qtyReceived} onChange={(e) => setDirectGrnItems(directGrnItems.map((x, i) => i === idx ? { ...x, qtyReceived: e.target.value } : x))} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
                           <input type="number" step="0.01" aria-label="Unit Cost" placeholder={t('Unit Cost')} value={line.unitCost} onChange={(e) => setDirectGrnItems(directGrnItems.map((x, i) => i === idx ? { ...x, unitCost: e.target.value } : x))} className="col-span-2 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num text-[#1F1713] dark:text-[#F5EFE6]" />
@@ -1374,7 +1416,7 @@ export function InventoryAndPurchasingView({
                           onChange={(e) => setIssItems(issItems.map((x, i) => i === idx ? { ...x, productId: e.target.value } : x))}
                           className="col-span-6 px-2.5 py-1.5 text-xs bg-white dark:bg-[#140F0D] border border-[#E8E2D9] dark:border-[#332720] rounded-lg text-[#1F1713] dark:text-[#F5EFE6]"
                         >
-                          {products.map((p) => (
+                          {dropdownMaterials.map((p) => (
                             <option key={p.id} value={p.id}>
                               {t(p.name)} ({p.unit}) — Avail: {getAvailableStockForWh(issForm.warehouseId, String(p.id))}
                             </option>

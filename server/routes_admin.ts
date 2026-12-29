@@ -42,43 +42,117 @@ adminRouter.get('/departments', requireAuth, (_req, res) => {
   res.json(db.prepare('SELECT * FROM departments ORDER BY id ASC').all());
 });
 
-adminRouter.get('/employees', requireAuth, requirePermission('employees', 'view'), (_req, res) => {
+function generateNextEmployeeCodeDetails(): { empCode: string; lastCode: string | null } {
+  const rows = db.prepare("SELECT emp_code FROM employees WHERE UPPER(emp_code) LIKE 'EMP-%'").all() as Array<{ emp_code: string }>;
+  const pattern = /^EMP-(\d+)$/i;
+  let maxNum = 0;
+  let padWidth = 3;
+  let lastCode: string | null = null;
+  for (const row of rows) {
+    const trimmed = String(row.emp_code || '').trim();
+    const m = trimmed.match(pattern);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxNum) {
+        maxNum = n;
+        padWidth = Math.max(3, m[1].length);
+        lastCode = `EMP-${m[1]}`;
+      }
+    }
+  }
+  const checkStmt = db.prepare('SELECT id FROM employees WHERE UPPER(emp_code) = UPPER(?)');
+  let candidateNum = maxNum + 1;
+  while (true) {
+    const candidate = `EMP-${String(candidateNum).padStart(padWidth, '0')}`;
+    if (!checkStmt.get(candidate)) {
+      return { empCode: candidate, lastCode };
+    }
+    candidateNum += 1;
+  }
+}
+
+adminRouter.get('/employees/next-code', requireAuth, requirePermission('employees', 'view'), (_req, res) => {
+  res.json(generateNextEmployeeCodeDetails());
+});
+
+adminRouter.get('/employees', requireAuth, requirePermission('employees', 'view'), (req, res) => {
+  const includeInactive = req.query.includeInactive === '1' || req.query.includeInactive === 'true';
+  const whereClause = includeInactive ? '' : "WHERE e.status = 'Active'";
   res.json(db.prepare(`
     SELECT e.*, d.name as department_name, d.name_am as department_name_am, b.name as branch_name,
            (SELECT COUNT(*) FROM leave_requests lr WHERE lr.employee_id = e.id AND lr.status = 'Pending') as pending_leaves
     FROM employees e
     JOIN departments d ON d.id = e.department_id
     JOIN branches b ON b.id = e.branch_id
+    ${whereClause}
     ORDER BY e.id ASC
   `).all());
 });
 
 adminRouter.post('/employees', requireAuth, requirePermission('employees', 'create'), (req, res) => {
-  const { fullName, fullNameAm, idNumber, phone, email, address, emergencyContact, departmentId, branchId, position, positionAm, hireDate, contractType, basicSalary, housingAllowance, transportAllowance, bankName, bankAccountNumber, photoUrl, cvDataUrl, cvFilename } = req.body || {};
-  if (!fullName || !phone || !departmentId || !branchId || !position) {
-    res.status(400).json({ error: 'Full name, phone, department, branch, and position are required.' });
+  const { empCode: rawEmpCode, autoEmpCode, fullName, fullNameAm, idNumber, phone, email, address, emergencyContact, departmentId, branchId, position, positionAm, hireDate, contractType, basicSalary, housingAllowance, transportAllowance, bankName, bankAccountNumber, photoUrl, cvDataUrl, cvFilename } = req.body || {};
+  const cleanNameEn = String(fullName || '').trim();
+  const cleanNameAm = String(fullNameAm || '').trim();
+  const cleanPosEn = String(position || '').trim();
+  const cleanPosAm = String(positionAm || '').trim();
+
+  const resolvedFullName = cleanNameEn || cleanNameAm;
+  const resolvedPosition = cleanPosEn || cleanPosAm;
+
+  if (!resolvedFullName || !phone || !String(phone).trim() || !departmentId || !branchId || !resolvedPosition) {
+    res.status(400).json({ error: 'Full name (English or Amharic), phone, department, branch, and position are required.' });
     return;
   }
-  const empCode = `EMP-${String(Math.floor(100 + Math.random() * 899))}`;
-  const r = db.prepare(`
-    INSERT INTO employees (emp_code, id_number, full_name, full_name_am, phone, email, address, emergency_contact, department_id, branch_id, position, position_am, hire_date, contract_type, basic_salary, housing_allowance, transport_allowance, bank_name, bank_account_number, photo_url, cv_data_url, cv_filename)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    empCode, idNumber ? String(idNumber).trim() : null, fullName.trim(), fullNameAm ? String(fullNameAm).trim() : null, phone.trim(), email || null, address || null, emergencyContact || null,
-    Number(departmentId), Number(branchId), position.trim(), positionAm ? String(positionAm).trim() : null, hireDate || new Date().toISOString().slice(0, 10),
-    contractType || 'Permanent', Number(basicSalary || 0), Number(housingAllowance || 0), Number(transportAllowance || 0),
-    bankName ? String(bankName).trim() : null, bankAccountNumber ? String(bankAccountNumber).trim() : null,
-    photoUrl || null, cvDataUrl || null, cvFilename || null
-  );
-  logAudit(req.authUser!, 'HR', 'Hired Employee', 'Employee', empCode, `${fullName} - ${position}`);
-  res.json(db.prepare(`
-    SELECT e.*, d.name as department_name, d.name_am as department_name_am, b.name as branch_name,
-           (SELECT COUNT(*) FROM leave_requests lr WHERE lr.employee_id = e.id AND lr.status = 'Pending') as pending_leaves
-    FROM employees e
-    JOIN departments d ON d.id = e.department_id
-    JOIN branches b ON b.id = e.branch_id
-    WHERE e.id = ?
-  `).get(Number(r.lastInsertRowid)));
+
+  const useAutoCode = autoEmpCode === true || !rawEmpCode || !String(rawEmpCode).trim();
+  db.exec('BEGIN');
+  try {
+    const empCode = useAutoCode
+      ? generateNextEmployeeCodeDetails().empCode
+      : String(rawEmpCode).trim().toUpperCase();
+
+    const dup = db.prepare('SELECT id FROM employees WHERE UPPER(emp_code) = UPPER(?)').get(empCode);
+    if (dup) {
+      db.exec('ROLLBACK');
+      res.status(400).json({ error: `Employee number ${empCode} is already in use.` });
+      return;
+    }
+
+    const r = db.prepare(`
+      INSERT INTO employees (emp_code, id_number, full_name, full_name_am, phone, email, address, emergency_contact, department_id, branch_id, position, position_am, hire_date, contract_type, basic_salary, housing_allowance, transport_allowance, bank_name, bank_account_number, photo_url, cv_data_url, cv_filename, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active')
+    `).run(
+      empCode, idNumber ? String(idNumber).trim() : null,
+      resolvedFullName,
+      cleanNameAm || null,
+      String(phone).trim(),
+      email ? String(email).trim() : null,
+      address ? String(address).trim() : null,
+      emergencyContact ? String(emergencyContact).trim() : null,
+      Number(departmentId), Number(branchId),
+      resolvedPosition,
+      cleanPosAm || null,
+      hireDate || new Date().toISOString().slice(0, 10),
+      contractType || 'Permanent',
+      Number(basicSalary || 0), Number(housingAllowance || 0), Number(transportAllowance || 0),
+      bankName ? String(bankName).trim() : null, bankAccountNumber ? String(bankAccountNumber).trim() : null,
+      photoUrl || null, cvDataUrl || null, cvFilename || null
+    );
+    logAudit(req.authUser!, 'HR', 'Hired Employee', 'Employee', empCode, `${resolvedFullName} - ${resolvedPosition}`);
+    const created = db.prepare(`
+      SELECT e.*, d.name as department_name, d.name_am as department_name_am, b.name as branch_name,
+             (SELECT COUNT(*) FROM leave_requests lr WHERE lr.employee_id = e.id AND lr.status = 'Pending') as pending_leaves
+      FROM employees e
+      JOIN departments d ON d.id = e.department_id
+      JOIN branches b ON b.id = e.branch_id
+      WHERE e.id = ?
+    `).get(Number(r.lastInsertRowid));
+    db.exec('COMMIT');
+    res.json(created);
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err?.message || 'Failed to add employee.' });
+  }
 });
 
 adminRouter.put('/employees/:id', requireAuth, requirePermission('employees', 'edit'), (req, res) => {
@@ -88,27 +162,49 @@ adminRouter.put('/employees/:id', requireAuth, requirePermission('employees', 'e
     res.status(404).json({ error: 'Employee not found.' });
     return;
   }
-  const { fullName, fullNameAm, idNumber, phone, email, address, emergencyContact, departmentId, branchId, position, positionAm, hireDate, contractType, basicSalary, housingAllowance, transportAllowance, bankName, bankAccountNumber, photoUrl, cvDataUrl, cvFilename } = req.body || {};
+  const { empCode: rawEmpCode, fullName, fullNameAm, idNumber, phone, email, address, emergencyContact, departmentId, branchId, position, positionAm, hireDate, contractType, basicSalary, housingAllowance, transportAllowance, bankName, bankAccountNumber, photoUrl, cvDataUrl, cvFilename, status } = req.body || {};
+
+  const nextCode = rawEmpCode !== undefined && String(rawEmpCode).trim()
+    ? String(rawEmpCode).trim().toUpperCase()
+    : existing.emp_code;
+  if (nextCode.toUpperCase() !== String(existing.emp_code).toUpperCase()) {
+    const dup = db.prepare('SELECT id FROM employees WHERE UPPER(emp_code) = UPPER(?) AND id != ?').get(nextCode, id);
+    if (dup) {
+      res.status(400).json({ error: `Employee number ${nextCode} is already in use.` });
+      return;
+    }
+  }
+
+  const nextNameAm = fullNameAm !== undefined ? (String(fullNameAm).trim() || null) : existing.full_name_am;
+  const nextName = fullName !== undefined
+    ? (String(fullName).trim() || nextNameAm || existing.full_name)
+    : existing.full_name;
+  const nextPosAm = positionAm !== undefined ? (String(positionAm).trim() || null) : existing.position_am;
+  const nextPos = position !== undefined
+    ? (String(position).trim() || nextPosAm || existing.position)
+    : existing.position;
+
   db.prepare(`
     UPDATE employees SET
-      id_number = ?, full_name = ?, full_name_am = ?, phone = ?, email = ?, address = ?, emergency_contact = ?,
+      emp_code = ?, id_number = ?, full_name = ?, full_name_am = ?, phone = ?, email = ?, address = ?, emergency_contact = ?,
       department_id = ?, branch_id = ?, position = ?, position_am = ?, hire_date = ?, contract_type = ?,
       basic_salary = ?, housing_allowance = ?, transport_allowance = ?,
       bank_name = ?, bank_account_number = ?,
-      photo_url = ?, cv_data_url = ?, cv_filename = ?
+      photo_url = ?, cv_data_url = ?, cv_filename = ?, status = ?
     WHERE id = ?
   `).run(
+    nextCode,
     idNumber !== undefined ? (idNumber ? String(idNumber).trim() : null) : existing.id_number,
-    fullName ? String(fullName).trim() : existing.full_name,
-    fullNameAm !== undefined ? (fullNameAm ? String(fullNameAm).trim() : null) : existing.full_name_am,
+    nextName,
+    nextNameAm,
     phone ? String(phone).trim() : existing.phone,
-    email !== undefined ? (email || null) : existing.email,
-    address !== undefined ? (address || null) : existing.address,
-    emergencyContact !== undefined ? (emergencyContact || null) : existing.emergency_contact,
+    email !== undefined ? (email ? String(email).trim() : null) : existing.email,
+    address !== undefined ? (address ? String(address).trim() : null) : existing.address,
+    emergencyContact !== undefined ? (emergencyContact ? String(emergencyContact).trim() : null) : existing.emergency_contact,
     departmentId ? Number(departmentId) : existing.department_id,
     branchId ? Number(branchId) : existing.branch_id,
-    position ? String(position).trim() : existing.position,
-    positionAm !== undefined ? (positionAm ? String(positionAm).trim() : null) : existing.position_am,
+    nextPos,
+    nextPosAm,
     hireDate || existing.hire_date,
     contractType || existing.contract_type,
     basicSalary !== undefined ? Number(basicSalary) : existing.basic_salary,
@@ -119,9 +215,10 @@ adminRouter.put('/employees/:id', requireAuth, requirePermission('employees', 'e
     photoUrl !== undefined ? (photoUrl || null) : existing.photo_url,
     cvDataUrl !== undefined ? (cvDataUrl || null) : existing.cv_data_url,
     cvFilename !== undefined ? (cvFilename || null) : existing.cv_filename,
+    status || existing.status || 'Active',
     id
   );
-  logAudit(req.authUser!, 'HR', 'Updated Employee Profile', 'Employee', existing.emp_code, `${fullName || existing.full_name}`);
+  logAudit(req.authUser!, 'HR', 'Updated Employee Profile', 'Employee', nextCode, `${nextName}`);
   res.json(db.prepare(`
     SELECT e.*, d.name as department_name, d.name_am as department_name_am, b.name as branch_name,
            (SELECT COUNT(*) FROM leave_requests lr WHERE lr.employee_id = e.id AND lr.status = 'Pending') as pending_leaves
@@ -130,6 +227,33 @@ adminRouter.put('/employees/:id', requireAuth, requirePermission('employees', 'e
     JOIN branches b ON b.id = e.branch_id
     WHERE e.id = ?
   `).get(id));
+});
+
+adminRouter.delete('/employees/:id', requireAuth, requirePermission('employees', 'delete'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM employees WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Employee not found.' });
+    return;
+  }
+  const refCount =
+    Number((db.prepare('SELECT COUNT(*) as c FROM payroll_items WHERE employee_id = ?').get(id) as any).c || 0) +
+    Number((db.prepare('SELECT COUNT(*) as c FROM attendance WHERE employee_id = ?').get(id) as any).c || 0) +
+    Number((db.prepare('SELECT COUNT(*) as c FROM leave_requests WHERE employee_id = ?').get(id) as any).c || 0) +
+    Number((db.prepare('SELECT COUNT(*) as c FROM hr_records WHERE employee_id = ?').get(id) as any).c || 0) +
+    Number((db.prepare('SELECT COUNT(*) as c FROM pos_shifts WHERE cashier_employee_id = ?').get(id) as any).c || 0) +
+    Number((db.prepare('SELECT COUNT(*) as c FROM pos_transactions WHERE cashier_employee_id = ?').get(id) as any).c || 0) +
+    Number((db.prepare('SELECT COUNT(*) as c FROM pos_z_reports WHERE cashier_employee_id = ?').get(id) as any).c || 0);
+
+  if (refCount > 0) {
+    db.prepare("UPDATE employees SET status = 'Removed' WHERE id = ?").run(id);
+    logAudit(req.authUser!, 'HR', 'Removed Employee', 'Employee', existing.emp_code, `${existing.full_name} (archived to preserve historical records)`);
+    res.json({ ok: true, archived: true, message: `${existing.full_name} removed from the employee list (past payroll/attendance records preserved).` });
+  } else {
+    db.prepare('DELETE FROM employees WHERE id = ?').run(id);
+    logAudit(req.authUser!, 'HR', 'Deleted Employee', 'Employee', existing.emp_code, existing.full_name);
+    res.json({ ok: true, archived: false, message: `${existing.full_name} deleted from the employee list.` });
+  }
 });
 
 adminRouter.get('/hr-records', requireAuth, requirePermission('hr', 'view'), (_req, res) => {

@@ -39,6 +39,19 @@ opsRouter.post('/warehouses', requireAuth, requirePermission('warehouses', 'crea
 
 opsRouter.get('/inventory', requireAuth, requirePermission('inventory', 'view'), (req, res) => {
   const warehouseId = req.query.warehouseId && req.query.warehouseId !== 'all' ? Number(req.query.warehouseId) : null;
+  const materialsOnly = req.query.materialsOnly === '1' || req.query.materialsOnly === 'true';
+  const clauses: string[] = ['inv.qty_on_hand >= 0'];
+  const params: any[] = [];
+  if (warehouseId) {
+    clauses.push('inv.warehouse_id = ?');
+    params.push(warehouseId);
+  }
+  if (materialsOnly) {
+    clauses.push("p.product_type IN ('Raw Material', 'Packaging', 'Consumables')");
+  }
+  const orderSql = materialsOnly
+    ? 'LOWER(p.name) ASC, COALESCE(inv.expiry_date, \'9999-12-31\') ASC, inv.id DESC'
+    : 'COALESCE(inv.expiry_date, \'9999-12-31\') ASC, inv.id DESC';
   const rows = db.prepare(`
     SELECT inv.*, p.code as product_code, p.name as product_name, p.unit, p.product_type, p.reorder_level, p.barcode,
            c.name as category_name, w.name as warehouse_name, w.branch_id, b.name as branch_name
@@ -47,9 +60,9 @@ opsRouter.get('/inventory', requireAuth, requirePermission('inventory', 'view'),
     JOIN categories c ON c.id = p.category_id
     JOIN warehouses w ON w.id = inv.warehouse_id
     JOIN branches b ON b.id = w.branch_id
-    WHERE inv.qty_on_hand >= 0 ${warehouseId ? 'AND inv.warehouse_id = ?' : ''}
-    ORDER BY COALESCE(inv.expiry_date, '9999-12-31') ASC, inv.id DESC
-  `).all(...(warehouseId ? [warehouseId] : []));
+    WHERE ${clauses.join(' AND ')}
+    ORDER BY ${orderSql}
+  `).all(...params);
   res.json(rows);
 });
 
@@ -737,60 +750,400 @@ opsRouter.post('/supplier-payments', requireAuth, requirePermission('accounting'
 });
 
 // ---------------- RECIPES & PRODUCTION ----------------
-opsRouter.get('/recipes', requireAuth, (_req, res) => {
+opsRouter.get('/recipes', requireAuth, (req, res) => {
+  const includeArchived = req.query.includeArchived === '1';
   const recipes = db.prepare(`
-    SELECT r.*, p.name as product_name, p.code as product_code, p.selling_price
+    SELECT r.*, p.name as product_name, p.code as product_code, p.selling_price, p.cost_price as product_cost_price
     FROM recipes r
     JOIN products p ON p.id = r.product_id
-    ORDER BY r.id ASC
+    ${includeArchived ? '' : 'WHERE r.is_active = 1'}
+    ORDER BY LOWER(r.name) ASC, r.id ASC
   `).all();
   const ingStmt = db.prepare(`
     SELECT ri.*, p.name as ingredient_name, p.code as ingredient_code, p.cost_price, p.unit as stock_unit
     FROM recipe_ingredients ri
     JOIN products p ON p.id = ri.ingredient_product_id
     WHERE ri.recipe_id = ?
+    ORDER BY LOWER(p.name) ASC
   `);
   const verStmt = db.prepare('SELECT * FROM recipe_versions WHERE recipe_id = ? ORDER BY version DESC');
   res.json(recipes.map((r: any) => ({ ...r, ingredients: ingStmt.all(r.id), versions: verStmt.all(r.id) })));
 });
 
 opsRouter.post('/recipes', requireAuth, requirePermission('recipes', 'create'), (req, res) => {
-  const { productId, name, expectedYield, yieldUnit, prepTimeMin, bakeTimeMin, instructions, ingredients } = req.body || {};
+  const {
+    productId, name, expectedYield, yieldUnit, prepTimeMin, bakeTimeMin,
+    unitWeightGrams, unitWeightUnit, instructions, ingredients,
+  } = req.body || {};
   if (!productId || !name || !Array.isArray(ingredients) || ingredients.length === 0) {
-    res.status(400).json({ error: 'Product, recipe name, and ingredients are required.' });
+    res.status(400).json({ error: 'Product, recipe name, and at least one ingredient are required.' });
     return;
   }
   db.exec('BEGIN');
   try {
     let totalCost = 0;
     for (const ing of ingredients) {
-      const p = db.prepare('SELECT cost_price FROM products WHERE id = ?').get(Number(ing.ingredientProductId)) as { cost_price: number };
-      totalCost += Number(p?.cost_price || 0) * Number(ing.qty);
+      const qty = Number(ing.qty || 0);
+      if (qty <= 0) throw new Error('Ingredient quantity must be greater than zero.');
+      const p = db.prepare('SELECT cost_price FROM products WHERE id = ?').get(Number(ing.ingredientProductId)) as { cost_price: number } | undefined;
+      totalCost += Number(p?.cost_price || 0) * qty;
     }
-    const y = Math.max(1, Number(expectedYield || 1));
-    const unitCost = Number((totalCost / y).toFixed(2));
+    const y = Math.max(0.01, Number(expectedYield || 1));
+    const unitCost = roundMoney(totalCost / y);
+    const weightVal = Math.max(0, Number(unitWeightGrams || 0));
+    const weightUnit = String(unitWeightUnit || 'g').trim() || 'g';
     const code = `REC-${Date.now().toString().slice(-5)}`;
     const r = db.prepare(`
-      INSERT INTO recipes (code, product_id, name, version, expected_yield, yield_unit, prep_time_min, bake_time_min, instructions, total_ingredient_cost, unit_cost)
-      VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
-    `).run(code, Number(productId), name.trim(), y, yieldUnit || 'pcs', Number(prepTimeMin || 30), Number(bakeTimeMin || 25), instructions || '', Number(totalCost.toFixed(2)), unitCost);
+      INSERT INTO recipes (code, product_id, name, version, expected_yield, yield_unit, prep_time_min, bake_time_min, unit_weight_grams, unit_weight_unit, instructions, total_ingredient_cost, unit_cost, is_active)
+      VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    `).run(
+      code,
+      Number(productId),
+      String(name).trim(),
+      y,
+      String(yieldUnit || 'pcs').trim() || 'pcs',
+      Number(prepTimeMin || 0),
+      Number(bakeTimeMin || 25),
+      weightVal,
+      weightUnit,
+      String(instructions || '').trim(),
+      roundMoney(totalCost),
+      unitCost
+    );
     const recId = Number(r.lastInsertRowid);
     const insIng = db.prepare('INSERT INTO recipe_ingredients (recipe_id, ingredient_product_id, qty, unit) VALUES (?, ?, ?, ?)');
     for (const ing of ingredients) {
       insIng.run(recId, Number(ing.ingredientProductId), Number(ing.qty), ing.unit || 'kg');
     }
     db.prepare('INSERT INTO recipe_versions (recipe_id, version, snapshot_json, changed_by) VALUES (?, 1, ?, ?)').run(
-      recId, JSON.stringify({ expected_yield: y, unit_cost: unitCost, ingredients }), req.authUser!.full_name
+      recId,
+      JSON.stringify({ expected_yield: y, unit_weight_grams: weightVal, unit_weight_unit: weightUnit, unit_cost: unitCost, ingredients }),
+      req.authUser!.full_name
     );
     db.prepare('UPDATE products SET cost_price = ? WHERE id = ?').run(unitCost, Number(productId));
-    propagateProductCostChange(Number(productId), unitCost, { updateInventoryBatches: true });
-    logAudit(req.authUser!, 'Recipes', 'Created Recipe', 'Recipe', code, name);
+    const propagation = propagateProductCostChange(Number(productId), unitCost, { updateInventoryBatches: true });
+    logAudit(req.authUser!, 'Recipes', 'Created Recipe', 'Recipe', code, `${name} · Base cost ${unitCost} ETB`);
     db.exec('COMMIT');
-    res.json(db.prepare('SELECT * FROM recipes WHERE id = ?').get(recId));
+    res.json({ ...(db.prepare('SELECT * FROM recipes WHERE id = ?').get(recId) as any), costPropagation: propagation });
   } catch (err: any) {
     db.exec('ROLLBACK');
     res.status(400).json({ error: err.message });
   }
+});
+
+opsRouter.put('/recipes/:id', requireAuth, requirePermission('recipes', 'edit'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM recipes WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Recipe not found.' });
+    return;
+  }
+  const {
+    productId, name, expectedYield, yieldUnit, prepTimeMin, bakeTimeMin,
+    unitWeightGrams, unitWeightUnit, instructions, ingredients,
+  } = req.body || {};
+  if (!name || !Array.isArray(ingredients) || ingredients.length === 0) {
+    res.status(400).json({ error: 'Recipe name and at least one ingredient are required.' });
+    return;
+  }
+  const targetProdId = Number(productId || existing.product_id);
+  db.exec('BEGIN');
+  try {
+    let totalCost = 0;
+    for (const ing of ingredients) {
+      const qty = Number(ing.qty || 0);
+      if (qty <= 0) throw new Error('Ingredient quantity must be greater than zero.');
+      const p = db.prepare('SELECT cost_price FROM products WHERE id = ?').get(Number(ing.ingredientProductId)) as { cost_price: number } | undefined;
+      totalCost += Number(p?.cost_price || 0) * qty;
+    }
+    const y = Math.max(0.01, Number(expectedYield || existing.expected_yield || 1));
+    const unitCost = roundMoney(totalCost / y);
+    const nextVer = Number(existing.version || 1) + 1;
+    const weightVal = Math.max(0, Number(unitWeightGrams ?? existing.unit_weight_grams ?? 0));
+    const weightUnit = String(unitWeightUnit || existing.unit_weight_unit || 'g').trim() || 'g';
+
+    db.prepare(`
+      UPDATE recipes
+      SET product_id = ?, name = ?, version = ?, expected_yield = ?, yield_unit = ?,
+          prep_time_min = ?, bake_time_min = ?, unit_weight_grams = ?, unit_weight_unit = ?,
+          instructions = ?, total_ingredient_cost = ?, unit_cost = ?, is_active = 1, updated_at = datetime('now')
+      WHERE id = ?
+    `).run(
+      targetProdId,
+      String(name).trim(),
+      nextVer,
+      y,
+      String(yieldUnit || existing.yield_unit || 'pcs').trim() || 'pcs',
+      Number(prepTimeMin ?? existing.prep_time_min ?? 0),
+      Number(bakeTimeMin ?? existing.bake_time_min ?? 25),
+      weightVal,
+      weightUnit,
+      String(instructions ?? '').trim(),
+      roundMoney(totalCost),
+      unitCost,
+      id
+    );
+    db.prepare('DELETE FROM recipe_ingredients WHERE recipe_id = ?').run(id);
+    const insIng = db.prepare('INSERT INTO recipe_ingredients (recipe_id, ingredient_product_id, qty, unit) VALUES (?, ?, ?, ?)');
+    for (const ing of ingredients) {
+      insIng.run(id, Number(ing.ingredientProductId), Number(ing.qty), ing.unit || 'kg');
+    }
+    db.prepare('INSERT INTO recipe_versions (recipe_id, version, snapshot_json, changed_by) VALUES (?, ?, ?, ?)').run(
+      id,
+      nextVer,
+      JSON.stringify({ expected_yield: y, unit_weight_grams: weightVal, unit_weight_unit: weightUnit, unit_cost: unitCost, ingredients }),
+      req.authUser!.full_name
+    );
+    db.prepare('UPDATE products SET cost_price = ? WHERE id = ?').run(unitCost, targetProdId);
+    const propagation = propagateProductCostChange(targetProdId, unitCost, { updateInventoryBatches: true });
+    logAudit(req.authUser!, 'Recipes', 'Updated Recipe', 'Recipe', existing.code, `${name} v${nextVer} · Base cost ${unitCost} ETB`);
+    db.exec('COMMIT');
+    res.json({ ...(db.prepare('SELECT * FROM recipes WHERE id = ?').get(id) as any), costPropagation: propagation });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
+opsRouter.delete('/recipes/:id', requireAuth, requirePermission('recipes', 'delete'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM recipes WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Recipe not found.' });
+    return;
+  }
+  const usage = db.prepare('SELECT COUNT(*) as cnt FROM production_orders WHERE recipe_id = ?').get(id) as { cnt: number };
+  if (usage.cnt > 0) {
+    db.prepare("UPDATE recipes SET is_active = 0, updated_at = datetime('now') WHERE id = ?").run(id);
+    logAudit(req.authUser!, 'Recipes', 'Archived Recipe', 'Recipe', existing.code, `${existing.name} (used in ${usage.cnt} production order(s))`);
+    res.json({ ok: true, mode: 'archived', message: `Recipe "${existing.name}" removed from active list (archived to preserve ${usage.cnt} historical batch record(s)).` });
+    return;
+  }
+  db.prepare('DELETE FROM recipes WHERE id = ?').run(id);
+  logAudit(req.authUser!, 'Recipes', 'Deleted Recipe', 'Recipe', existing.code, existing.name);
+  res.json({ ok: true, mode: 'deleted', message: `Recipe "${existing.name}" permanently removed.` });
+});
+
+// ---------------- DAILY FINISHED GOODS PRODUCED RECORD ----------------
+opsRouter.get('/daily-production', requireAuth, requirePermission('production', 'view'), (req, res) => {
+  const dateFilter = typeof req.query.date === 'string' && req.query.date ? req.query.date : null;
+  const rows = db.prepare(`
+    SELECT dpr.*, p.name as product_name, p.code as product_code, p.selling_price,
+           b.name as branch_name, w.name as warehouse_name,
+           u.full_name as created_by_name
+    FROM daily_production_records dpr
+    JOIN products p ON p.id = dpr.product_id
+    JOIN branches b ON b.id = dpr.branch_id
+    LEFT JOIN warehouses w ON w.id = dpr.warehouse_id
+    LEFT JOIN users u ON u.id = dpr.created_by
+    ${dateFilter ? 'WHERE dpr.production_date = ?' : ''}
+    ORDER BY dpr.production_date DESC, dpr.id DESC
+  `).all(...(dateFilter ? [dateFilter] : []));
+  res.json(rows);
+});
+
+opsRouter.post('/daily-production', requireAuth, requirePermission('production', 'create'), (req, res) => {
+  const { productionDate, branchId, warehouseId, productId, qtyProduced, wastageQty, addToStock, recordedByName, notes } = req.body || {};
+  const prodId = Number(productId);
+  const qty = roundQty(Number(qtyProduced || 0));
+  const waste = Math.max(0, roundQty(Number(wastageQty || 0)));
+  if (!prodId || qty <= 0) {
+    res.status(400).json({ error: 'Finished product and positive quantity produced are required.' });
+    return;
+  }
+  const prod = db.prepare('SELECT id, name, code, unit, cost_price FROM products WHERE id = ?').get(prodId) as any;
+  if (!prod) {
+    res.status(404).json({ error: 'Selected product was not found.' });
+    return;
+  }
+  const dateStr = typeof productionDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(productionDate.trim())
+    ? productionDate.trim()
+    : new Date().toISOString().slice(0, 10);
+  const whId = warehouseId ? Number(warehouseId) : resolveDefaultWarehouseId('Finished Good', Number(branchId || req.authUser!.branch_id || 1));
+  const whRow = whId ? db.prepare('SELECT id, branch_id FROM warehouses WHERE id = ?').get(whId) as { id: number; branch_id: number } | undefined : undefined;
+  const bId = Number(branchId || whRow?.branch_id || req.authUser!.branch_id || 1);
+  // Prefer active recipe unit cost if available, else product base cost_price
+  const recRow = db.prepare('SELECT unit_cost FROM recipes WHERE product_id = ? AND is_active = 1 ORDER BY id DESC LIMIT 1').get(prodId) as { unit_cost: number } | undefined;
+  const unitCost = roundMoney(Number(recRow?.unit_cost ?? prod.cost_price ?? 0));
+  const totalCost = roundMoney(qty * unitCost);
+  const shouldAdd = addToStock !== false && addToStock !== 0;
+  const recordNo = `DFP-${dateStr.replace(/-/g, '').slice(2)}-${Math.floor(1000 + Math.random() * 8999)}`;
+
+  db.exec('BEGIN');
+  try {
+    const r = db.prepare(`
+      INSERT INTO daily_production_records (record_no, production_date, branch_id, warehouse_id, product_id, qty_produced, wastage_qty, unit, unit_cost, total_cost, add_to_stock, recorded_by_name, notes, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      recordNo,
+      dateStr,
+      bId,
+      whRow?.id || null,
+      prodId,
+      qty,
+      waste,
+      prod.unit || 'pcs',
+      unitCost,
+      totalCost,
+      shouldAdd ? 1 : 0,
+      String(recordedByName || req.authUser!.full_name).trim(),
+      String(notes || '').trim(),
+      req.authUser!.id
+    );
+    if (shouldAdd && whRow?.id) {
+      const batchNo = `DFP-${dateStr.replace(/-/g, '').slice(2)}`;
+      db.prepare(`
+        INSERT INTO inventory (warehouse_id, product_id, batch_number, expiry_date, qty_on_hand, unit_cost)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(warehouse_id, product_id, batch_number) DO UPDATE SET
+          qty_on_hand = qty_on_hand + excluded.qty_on_hand,
+          unit_cost = excluded.unit_cost
+      `).run(whRow.id, prodId, batchNo, new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10), qty, unitCost);
+      db.prepare(`
+        INSERT INTO stock_movements (warehouse_id, product_id, batch_number, movement_type, qty_change, unit_cost, reference_type, reference_id, notes, created_by)
+        VALUES (?, ?, ?, 'Daily Production Output', ?, ?, 'DailyProduction', ?, ?, ?)
+      `).run(whRow.id, prodId, batchNo, qty, unitCost, recordNo, `Daily finished goods recorded (${waste} waste)`, req.authUser!.id);
+    }
+    logAudit(req.authUser!, 'Production', 'Recorded Daily Finished Production', 'DailyProduction', recordNo, `${prod.name} × ${qty} ${prod.unit}`);
+    db.exec('COMMIT');
+    res.status(201).json(db.prepare(`
+      SELECT dpr.*, p.name as product_name, p.code as product_code, p.selling_price, b.name as branch_name, w.name as warehouse_name
+      FROM daily_production_records dpr
+      JOIN products p ON p.id = dpr.product_id
+      JOIN branches b ON b.id = dpr.branch_id
+      LEFT JOIN warehouses w ON w.id = dpr.warehouse_id
+      WHERE dpr.id = ?
+    `).get(Number(r.lastInsertRowid)));
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
+opsRouter.delete('/daily-production/:id', requireAuth, requirePermission('production', 'delete'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM daily_production_records WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Daily production record not found.' });
+    return;
+  }
+  db.prepare('DELETE FROM daily_production_records WHERE id = ?').run(id);
+  logAudit(req.authUser!, 'Production', 'Deleted Daily Production Record', 'DailyProduction', existing.record_no, `${existing.production_date}`);
+  res.json({ ok: true });
+});
+
+// ---------------- STORE REQUESTS ----------------
+opsRouter.get('/store-requests', requireAuth, (_req, res) => {
+  const rows = db.prepare(`
+    SELECT sr.*, b.name as branch_name, w.name as warehouse_name,
+           u1.full_name as created_by_name, u2.full_name as approved_by_name
+    FROM store_requests sr
+    JOIN branches b ON b.id = sr.branch_id
+    JOIN warehouses w ON w.id = sr.warehouse_id
+    LEFT JOIN users u1 ON u1.id = sr.created_by
+    LEFT JOIN users u2 ON u2.id = sr.approved_by
+    ORDER BY sr.id DESC
+  `).all() as any[];
+  const itemStmt = db.prepare(`
+    SELECT sri.*, p.name as product_name, p.code as product_code, p.product_type
+    FROM store_request_items sri
+    JOIN products p ON p.id = sri.product_id
+    WHERE sri.request_id = ?
+    ORDER BY sri.id ASC
+  `);
+  res.json(rows.map((r) => ({ ...r, items: itemStmt.all(r.id) })));
+});
+
+opsRouter.post('/store-requests', requireAuth, (req, res) => {
+  const { branchId, warehouseId, departmentName, requestedByName, requestDate, neededByDate, notes, items } = req.body || {};
+  if (!warehouseId || !departmentName || !Array.isArray(items) || items.length === 0) {
+    res.status(400).json({ error: 'Warehouse, department, and at least one requested item are required.' });
+    return;
+  }
+  const whId = Number(warehouseId);
+  const whRow = db.prepare('SELECT id, branch_id FROM warehouses WHERE id = ?').get(whId) as { id: number; branch_id: number } | undefined;
+  if (!whRow) {
+    res.status(400).json({ error: 'Selected store/warehouse was not found.' });
+    return;
+  }
+  const bId = Number(branchId || whRow.branch_id || 1);
+  const dateStr = requestDate || new Date().toISOString().slice(0, 10);
+  const reqNo = `SRQ-${dateStr.slice(0, 4)}-${Math.floor(1000 + Math.random() * 8999)}`;
+
+  db.exec('BEGIN');
+  try {
+    let totalEst = 0;
+    const prepared: Array<{ productId: number; qty: number; unit: string; unitCost: number; lineTotal: number; notes: string }> = [];
+    for (const it of items) {
+      const prodId = Number(it.productId);
+      const qty = Number(it.qty || 0);
+      if (!prodId || qty <= 0) throw new Error('Every requested item must have a valid product and positive quantity.');
+      const prod = db.prepare('SELECT id, name, unit, cost_price FROM products WHERE id = ?').get(prodId) as any;
+      if (!prod) throw new Error(`Product ID ${prodId} not found.`);
+      const unitCost = roundMoney(Number(prod.cost_price || 0));
+      const lineTotal = roundMoney(qty * unitCost);
+      totalEst += lineTotal;
+      prepared.push({ productId: prodId, qty, unit: String(it.unit || prod.unit || 'pcs'), unitCost, lineTotal, notes: String(it.notes || '').trim() });
+    }
+    const r = db.prepare(`
+      INSERT INTO store_requests (request_no, branch_id, warehouse_id, department_name, requested_by_name, request_date, needed_by_date, status, total_est_cost, notes, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?)
+    `).run(
+      reqNo, bId, whId, String(departmentName).trim(),
+      String(requestedByName || req.authUser!.full_name).trim(),
+      dateStr, neededByDate || null, roundMoney(totalEst), String(notes || '').trim(), req.authUser!.id
+    );
+    const reqId = Number(r.lastInsertRowid);
+    const insItem = db.prepare(`
+      INSERT INTO store_request_items (request_id, product_id, qty, unit, unit_cost, line_total, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const p of prepared) {
+      insItem.run(reqId, p.productId, p.qty, p.unit, p.unitCost, p.lineTotal, p.notes);
+    }
+    logAudit(req.authUser!, 'Store Requests', 'Created Store Request', 'StoreRequest', reqNo, `${departmentName} · ${prepared.length} items`);
+    db.exec('COMMIT');
+    res.status(201).json(db.prepare('SELECT * FROM store_requests WHERE id = ?').get(reqId));
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
+opsRouter.post('/store-requests/:id/approve', requireAuth, (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM store_requests WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Store request not found.' });
+    return;
+  }
+  db.prepare("UPDATE store_requests SET status = 'Approved', approved_by = ?, approved_at = datetime('now') WHERE id = ?").run(req.authUser!.id, id);
+  logAudit(req.authUser!, 'Store Requests', 'Approved Store Request', 'StoreRequest', existing.request_no, existing.department_name);
+  res.json({ ok: true });
+});
+
+opsRouter.post('/store-requests/:id/reject', requireAuth, (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM store_requests WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Store request not found.' });
+    return;
+  }
+  db.prepare("UPDATE store_requests SET status = 'Rejected', approved_by = ?, approved_at = datetime('now') WHERE id = ?").run(req.authUser!.id, id);
+  logAudit(req.authUser!, 'Store Requests', 'Rejected Store Request', 'StoreRequest', existing.request_no, existing.department_name);
+  res.json({ ok: true });
+});
+
+opsRouter.delete('/store-requests/:id', requireAuth, (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM store_requests WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Store request not found.' });
+    return;
+  }
+  db.prepare('DELETE FROM store_requests WHERE id = ?').run(id);
+  logAudit(req.authUser!, 'Store Requests', 'Deleted Store Request', 'StoreRequest', existing.request_no, existing.department_name);
+  res.json({ ok: true });
 });
 
 opsRouter.get('/production-orders', requireAuth, (_req, res) => {

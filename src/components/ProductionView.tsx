@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Play, CheckCircle, Plus, Clock, Trash2, Download, Utensils, Printer } from 'lucide-react';
+import { Play, CheckCircle, Plus, Clock, Trash2, Download, Utensils, Printer, Pencil, PackagePlus } from 'lucide-react';
 import { apiFetch } from '../api.ts';
 import { getAmharicName, usePreferences } from '../i18n.tsx';
 import { exportRowsToCSV, formatETB, hasModuleAccess, type AuthUser } from '../types.ts';
@@ -16,6 +16,8 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
   const [warehouses, setWarehouses] = useState<any[]>([]);
   const [inventory, setInventory] = useState<any[]>([]);
   const [consumptions, setConsumptions] = useState<any[]>([]);
+  const [dailyProduced, setDailyProduced] = useState<any[]>([]);
+  const [dailyProducedFilter, setDailyProducedFilter] = useState('');
   const [creditDemand, setCreditDemand] = useState<any>(null);
   const [demandDate, setDemandDate] = useState('');
   const [shopInfo, setShopInfo] = useState<ShopHeaderInfo>(() => extractShopInfo({}));
@@ -33,14 +35,30 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
   const [rawWarehouseId, setRawWarehouseId] = useState('2');
   const [expiryDays, setExpiryDays] = useState('3');
   const [showRecipeModal, setShowRecipeModal] = useState(false);
+  const [editingRecipe, setEditingRecipe] = useState<any | null>(null);
+  const [confirmRemoveRecipe, setConfirmRemoveRecipe] = useState<any | null>(null);
   const [recForm, setRecForm] = useState({
-    productId: '', name: '', expectedYield: '20', yieldUnit: 'pcs', prepTimeMin: '90', bakeTimeMin: '24', instructions: '',
+    productId: '', name: '', expectedYield: '20', yieldUnit: 'pcs', unitWeightGrams: '150', unitWeightUnit: 'g', bakeTimeMin: '24',
   });
   const [recIngredients, setRecIngredients] = useState<{ ingredientProductId: string; qty: string; unit: string }[]>([
     { ingredientProductId: '1', qty: '5', unit: 'kg' },
   ]);
 
   const todayIso = new Date().toISOString().slice(0, 10);
+  const [showKcModal, setShowKcModal] = useState(false);
+  const [showDailyProdModal, setShowDailyProdModal] = useState(false);
+  const [dpSaving, setDpSaving] = useState(false);
+  const [dpForm, setDpForm] = useState({
+    productionDate: todayIso,
+    warehouseId: '',
+    branchId: String(user.branch_id || 1),
+    productId: '',
+    qtyProduced: '',
+    wastageQty: '0',
+    addToStock: true,
+    recordedByName: user.full_name || 'Kitchen Staff',
+    notes: '',
+  });
   const [kcForm, setKcForm] = useState({
     consumptionDate: todayIso,
     warehouseId: '2',
@@ -64,7 +82,7 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
   };
 
   const load = async () => {
-    const [o, r, p, b, w, inv, kc, cfg, sum] = await Promise.all([
+    const [o, r, p, b, w, inv, kc, dp, cfg, sum] = await Promise.all([
       apiFetch('/api/production-orders'),
       apiFetch('/api/recipes'),
       apiFetch('/api/products'),
@@ -72,6 +90,7 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
       apiFetch('/api/warehouses'),
       apiFetch('/api/inventory'),
       apiFetch('/api/kitchen-consumptions').catch(() => []),
+      apiFetch('/api/daily-production').catch(() => []),
       apiFetch('/api/settings').catch(() => ({})),
       apiFetch(`/api/credit-orders/production-summary${demandDate ? `?date=${encodeURIComponent(demandDate)}` : ''}`).catch(() => null),
     ]);
@@ -82,12 +101,18 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
     setWarehouses(w);
     setInventory(inv);
     setConsumptions(Array.isArray(kc) ? kc : []);
+    setDailyProduced(Array.isArray(dp) ? dp : []);
     setCreditDemand(sum);
     setShopInfo(extractShopInfo(cfg || {}));
 
     const rawWh = (w as any[]).find((wh) => String(wh.type || '').toLowerCase().includes('raw')) || (w as any[])[0];
-    const firstRaw = (p as any[]).find((pr) => pr.product_type !== 'Finished Good') || (p as any[])[0];
-    const firstFin = (p as any[]).find((pr) => pr.product_type === 'Finished Good') || (p as any[])[0];
+    const retailWh = (w as any[]).find((wh) => String(wh.type || '').toLowerCase().includes('retail')) || (w as any[])[0];
+    const firstRaw = [...(p as any[])]
+      .filter((pr) => pr.product_type !== 'Finished Good')
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))[0] || (p as any[])[0];
+    const firstFin = [...(p as any[])]
+      .filter((pr) => pr.product_type === 'Finished Good')
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))[0] || (p as any[])[0];
     if (rawWh) {
       setKcForm((prev) => ({
         ...prev,
@@ -95,8 +120,16 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
         branchId: String(rawWh.branch_id || prev.branchId || 1),
       }));
     }
+    if (retailWh) {
+      setDpForm((prev) => ({
+        ...prev,
+        warehouseId: prev.warehouseId || String(retailWh.id),
+        branchId: String(retailWh.branch_id || prev.branchId || 1),
+      }));
+    }
     if (firstFin) {
       setRecForm((prev) => (prev.productId ? prev : { ...prev, productId: String(firstFin.id) }));
+      setDpForm((prev) => (prev.productId ? prev : { ...prev, productId: String(firstFin.id) }));
     }
     if (firstRaw) {
       setRecIngredients((prev) => {
@@ -161,39 +194,146 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
     } catch (e: any) { setError(e.message); }
   };
 
+  const openCreateRecipe = () => {
+    const firstFin = finishedGoodsSorted[0] || products[0];
+    const firstRaw = rawMaterials[0] || products[0];
+    setEditingRecipe(null);
+    setRecForm({
+      productId: firstFin ? String(firstFin.id) : '',
+      name: '',
+      expectedYield: '20',
+      yieldUnit: 'pcs',
+      unitWeightGrams: '150',
+      unitWeightUnit: 'g',
+      bakeTimeMin: '24',
+    });
+    setRecIngredients([{ ingredientProductId: firstRaw ? String(firstRaw.id) : '', qty: '5', unit: firstRaw?.unit || 'kg' }]);
+    setShowRecipeModal(true);
+  };
+
+  const openEditRecipe = (r: any) => {
+    setEditingRecipe(r);
+    setRecForm({
+      productId: String(r.product_id),
+      name: r.name || '',
+      expectedYield: String(r.expected_yield ?? 20),
+      yieldUnit: r.yield_unit || 'pcs',
+      unitWeightGrams: String(r.unit_weight_grams ?? 0),
+      unitWeightUnit: r.unit_weight_unit || 'g',
+      bakeTimeMin: String(r.bake_time_min ?? 24),
+    });
+    setRecIngredients(
+      (r.ingredients || []).length > 0
+        ? (r.ingredients || []).map((i: any) => ({
+            ingredientProductId: String(i.ingredient_product_id),
+            qty: String(i.qty),
+            unit: i.unit || 'kg',
+          }))
+        : [{ ingredientProductId: rawMaterials[0] ? String(rawMaterials[0].id) : '', qty: '1', unit: rawMaterials[0]?.unit || 'kg' }]
+    );
+    setShowRecipeModal(true);
+  };
+
   const saveRecipe = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(''); setOkMsg('');
     try {
-      await apiFetch('/api/recipes', {
-        method: 'POST',
-        body: JSON.stringify({
-          productId: Number(recForm.productId),
-          name: recForm.name,
-          expectedYield: Number(recForm.expectedYield),
-          yieldUnit: recForm.yieldUnit,
-          prepTimeMin: Number(recForm.prepTimeMin),
-          bakeTimeMin: Number(recForm.bakeTimeMin),
-          instructions: recForm.instructions,
-          ingredients: recIngredients.map((i) => ({
-            ingredientProductId: Number(i.ingredientProductId),
-            qty: Number(i.qty),
-            unit: i.unit,
-          })),
-        }),
-      });
+      const payload = {
+        productId: Number(recForm.productId),
+        name: recForm.name,
+        expectedYield: Number(recForm.expectedYield),
+        yieldUnit: recForm.yieldUnit,
+        unitWeightGrams: Number(recForm.unitWeightGrams || 0),
+        unitWeightUnit: recForm.unitWeightUnit || 'g',
+        prepTimeMin: 0,
+        bakeTimeMin: Number(recForm.bakeTimeMin || 0),
+        instructions: '',
+        ingredients: recIngredients.map((i) => ({
+          ingredientProductId: Number(i.ingredientProductId),
+          qty: Number(i.qty),
+          unit: i.unit,
+        })),
+      };
+      const saved = editingRecipe
+        ? await apiFetch<any>(`/api/recipes/${editingRecipe.id}`, { method: 'PUT', body: JSON.stringify(payload) })
+        : await apiFetch<any>('/api/recipes', { method: 'POST', body: JSON.stringify(payload) });
       setShowRecipeModal(false);
-      const firstFin = products.find((p) => p.product_type === 'Finished Good') || products[0];
-      const firstRaw = products.find((p) => p.product_type !== 'Finished Good') || products[0];
-      setRecForm({ productId: firstFin ? String(firstFin.id) : '', name: '', expectedYield: '20', yieldUnit: 'pcs', prepTimeMin: '90', bakeTimeMin: '24', instructions: '' });
-      setRecIngredients([{ ingredientProductId: firstRaw ? String(firstRaw.id) : '', qty: '5', unit: firstRaw?.unit || 'kg' }]);
-      setOkMsg('Recipe created and unit cost updated.');
+      setEditingRecipe(null);
+      setOkMsg(`Recipe ${editingRecipe ? 'updated' : 'created'}. Single unit cost (${formatETB(saved?.unit_cost || 0)}) synced across product, inventory & open orders.`);
       await load();
     } catch (e: any) { setError(e.message); }
   };
 
-  const rawMaterials = products.filter((p) => p.product_type !== 'Finished Good');
-  const materialChoices = rawMaterials.length > 0 ? rawMaterials : products;
+  const handleRemoveRecipe = async () => {
+    if (!confirmRemoveRecipe) return;
+    setError(''); setOkMsg('');
+    try {
+      const res = await apiFetch<{ ok: boolean; message: string }>(`/api/recipes/${confirmRemoveRecipe.id}`, {
+        method: 'DELETE',
+      });
+      setOkMsg(res.message || `Removed recipe "${confirmRemoveRecipe.name}".`);
+      setConfirmRemoveRecipe(null);
+      await load();
+    } catch (e: any) {
+      setError(e.message);
+      setConfirmRemoveRecipe(null);
+    }
+  };
+
+  const submitDailyProduction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(''); setOkMsg('');
+    setDpSaving(true);
+    try {
+      const created = await apiFetch<any>('/api/daily-production', {
+        method: 'POST',
+        body: JSON.stringify({
+          productionDate: dpForm.productionDate,
+          branchId: Number(dpForm.branchId),
+          warehouseId: dpForm.warehouseId ? Number(dpForm.warehouseId) : undefined,
+          productId: Number(dpForm.productId),
+          qtyProduced: Number(dpForm.qtyProduced),
+          wastageQty: Number(dpForm.wastageQty || 0),
+          addToStock: dpForm.addToStock,
+          recordedByName: dpForm.recordedByName,
+          notes: dpForm.notes,
+        }),
+      });
+      setShowDailyProdModal(false);
+      setDpForm((prev) => ({ ...prev, qtyProduced: '', wastageQty: '0', notes: '' }));
+      setOkMsg(`Recorded daily finished goods: ${created.product_name} × ${created.qty_produced} ${created.unit} (${created.record_no}).`);
+      await load();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setDpSaving(false);
+    }
+  };
+
+  const deleteDailyProduction = async (id: number, no: string) => {
+    setError(''); setOkMsg('');
+    try {
+      await apiFetch(`/api/daily-production/${id}`, { method: 'DELETE' });
+      setOkMsg(`Removed daily production record ${no}.`);
+      await load();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const rawMaterials = [...products]
+    .filter((p) => p.product_type !== 'Finished Good')
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  const finishedGoodsSorted = [...products]
+    .filter((p) => p.product_type === 'Finished Good')
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  const materialChoices = rawMaterials.length > 0 ? rawMaterials : [...products].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+
+  const recipeLiveBatchCost = recIngredients.reduce((sum, ing) => {
+    const prod = rawMaterials.find((m) => String(m.id) === ing.ingredientProductId) || products.find((m) => String(m.id) === ing.ingredientProductId);
+    return sum + Number(prod?.cost_price || 0) * Number(ing.qty || 0);
+  }, 0);
+  const recipeLiveUnitCost = recipeLiveBatchCost / Math.max(0.01, Number(recForm.expectedYield || 1));
 
   const getStoreStock = (whIdStr: string, prodIdStr: string) => {
     const whId = Number(whIdStr);
@@ -242,7 +382,8 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
           })),
         }),
       });
-      setOkMsg(`Daily kitchen consumption ${created.consumption_no} recorded (${formatETB(created.total_cost)}). Dashboard Daily Kitchen Expense updated.`);
+      setOkMsg(`Daily kitchen expense ${created.consumption_no} recorded (${formatETB(created.total_cost)}). Dashboard Daily, Weekly & Monthly Expenses updated.`);
+      setShowKcModal(false);
       setKcForm((prev) => ({ ...prev, notes: '' }));
       const first = materialChoices[0];
       if (first) {
@@ -405,7 +546,7 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
         <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
           <div>
             <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Bakery & Pastry Standard Recipes')}</h2>
-            <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">Ingredient BOM, auto-calculated batch &amp; unit costs, prep/bake times, and version history</p>
+            <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">{t('Ingredients, gram/weight measurements, and auto-calculated single unit base cost synced system-wide')}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -416,7 +557,7 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
               <Printer className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Print Preview')}
             </button>
             {hasModuleAccess(user, 'recipes', 'create') && (
-              <button onClick={() => setShowRecipeModal(true)} className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center gap-1.5">
+              <button onClick={openCreateRecipe} className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg flex items-center gap-1.5">
                 <Plus className="w-3.5 h-3.5" /> {t('New Recipe')}
               </button>
             )}
@@ -431,42 +572,87 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
                 <div>
                   <div className="text-xs text-[#B47B2B] dark:text-[#E5B966] font-mono-num">{r.code} · v{r.version}</div>
                   <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6] mt-0.5">{r.name}</h3>
-                  <div className="text-xs text-[#6B5E53] dark:text-[#B5A89B] mt-0.5">
-                    Yield: {r.expected_yield} {r.yield_unit} · Prep {r.prep_time_min}m · Bake {r.bake_time_min}m
+                  <div className="text-xs text-[#6B5E53] dark:text-[#B5A89B] mt-0.5 font-mono-num">
+                    {t('Yield')}: {r.expected_yield} {r.yield_unit}
+                    {Number(r.unit_weight_grams || 0) > 0 ? ` · ${r.unit_weight_grams} ${r.unit_weight_unit || 'g'} / ${r.yield_unit}` : ''}
+                    {Number(r.bake_time_min || 0) > 0 ? ` · ${t('Bake')} ${r.bake_time_min}m` : ''}
                   </div>
                 </div>
-                <div className="text-right">
-                  <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Unit Cost')}</div>
-                  <div className="font-mono-num text-sm font-bold text-[#4A2C1D] dark:text-[#E5B966]">{formatETB(r.unit_cost)}</div>
+                <div className="flex items-start gap-2">
+                  <div className="text-right">
+                    <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Base Unit Cost')}</div>
+                    <div className="font-mono-num text-sm font-bold text-[#4A2C1D] dark:text-[#E5B966]">{formatETB(r.unit_cost)}</div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {hasModuleAccess(user, 'recipes', 'edit') && (
+                      <button
+                        type="button"
+                        onClick={() => openEditRecipe(r)}
+                        title={t('Edit Recipe')}
+                        className="p-1.5 rounded-lg border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#4A2C1D] dark:text-[#E5B966]"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {hasModuleAccess(user, 'recipes', 'delete') && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRemoveRecipe(r)}
+                        title={t('Remove Recipe')}
+                        className="p-1.5 rounded-lg border border-[#FECACA] dark:border-[#7F1D1D] bg-[#FEF2F2] dark:bg-[#2B1414] hover:bg-[#FEE2E2] text-[#B91C1C] dark:text-[#FCA5A5]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
               <div className="border-t border-[#F1ECE4] dark:border-[#2A201A] pt-2.5 text-xs">
-                <div className="font-semibold text-[#4A2C1D] dark:text-[#E5B966] mb-1">Ingredients (Total: {formatETB(r.total_ingredient_cost)})</div>
-                <div className="grid grid-cols-2 gap-1 text-[#6B5E53] dark:text-[#B5A89B]">
+                <div className="font-semibold text-[#4A2C1D] dark:text-[#E5B966] mb-1.5">
+                  {t('Ingredients')} ({t('Batch Cost')}: {formatETB(r.total_ingredient_cost)})
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 text-[#6B5E53] dark:text-[#B5A89B]">
                   {(r.ingredients || []).map((ing: any) => (
-                    <div key={ing.id} className="font-mono-num">
-                      {t(ing.ingredient_name)}: {ing.qty} {ing.unit}
+                    <div key={ing.id} className="font-mono-num flex items-center justify-between gap-2 bg-[#FAF8F5] dark:bg-[#241C17] px-2.5 py-1 rounded">
+                      <span className="truncate">{t(ing.ingredient_name)}</span>
+                      <span className="font-semibold whitespace-nowrap">{ing.qty} {ing.unit}</span>
                     </div>
                   ))}
                 </div>
               </div>
-              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B] bg-[#FAF8F5] dark:bg-[#241C17] p-3 rounded-lg">{r.instructions}</p>
             </div>
           ))}
         </div>
+        {confirmRemoveRecipe && (
+          <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-sm space-y-3">
+              <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Remove Recipe?')}</h3>
+              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+                Are you sure you want to remove <strong>{confirmRemoveRecipe.name}</strong> ({confirmRemoveRecipe.code})?
+                If used in past production orders, it will be archived safely to keep historical batch records intact.
+              </p>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setConfirmRemoveRecipe(null)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">{t('Cancel')}</button>
+                <button type="button" onClick={handleRemoveRecipe} className="px-4 py-2 text-xs bg-[#B91C1C] text-white rounded-lg inline-flex items-center gap-1.5">
+                  <Trash2 className="w-3.5 h-3.5" /> {t('Remove Recipe')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {showRecipeModal && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
             <form onSubmit={saveRecipe} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-lg space-y-3.5 max-h-[90vh] overflow-y-auto">
               <div>
-                <h3 className="text-sm font-semibold">{t('New Recipe')}</h3>
+                <h3 className="text-sm font-semibold">{editingRecipe ? `${t('Edit Recipe')} · ${editingRecipe.code}` : t('New Recipe')}</h3>
                 <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
-                  {t('Define expected batch yield, preparation & baking times, and ingredients to auto-calculate unit cost.')}
+                  {t('Enter ingredients and unit weight measurement. Calculated single unit cost becomes the base cost across products & inventory.')}
                 </p>
               </div>
               <div>
                 <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Finished Product')}</label>
                 <select value={recForm.productId} onChange={(e) => setRecForm({ ...recForm, productId: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-                  {products.filter((p) => p.product_type === 'Finished Good').map((p) => <option key={p.id} value={p.id}>{t(p.name)}</option>)}
+                  {finishedGoodsSorted.map((p) => <option key={p.id} value={p.id}>{t(p.name)}</option>)}
                 </select>
               </div>
               <div>
@@ -476,19 +662,25 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Batch Yield')}</label>
-                  <input type="number" min="1" step="any" placeholder="e.g. 20" value={recForm.expectedYield} onChange={(e) => setRecForm({ ...recForm, expectedYield: e.target.value })} className="w-full px-3 py-2 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                  <input type="number" min="0.01" step="any" placeholder="e.g. 20" value={recForm.expectedYield} onChange={(e) => setRecForm({ ...recForm, expectedYield: e.target.value })} className="w-full px-3 py-2 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
                 </div>
                 <div>
                   <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Yield Unit')}</label>
                   <input placeholder="e.g. pcs" value={recForm.yieldUnit} onChange={(e) => setRecForm({ ...recForm, yieldUnit: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Prep Time (min)')}</label>
-                  <input type="number" min="0" placeholder="e.g. 90" value={recForm.prepTimeMin} onChange={(e) => setRecForm({ ...recForm, prepTimeMin: e.target.value })} className="w-full px-3 py-2 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                  <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Weight / Qty (per unit)')}</label>
+                  <input type="number" min="0" step="any" placeholder="e.g. 150" value={recForm.unitWeightGrams} onChange={(e) => setRecForm({ ...recForm, unitWeightGrams: e.target.value })} className="w-full px-3 py-2 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Bake Time (min)')}</label>
-                  <input type="number" min="0" placeholder="e.g. 24" value={recForm.bakeTimeMin} onChange={(e) => setRecForm({ ...recForm, bakeTimeMin: e.target.value })} className="w-full px-3 py-2 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                  <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Measure Unit')}</label>
+                  <select value={recForm.unitWeightUnit} onChange={(e) => setRecForm({ ...recForm, unitWeightUnit: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                    <option value="g">g (grams)</option>
+                    <option value="kg">kg</option>
+                    <option value="ml">ml</option>
+                    <option value="L">L</option>
+                    <option value="pcs">pcs</option>
+                  </select>
                 </div>
               </div>
 
@@ -521,12 +713,12 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
                       }}
                       className="col-span-6 px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
                     >
-                      {rawMaterials.map((p) => <option key={p.id} value={p.id}>{t(p.name)}</option>)}
+                      {rawMaterials.map((p) => <option key={p.id} value={p.id}>{t(p.name)} ({formatETB(p.cost_price)}/{p.unit})</option>)}
                     </select>
                     <input
                       type="number"
                       step="0.01"
-                      min="0"
+                      min="0.01"
                       aria-label="Quantity"
                       placeholder="Qty"
                       value={ing.qty}
@@ -546,7 +738,7 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
                         copy[idx] = { ...copy[idx], unit: e.target.value };
                         setRecIngredients(copy);
                       }}
-                      className="col-span-2 px-2 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+                      className="col-span-2 px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
                     />
                     <button
                       type="button"
@@ -561,12 +753,19 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
                 ))}
               </div>
 
-              <div>
-                <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Baking Instructions')}</label>
-                <textarea required placeholder="Mix, proof, bake temperature, and cooling steps..." value={recForm.instructions} onChange={(e) => setRecForm({ ...recForm, instructions: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" rows={3} />
+              <div className="bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg p-3 flex items-center justify-between text-xs">
+                <div>
+                  <div className="text-[#6B5E53] dark:text-[#B5A89B]">{t('Batch Ingredient Cost')}</div>
+                  <div className="font-mono-num font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{formatETB(recipeLiveBatchCost)}</div>
+                </div>
+                <div className="text-right">
+                  <div className="text-[#6B5E53] dark:text-[#B5A89B]">{t('Single Unit Base Cost (synced)')}</div>
+                  <div className="font-mono-num text-sm font-bold text-[#4A2C1D] dark:text-[#E5B966]">{formatETB(recipeLiveUnitCost)} / {recForm.yieldUnit || 'pcs'}</div>
+                </div>
               </div>
+
               <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setShowRecipeModal(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">{t('Cancel')}</button>
+                <button type="button" onClick={() => { setShowRecipeModal(false); setEditingRecipe(null); }} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">{t('Cancel')}</button>
                 <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">{t('Save Recipe')}</button>
               </div>
             </form>
@@ -582,6 +781,11 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
     );
   }
 
+  const visibleDailyProduced = dailyProduced.filter((d) => !dailyProducedFilter || d.production_date === dailyProducedFilter);
+  const todayProducedQty = dailyProduced
+    .filter((d) => d.production_date === todayIso)
+    .reduce((sum, d) => sum + Number(d.qty_produced || 0), 0);
+
   return (
     <div className="space-y-5">
       <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
@@ -590,27 +794,117 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
             {mode === 'production_planning' ? t('Daily Production Planning') : t('Bakery Production & Daily Kitchen Consumption')}
           </h2>
           <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
-            {t('Schedule baking batches, record daily kitchen materials used, and track daily kitchen expense on the dashboard')}
+            {t('Record daily finished goods produced, schedule baking batches, and log all daily kitchen expenses in one place')}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {hasModuleAccess(user, 'production', 'create') && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowDailyProdModal(true)}
+                className="px-3.5 py-2 text-xs font-medium bg-[#15803D] hover:bg-[#166534] text-white rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <PackagePlus className="w-3.5 h-3.5" /> {t('Record Finished Good')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowKcModal(true)}
+                className="px-3.5 py-2 text-xs font-medium bg-[#B47B2B] hover:bg-[#9C6820] text-white rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Utensils className="w-3.5 h-3.5" /> {t('Add Daily Kitchen Expenses')}
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={openProductionKitchenReport}
-            className="px-3.5 py-2 text-xs font-medium bg-[#4A2C1D] hover:bg-[#3A2216] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="px-3.5 py-2 text-xs font-medium bg-[#4A2C1D] hover:bg-[#3A2216] text-white rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
-            <Printer className="w-3.5 h-3.5" /> {t('Print Production & Kitchen Report')}
+            <Printer className="w-3.5 h-3.5" /> {t('Print Report')}
           </button>
-          <a
-            href="#daily-kitchen-consumption"
-            className="px-3.5 py-2 text-xs font-medium bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#4A2C1D] dark:text-[#E5B966] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <Utensils className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Daily Kitchen Consumption')}
-          </a>
         </div>
       </div>
       {error && <div className="p-3 bg-[#FEF2F2] dark:bg-[#2B1414] border border-[#FECACA] dark:border-[#7F1D1D] rounded-lg text-xs text-[#B91C1C] dark:text-[#FCA5A5]">{error}</div>}
       {okMsg && <div className="p-3 bg-[#F0FDF4] dark:bg-[#112618] border border-[#BBF7D0] dark:border-[#166534] rounded-lg text-xs text-[#15803D] dark:text-[#86EFAC]">{okMsg}</div>}
+
+      {/* Daily Finished Goods Produced Record (Top of Production) */}
+      <section className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
+              {t('Daily Finished Goods Produced Record')}
+            </h3>
+            <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+              {t('Today Produced')}: <strong className="font-mono-num text-[#15803D] dark:text-[#4ADE80]">{todayProducedQty}</strong> {t('units')} · {visibleDailyProduced.length} {t('record(s)')}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="date"
+              value={dailyProducedFilter}
+              onChange={(e) => setDailyProducedFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+            />
+            {dailyProducedFilter && (
+              <button
+                type="button"
+                onClick={() => setDailyProducedFilter('')}
+                className="px-2.5 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+              >
+                {t('All Dates')}
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-[#F4EFE8] dark:bg-[#241C17] border-b border-[#E8E2D9] dark:border-[#332720]">
+              <tr>
+                <th className="text-left px-4 py-2.5">{t('Record #')}</th>
+                <th className="text-left px-4 py-2.5">{t('Date')}</th>
+                <th className="text-left px-4 py-2.5">{t('Finished Product')}</th>
+                <th className="text-right px-4 py-2.5">{t('Qty Produced')}</th>
+                <th className="text-right px-4 py-2.5">{t('Waste')}</th>
+                <th className="text-right px-4 py-2.5">{t('Base Cost')}</th>
+                <th className="text-left px-4 py-2.5">{t('Recorded By')}</th>
+                {hasModuleAccess(user, 'production', 'delete') && <th className="text-right px-4 py-2.5">{t('Action')}</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+              {visibleDailyProduced.length === 0 ? (
+                <tr>
+                  <td colSpan={hasModuleAccess(user, 'production', 'delete') ? 8 : 7} className="px-4 py-6 text-center text-[#6B5E53] dark:text-[#B5A89B]">
+                    {t('No finished goods production recorded yet. Click "Record Finished Good" above to log daily output.')}
+                  </td>
+                </tr>
+              ) : (
+                visibleDailyProduced.map((dp) => (
+                  <tr key={dp.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+                    <td className="px-4 py-2.5 font-mono-num font-semibold text-[#4A2C1D] dark:text-[#E5B966]">{dp.record_no}</td>
+                    <td className="px-4 py-2.5 font-mono-num whitespace-nowrap">{dp.production_date}</td>
+                    <td className="px-4 py-2.5 font-medium text-[#1F1713] dark:text-[#F5EFE6]">
+                      {t(dp.product_name)}
+                      {dp.warehouse_name && <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{dp.warehouse_name}{dp.add_to_stock ? ' · Added to Stock' : ' · Record Only'}</div>}
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-mono-num font-semibold text-[#15803D] dark:text-[#4ADE80]">{dp.qty_produced} {dp.unit}</td>
+                    <td className="px-4 py-2.5 text-right font-mono-num text-[#B91C1C] dark:text-[#F87171]">{dp.wastage_qty || 0}</td>
+                    <td className="px-4 py-2.5 text-right font-mono-num">{formatETB(dp.total_cost)}</td>
+                    <td className="px-4 py-2.5 text-[#6B5E53] dark:text-[#B5A89B]">{dp.recorded_by_name}</td>
+                    {hasModuleAccess(user, 'production', 'delete') && (
+                      <td className="px-4 py-2.5 text-right">
+                        <button type="button" onClick={() => deleteDailyProduction(dp.id, dp.record_no)} className="p-1 text-[#B91C1C] dark:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#2B1414] rounded" title={t('Remove')}>
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       {/* B2B Credit Order Demand for Production */}
       {creditDemand && (
@@ -1132,6 +1426,155 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
           </form>
         </div>
       )}
+      {showDailyProdModal && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+          <form onSubmit={submitDailyProduction} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-6 w-full max-w-md space-y-3">
+            <div>
+              <h3 className="text-sm font-semibold">{t('Record Daily Finished Goods Produced')}</h3>
+              <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Log finished breads, cakes, or pastries produced today. Uses recipe base cost automatically.')}</p>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Production Date')}</label>
+                <input type="date" required value={dpForm.productionDate} onChange={(e) => setDpForm({ ...dpForm, productionDate: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Destination Store')}</label>
+                <select value={dpForm.warehouseId} onChange={(e) => {
+                  const wh = warehouses.find((w) => String(w.id) === e.target.value);
+                  setDpForm({ ...dpForm, warehouseId: e.target.value, branchId: String(wh?.branch_id || dpForm.branchId) });
+                }} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                  {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Finished Product')}</label>
+              <select required value={dpForm.productId} onChange={(e) => setDpForm({ ...dpForm, productId: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                {finishedGoodsSorted.map((p) => <option key={p.id} value={p.id}>{t(p.name)} ({p.unit})</option>)}
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Qty Produced')}</label>
+                <input type="number" step="0.01" min="0.01" required placeholder="e.g. 120" value={dpForm.qtyProduced} onChange={(e) => setDpForm({ ...dpForm, qtyProduced: e.target.value })} className="w-full px-3 py-2 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Wastage Qty')}</label>
+                <input type="number" step="0.01" min="0" value={dpForm.wastageQty} onChange={(e) => setDpForm({ ...dpForm, wastageQty: e.target.value })} className="w-full px-3 py-2 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Recorded By')}</label>
+              <input required value={dpForm.recordedByName} onChange={(e) => setDpForm({ ...dpForm, recordedByName: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Notes')}</label>
+              <input placeholder="Shift or batch note..." value={dpForm.notes} onChange={(e) => setDpForm({ ...dpForm, notes: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs text-[#1F1713] dark:text-[#F5EFE6]">
+              <input type="checkbox" checked={dpForm.addToStock} onChange={(e) => setDpForm({ ...dpForm, addToStock: e.target.checked })} className="accent-[#15803D]" />
+              {t('Add produced quantity to finished goods stock')}
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowDailyProdModal(false)} className="px-4 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">{t('Cancel')}</button>
+              <button type="submit" disabled={dpSaving} className="px-4 py-2 text-xs bg-[#15803D] text-white rounded-lg disabled:opacity-50">
+                {dpSaving ? t('Saving...') : t('Save Record')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showKcModal && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+          <form onSubmit={submitKitchenConsumption} className="bg-white dark:bg-[#1B1512] rounded-xl border border-[#E8E2D9] dark:border-[#332720] p-5 w-full max-w-2xl space-y-4 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold">{t('Add All Daily Kitchen Expenses')}</h3>
+                <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                  {t('Record all kitchen materials & supplies used today in one place. Totals feed Dashboard Daily, Weekly & Monthly Expenses.')}
+                </p>
+              </div>
+              <button type="button" onClick={() => setShowKcModal(false)} className="text-xs px-2 py-1 border border-[#E8E2D9] dark:border-[#332720] rounded-lg">{t('Close')}</button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Expense Date')}</label>
+                <input type="date" required value={kcForm.consumptionDate} onChange={(e) => setKcForm({ ...kcForm, consumptionDate: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Raw Store / Warehouse')}</label>
+                <select value={kcForm.warehouseId} onChange={(e) => {
+                  const wh = warehouses.find((w) => String(w.id) === e.target.value);
+                  setKcForm({ ...kcForm, warehouseId: e.target.value, branchId: String(wh?.branch_id || kcForm.branchId) });
+                }} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                  {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Kitchen Section')}</label>
+                <select value={kcForm.kitchenSection} onChange={(e) => setKcForm({ ...kcForm, kitchenSection: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                  <option value="Main Bakery Kitchen">Main Bakery Kitchen</option>
+                  <option value="Bread & Viennoiserie Kitchen">Bread &amp; Viennoiserie Kitchen</option>
+                  <option value="Patisserie & Cake Station">Patisserie &amp; Cake Station</option>
+                  <option value="Packaging & Counter Prep">Packaging &amp; Counter Prep</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Recorded By')}</label>
+                <input required value={kcForm.recordedByName} onChange={(e) => setKcForm({ ...kcForm, recordedByName: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+              </div>
+            </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[#4A2C1D] dark:text-[#E5B966]">{t('Daily Expense Items')}</span>
+                <button type="button" onClick={addKcRow} className="px-2.5 py-1 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1">
+                  <Plus className="w-3.5 h-3.5" /> {t('Add Item')}
+                </button>
+              </div>
+              {kcItems.map((it, idx) => (
+                <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                  <select
+                    value={it.productId}
+                    onChange={(e) => {
+                      const prod = materialChoices.find((m) => String(m.id) === e.target.value);
+                      const copy = [...kcItems];
+                      copy[idx] = { ...copy[idx], productId: e.target.value, unit: prod?.unit || copy[idx].unit, unitCost: String(prod?.cost_price ?? copy[idx].unitCost) };
+                      setKcItems(copy);
+                    }}
+                    className="col-span-5 px-2.5 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+                  >
+                    {materialChoices.map((m) => <option key={m.id} value={m.id}>{t(m.name)} ({m.unit})</option>)}
+                  </select>
+                  <input type="number" step="0.01" min="0.01" required placeholder={t('Qty')} value={it.qty} onChange={(e) => { const copy = [...kcItems]; copy[idx] = { ...copy[idx], qty: e.target.value }; setKcItems(copy); }} className="col-span-2 px-2.5 py-1.5 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                  <input type="number" step="0.01" min="0" required placeholder={t('Cost')} value={it.unitCost} onChange={(e) => { const copy = [...kcItems]; copy[idx] = { ...copy[idx], unitCost: e.target.value }; setKcItems(copy); }} className="col-span-2 px-2.5 py-1.5 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                  <span className="col-span-2 text-right font-mono-num text-xs font-semibold">{formatETB(Number(it.qty || 0) * Number(it.unitCost || 0))}</span>
+                  <button type="button" disabled={kcItems.length <= 1} onClick={() => setKcItems(kcItems.filter((_, i) => i !== idx))} className="col-span-1 p-1 text-[#B91C1C] disabled:opacity-30 flex justify-center">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8E2D9] dark:border-[#332720]">
+              <label className="inline-flex items-center gap-2 text-xs">
+                <input type="checkbox" checked={kcForm.deductStock} onChange={(e) => setKcForm({ ...kcForm, deductStock: e.target.checked })} className="accent-[#4A2C1D]" />
+                {t('Deduct from store inventory (FIFO)')}
+              </label>
+              <div className="flex items-center gap-3">
+                <div className="text-right">
+                  <div className="text-[10px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Daily Expense')}</div>
+                  <div className="font-mono-num text-sm font-bold text-[#4A2C1D] dark:text-[#E5B966]">{formatETB(kcLiveTotal)}</div>
+                </div>
+                <button type="submit" disabled={kcSaving} className="px-4 py-2 text-xs font-medium bg-[#B47B2B] text-white rounded-lg disabled:opacity-50">
+                  {kcSaving ? t('Saving...') : t('Save Daily Expenses')}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
       <ReportPrintModal
         report={printReport}
         shop={shopInfo}

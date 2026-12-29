@@ -13,6 +13,39 @@ async function startServer() {
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
+    // In middleware mode with HMR/WS disabled, Vite 8 still injects /@vite/client
+    // which opens a WebSocket and rejects with "WebSocket closed without opened.".
+    // Also, plugins like vite-plugin-pwa call import.meta.hot.send(), which throws
+    // SendBeforeConnectError if transport.connect() never runs. Neutralize the
+    // underlying wsTransport calls so transport connects cleanly as a no-op.
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) return next();
+        const patched = result.code
+          .replaceAll(
+            'await wsTransport.connect(handlers);',
+            'return;'
+          )
+          .replaceAll(
+            'await wsTransport.disconnect();',
+            'return;'
+          )
+          .replaceAll(
+            'wsTransport.send(data);',
+            'return;'
+          )
+          .replace(
+            'const socket = new WebSocket(socketUrl, "vite-ping");',
+            'return false;'
+          );
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(200).send(patched);
+      } catch (err) {
+        next(err);
+      }
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');

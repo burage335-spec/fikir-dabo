@@ -246,18 +246,179 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
         </div>
       </div>
 
-      {/* Primary KPI Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+      {/* 1. Revenues Summary */}
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Revenue Summary')}</h3>
+            <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Completed POS & retail sales tracked separately by period')}</p>
+          </div>
+          <button type="button" onClick={() => onNavigate('sales')} className="text-xs font-medium text-[#15803D] dark:text-[#4ADE80] hover:underline whitespace-nowrap">
+            {t('All Sales')} →
+          </button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          {[
+            { label: t("Today's Revenue"), value: formatETB(k.todaySales), sub: `${k.todayTransactions || 0} ${t('completed receipts')}`, target: 'sales' as PageId },
+            { label: t('Weekly Revenue (7 Days)'), value: formatETB(k.weekSales), sub: `${k.weekTransactions || 0} ${t('completed receipts')}`, target: 'sales' as PageId },
+            { label: t('Monthly Revenue'), value: formatETB(k.monthSales), sub: `${k.monthTransactions || 0} ${t('completed receipts')} · ${t('Net excl. VAT')}: ${formatETB(k.monthNetSales)}`, target: 'business_reports' as PageId },
+          ].map((card) => (
+            <button
+              key={card.label}
+              type="button"
+              onClick={() => onNavigate(card.target)}
+              className="text-left bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#15803D] dark:hover:border-[#4ADE80] rounded-xl p-4 transition-colors group"
+            >
+              <div className="flex items-center justify-between text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+                <span>{card.label}</span>
+                <ArrowUpRight className="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 text-[#15803D] dark:text-[#4ADE80] transition-opacity" />
+              </div>
+              <div className="font-mono-num text-xl font-semibold text-[#15803D] dark:text-[#4ADE80] mt-1.5">{card.value}</div>
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1">{card.sub}</div>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* 2. Expenses Summary (Daily / Weekly / Monthly Kitchen & Operating) */}
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Expenses Summary')}</h3>
+            <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Daily, weekly, and monthly kitchen expenses from Production plus approved operating expenses')}</p>
+          </div>
+          <button type="button" onClick={() => onNavigate('production')} className="text-xs font-medium text-[#B47B2B] dark:text-[#E5B966] hover:underline whitespace-nowrap">
+            {t('Log Kitchen Usage')} →
+          </button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[
+            { label: t('Daily Kitchen Expense'), value: formatETB(k.todayKitchenExpense), sub: `${k.todayKitchenEntries || 0} ${t('logs today')} · ${t('Operating')}: ${formatETB(k.todayOperatingExpense)}`, target: 'production' as PageId },
+            { label: t('Weekly Kitchen Expense'), value: formatETB(k.weekKitchenExpense), sub: `${k.weekKitchenEntries || 0} ${t('logs (7 days)')} · ${t('Operating')}: ${formatETB(k.weekOperatingExpense)}`, target: 'production' as PageId },
+            { label: t('Monthly Kitchen Expense'), value: formatETB(k.monthKitchenExpense), sub: `${k.monthKitchenEntries || 0} ${t('logs this month')} · ${t('Total')}: ${formatETB(k.monthTotalExpense)}`, target: 'production' as PageId },
+            { label: t('Approved Operating Expenses'), value: formatETB(k.totalExpenses), sub: `${t('This month')}: ${formatETB(k.monthOperatingExpense)}`, target: 'expenses' as PageId },
+          ].map((card) => (
+            <button
+              key={card.label}
+              type="button"
+              onClick={() => onNavigate(card.target)}
+              className="text-left bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B91C1C] dark:hover:border-[#F87171] rounded-xl p-4 transition-colors group"
+            >
+              <div className="flex items-center justify-between text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+                <span>{card.label}</span>
+                <ArrowUpRight className="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 text-[#B91C1C] dark:text-[#F87171] transition-opacity" />
+              </div>
+              <div className="font-mono-num text-xl font-semibold text-[#B91C1C] dark:text-[#F87171] mt-1.5">{card.value}</div>
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1">{card.sub}</div>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* 3. Profits Summary */}
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Profit Summary')}</h3>
+            <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Gross profit and net profit calculated separately from revenue and expenses')}</p>
+          </div>
+          <button type="button" onClick={() => onNavigate('financial_reports')} className="text-xs font-medium text-[#4A2C1D] dark:text-[#E5B966] hover:underline whitespace-nowrap">
+            {t('Financial Reports')} →
+          </button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <button
+            type="button"
+            onClick={() => onNavigate('financial_reports')}
+            className="text-left bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] dark:hover:border-[#D9A441] rounded-xl p-4 transition-colors group"
+          >
+            <div className="flex items-center justify-between text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+              <span>{t('Gross Profit')}</span>
+              <span className="font-mono-num text-[11px] font-semibold text-[#4A2C1D] dark:text-[#E5B966]">{Number(k.grossProfitMargin || 0).toFixed(1)}%</span>
+            </div>
+            <div className={`font-mono-num text-xl font-semibold mt-1.5 ${Number(k.grossProfit || 0) >= 0 ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#B91C1C] dark:text-[#F87171]'}`}>
+              {formatETB(k.grossProfit)}
+            </div>
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1">
+              {t('Net Sales')}: {formatETB(k.monthNetSales)} − COGS: {formatETB(k.monthCogs)}
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('financial_reports')}
+            className="text-left bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] dark:hover:border-[#D9A441] rounded-xl p-4 transition-colors group"
+          >
+            <div className="flex items-center justify-between text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+              <span>{t('Net Profit')}</span>
+              <span className="font-mono-num text-[11px] font-semibold text-[#4A2C1D] dark:text-[#E5B966]">{Number(k.netProfitMargin || 0).toFixed(1)}%</span>
+            </div>
+            <div className={`font-mono-num text-xl font-semibold mt-1.5 ${Number(k.netProfit || 0) >= 0 ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#B91C1C] dark:text-[#F87171]'}`}>
+              {formatETB(k.netProfit)}
+            </div>
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1">
+              {t('After')} {formatETB(k.totalExpenses)} {t('approved expenses')}
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('accounting')}
+            className="text-left bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] dark:hover:border-[#D9A441] rounded-xl p-4 transition-colors group"
+          >
+            <div className="flex items-center justify-between text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+              <span>{t('Cash & Bank Balances')}</span>
+              <ArrowUpRight className="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 text-[#B47B2B] dark:text-[#E5B966] transition-opacity" />
+            </div>
+            <div className="font-mono-num text-xl font-semibold text-[#4A2C1D] dark:text-[#E5B966] mt-1.5">{formatETB(k.cashBankBalance)}</div>
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1">Cash, CBE, Dashen &amp; Telebirr</div>
+          </button>
+        </div>
+      </section>
+
+      {/* 4. Credit Receivables Cash Summary (No Credit Limit Shown) */}
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Credit Receivables Cash Summary')}</h3>
+            <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Cash given on credit separated from sales revenue and operating profit')}</p>
+          </div>
+          <button type="button" onClick={() => onNavigate('credit_orders')} className="text-xs font-medium text-[#B45309] dark:text-[#FBBF24] hover:underline whitespace-nowrap">
+            {t('Manage Credit Orders')} →
+          </button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <button
+            type="button"
+            onClick={() => onNavigate('credit_orders')}
+            className="text-left bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B45309] dark:hover:border-[#FBBF24] rounded-xl p-4 transition-colors"
+          >
+            <div className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Receivable Cash (Credits)')}</div>
+            <div className="font-mono-num text-xl font-semibold text-[#B45309] dark:text-[#FBBF24] mt-1.5">{formatETB(cs.totalOwed)}</div>
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1">{cs.clientsOwingCount} {t('credit clients owing')}</div>
+          </button>
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
+            <div className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">{t('Delivered Credit Receivable')}</div>
+            <div className="font-mono-num text-xl font-semibold text-[#1F1713] dark:text-[#F5EFE6] mt-1.5">{formatETB(cs.totalDeliveredReceivable)}</div>
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1">{t('Awaiting cash collection')}</div>
+          </div>
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
+            <div className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">{t('Pending Credit Orders')}</div>
+            <div className="font-mono-num text-xl font-semibold text-[#1F1713] dark:text-[#F5EFE6] mt-1.5">{formatETB(cs.totalPendingOrders)}</div>
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1">{t('Undelivered unpaid orders')}</div>
+          </div>
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
+            <div className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">{t('Credit Cash Collected')}</div>
+            <div className="font-mono-num text-xl font-semibold text-[#15803D] dark:text-[#4ADE80] mt-1.5">{formatETB(cs.totalPaid)}</div>
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1">{t('Total Ordered')}: {formatETB(cs.totalOrdered)}</div>
+          </div>
+        </div>
+      </section>
+
+      {/* Operational Snapshot Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         {[
-          { label: t("Today's Total Sales"), value: formatETB(k.todaySales), sub: `${k.todayTransactions || 0} completed receipts`, target: 'sales' as PageId },
-          { label: t('Daily Kitchen Expense'), value: formatETB(k.todayKitchenExpense), sub: `${k.todayKitchenEntries || 0} kitchen logs · ${formatETB(k.periodKitchenExpense)}`, target: 'production' as PageId },
-          { label: t('Monthly Sales (Dec)'), value: formatETB(k.monthSales), sub: 'Incl. 15% VAT & retail', target: 'business_reports' as PageId },
-          { label: t('Gross Profit'), value: formatETB(k.grossProfit), sub: 'Net sales minus COGS', target: 'financial_reports' as PageId },
-          { label: t('Net Profit'), value: formatETB(k.netProfit), sub: `After ${formatETB(k.totalExpenses)} expenses`, target: 'financial_reports' as PageId },
-          { label: t('Cash & Bank Balances'), value: formatETB(k.cashBankBalance), sub: 'Cash, CBE, Dashen & Telebirr', target: 'accounting' as PageId },
           { label: t('Current Inventory Value'), value: formatETB(k.inventoryValue), sub: 'FIFO warehouse valuation', target: 'inventory' as PageId },
           { label: t('Pending Purchases'), value: formatETB(k.pendingPurchasesValue), sub: `${k.pendingPurchasesCount || 0} open POs`, target: 'purchasing' as PageId },
-          { label: t('Receivables / Payables'), value: formatETB(k.customerBalances), sub: `Payable: ${formatETB(k.supplierBalances)}`, target: 'customers' as PageId },
+          { label: t('Supplier Payables'), value: formatETB(k.supplierBalances), sub: `${t('Customer Balances')}: ${formatETB(k.customerBalances)}`, target: 'suppliers' as PageId },
         ].map((card) => (
           <button
             key={card.label}
@@ -269,8 +430,8 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
               <span>{card.label}</span>
               <ArrowUpRight className="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 text-[#B47B2B] dark:text-[#E5B966] transition-opacity" />
             </div>
-            <div className="font-mono-num text-xl font-semibold text-[#1F1713] dark:text-[#F5EFE6] mt-1.5">{card.value}</div>
-            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1">{card.sub}</div>
+            <div className="font-mono-num text-lg font-semibold text-[#1F1713] dark:text-[#F5EFE6] mt-1">{card.value}</div>
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5">{card.sub}</div>
           </button>
         ))}
       </div>

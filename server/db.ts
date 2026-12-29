@@ -456,6 +456,35 @@ export function initDatabase() {
       line_total REAL NOT NULL DEFAULT 0
     );
 
+    CREATE TABLE IF NOT EXISTS store_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      request_no TEXT NOT NULL UNIQUE,
+      branch_id INTEGER NOT NULL REFERENCES branches(id),
+      warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),
+      department_name TEXT NOT NULL,
+      requested_by_name TEXT NOT NULL,
+      request_date TEXT NOT NULL,
+      needed_by_date TEXT,
+      status TEXT NOT NULL DEFAULT 'Pending',
+      total_est_cost REAL NOT NULL DEFAULT 0,
+      notes TEXT,
+      created_by INTEGER REFERENCES users(id),
+      approved_by INTEGER REFERENCES users(id),
+      approved_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS store_request_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      request_id INTEGER NOT NULL REFERENCES store_requests(id) ON DELETE CASCADE,
+      product_id INTEGER NOT NULL REFERENCES products(id),
+      qty REAL NOT NULL,
+      unit TEXT NOT NULL,
+      unit_cost REAL NOT NULL DEFAULT 0,
+      line_total REAL NOT NULL DEFAULT 0,
+      notes TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS suppliers (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       code TEXT NOT NULL UNIQUE,
@@ -532,9 +561,11 @@ export function initDatabase() {
       version INTEGER NOT NULL DEFAULT 1,
       expected_yield REAL NOT NULL DEFAULT 1,
       yield_unit TEXT NOT NULL DEFAULT 'pcs',
-      prep_time_min INTEGER NOT NULL DEFAULT 30,
+      prep_time_min INTEGER NOT NULL DEFAULT 0,
       bake_time_min INTEGER NOT NULL DEFAULT 25,
-      instructions TEXT NOT NULL,
+      unit_weight_grams REAL NOT NULL DEFAULT 0,
+      unit_weight_unit TEXT NOT NULL DEFAULT 'g',
+      instructions TEXT NOT NULL DEFAULT '',
       total_ingredient_cost REAL NOT NULL DEFAULT 0,
       unit_cost REAL NOT NULL DEFAULT 0,
       is_active INTEGER NOT NULL DEFAULT 1,
@@ -575,6 +606,25 @@ export function initDatabase() {
       notes TEXT,
       created_by INTEGER REFERENCES users(id),
       completed_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS daily_production_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      record_no TEXT NOT NULL UNIQUE,
+      production_date TEXT NOT NULL,
+      branch_id INTEGER NOT NULL REFERENCES branches(id),
+      warehouse_id INTEGER REFERENCES warehouses(id),
+      product_id INTEGER NOT NULL REFERENCES products(id),
+      qty_produced REAL NOT NULL,
+      wastage_qty REAL NOT NULL DEFAULT 0,
+      unit TEXT NOT NULL DEFAULT 'pcs',
+      unit_cost REAL NOT NULL DEFAULT 0,
+      total_cost REAL NOT NULL DEFAULT 0,
+      add_to_stock INTEGER NOT NULL DEFAULT 1,
+      recorded_by_name TEXT NOT NULL,
+      notes TEXT,
+      created_by INTEGER REFERENCES users(id),
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -2402,6 +2452,44 @@ export function initDatabase() {
       db.exec('ROLLBACK');
       throw err;
     }
+  }
+
+  // Idempotent migration: remove the 5 requested employees from the active directory
+  // (soft-marked as 'Removed' to preserve historical approved payroll run totals)
+  const removeFiveDone = db.prepare("SELECT value FROM system_settings WHERE key = 'remove_five_employees_v1'").get() as { value: string } | undefined;
+  if (removeFiveDone?.value !== '1') {
+    db.exec('BEGIN');
+    try {
+      const targetCodes = ['EMP-028', 'EMP-030', 'EMP-032', 'EMP-033', 'EMP-065'];
+      const placeholders = targetCodes.map(() => '?').join(',');
+      db.prepare(`
+        UPDATE employees
+        SET status = 'Removed'
+        WHERE emp_code IN (${placeholders})
+           OR LOWER(TRIM(full_name)) IN (
+             'wondimu tedla', 'wendimu tedla',
+             'tesmamach ebisa', 'tesmamach abiso',
+             'hana teshome',
+             'elsa',
+             'demelash deresso', 'demelash dersso'
+           )
+      `).run(...targetCodes);
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('remove_five_employees_v1', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Idempotent column migration: add unit_weight_grams / unit_weight_unit to recipes table
+  const recipeCols = db.prepare('PRAGMA table_info(recipes)').all() as Array<{ name: string }>;
+  const recipeColNames = new Set(recipeCols.map((c) => c.name));
+  if (!recipeColNames.has('unit_weight_grams')) {
+    db.exec('ALTER TABLE recipes ADD COLUMN unit_weight_grams REAL NOT NULL DEFAULT 0');
+  }
+  if (!recipeColNames.has('unit_weight_unit')) {
+    db.exec("ALTER TABLE recipes ADD COLUMN unit_weight_unit TEXT NOT NULL DEFAULT 'g'");
   }
 
   const hasRemotePg = Boolean(

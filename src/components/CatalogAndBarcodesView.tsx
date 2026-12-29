@@ -5,6 +5,8 @@ import { getAmharicName, usePreferences } from '../i18n.tsx';
 import { formatETB, hasModuleAccess, type AuthUser } from '../types.ts';
 import { BarcodeSvg } from './BarcodeSvg.tsx';
 import { InventoryCountsPanel } from './InventoryCountsPanel.tsx';
+import { InventoryAndPurchasingView } from './InventoryAndPurchasingView.tsx';
+import { StoreRequestsPanel } from './StoreRequestsPanel.tsx';
 
 export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'categories' | 'product_images' | 'barcodes'; user: AuthUser }) {
   const { lang, t } = usePreferences();
@@ -18,7 +20,7 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
   const [error, setError] = useState('');
   const [okMsg, setOkMsg] = useState('');
   const [showProdModal, setShowProdModal] = useState(false);
-  const [showCountsTab, setShowCountsTab] = useState(false);
+  const [productSubTab, setProductSubTab] = useState<'catalog' | 'finished' | 'store_request' | 'purchase_request' | 'issuing' | 'receiving' | 'daily_report'>('catalog');
   const [skuManual, setSkuManual] = useState(false);
   const [skuLoading, setSkuLoading] = useState(false);
   const [skuMeta, setSkuMeta] = useState<{ prefix: string; lastCode: string | null }>({ prefix: '', lastCode: null });
@@ -616,7 +618,10 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
   const filteredProducts = products
     .filter((p) => {
       const matchActive = showArchived ? true : Boolean(p.is_active);
-      const matchType = typeFilter === 'all' || p.product_type === typeFilter;
+      const matchType =
+        productSubTab === 'finished'
+          ? p.product_type === 'Finished Good'
+          : typeFilter === 'all' || p.product_type === typeFilter;
       const q = search.trim().toLowerCase();
       const amName = (getAmharicName(p.name) || '').toLowerCase();
       const matchQ = !q || p.name.toLowerCase().includes(q) || amName.includes(q) || p.code.toLowerCase().includes(q) || String(p.barcode).toLowerCase().includes(q);
@@ -634,13 +639,64 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
       return Number(a.id || 0) - Number(b.id || 0);
     });
 
-  // Products Master Catalog
+  const showCatalogTable = productSubTab === 'catalog' || productSubTab === 'finished';
+
+  // Products Master Catalog & Store Workflow Hub
   return (
     <div className="space-y-4">
+      <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-2 flex flex-wrap items-center gap-1.5">
+        {[
+          { id: 'catalog', label: t('All Products') },
+          { id: 'finished', label: t('Finished Goods') },
+          { id: 'store_request', label: t('Store Request') },
+          { id: 'purchase_request', label: t('Purchase Request') },
+          { id: 'issuing', label: t('Issuing (SIV)') },
+          { id: 'receiving', label: t('Receiving (GRN)') },
+          { id: 'daily_report', label: t('Daily Store Report') },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setProductSubTab(tab.id as any)}
+            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+              productSubTab === tab.id
+                ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+                : 'bg-[#FAF8F5] dark:bg-[#241C17] text-[#1F1713] dark:text-[#F5EFE6] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {productSubTab === 'store_request' && (
+        <StoreRequestsPanel user={user} warehouses={warehouses} products={products} />
+      )}
+      {productSubTab === 'purchase_request' && (
+        <InventoryAndPurchasingView mode="purchasing" user={user} embedded={true} />
+      )}
+      {productSubTab === 'issuing' && (
+        <InventoryAndPurchasingView mode="stock_issuing" user={user} embedded={true} />
+      )}
+      {productSubTab === 'receiving' && (
+        <InventoryAndPurchasingView mode="stock_receiving" user={user} embedded={true} />
+      )}
+      {productSubTab === 'daily_report' && (
+        <InventoryCountsPanel user={user} warehouses={warehouses} defaultCountType="Daily" onStockChanged={load} />
+      )}
+
+      {showCatalogTable && (
+      <>
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
         <div>
-          <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Master Product & Material Catalog')}</h2>
-          <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">{t('Create, edit, and remove finished pastries, breads, cakes, raw materials, packaging, and pricing')}</p>
+          <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
+            {productSubTab === 'finished' ? t('Finished Goods Products') : t('Master Product & Material Catalog')}
+          </h2>
+          <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+            {productSubTab === 'finished'
+              ? t('Breads, cakes, pastries, and cookies tracked separately from raw material inventory')
+              : t('Create, edit, and remove finished pastries, breads, cakes, raw materials, packaging, and pricing')}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
@@ -652,41 +708,26 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
               className="pl-8 pr-3 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg w-48"
             />
           </div>
-          <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} className="px-2.5 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-            <option value="all">{t('All Types')}</option>
-            <option value="Finished Good">Finished Good</option>
-            <option value="Raw Material">Raw Material</option>
-            <option value="Packaging">Packaging</option>
-            <option value="Consumables">Consumables</option>
-          </select>
+          {productSubTab === 'catalog' && (
+            <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} className="px-2.5 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+              <option value="all">{t('All Types')}</option>
+              <option value="Finished Good">Finished Good</option>
+              <option value="Consumables">Consumables</option>
+              <option value="Packaging">Packaging</option>
+              <option value="Raw Material">Raw Material</option>
+            </select>
+          )}
           <label className="inline-flex items-center gap-1.5 text-xs text-[#6B5E53] dark:text-[#B5A89B] px-2">
             <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} className="accent-[#4A2C1D]" />
             {t('Show Archived')}
           </label>
-          {hasModuleAccess(user, 'inventory', 'view') && (
-            <button
-              type="button"
-              onClick={() => setShowCountsTab((v) => !v)}
-              className={`px-3 py-2 text-xs rounded-lg border flex items-center gap-1.5 transition-colors ${
-                showCountsTab
-                  ? 'bg-[#B47B2B] text-white border-[#B47B2B]'
-                  : 'bg-[#FAF8F5] dark:bg-[#241C17] border-[#E8E2D9] dark:border-[#332720] text-[#4A2C1D] dark:text-[#E5B966] hover:border-[#B47B2B]'
-              }`}
-            >
-              <ClipboardList className="w-3.5 h-3.5" /> {showCountsTab ? t('Back to Products') : t('Inventory Counts')}
-            </button>
-          )}
-          {!showCountsTab && hasModuleAccess(user, 'products', 'create') && (
+          {hasModuleAccess(user, 'products', 'create') && (
             <button onClick={openCreateProduct} className="px-3.5 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg flex items-center gap-1.5">
               <Plus className="w-3.5 h-3.5" /> {t('Add Product')}
             </button>
           )}
         </div>
       </div>
-      {showCountsTab ? (
-        <InventoryCountsPanel user={user} warehouses={warehouses} onStockChanged={load} />
-      ) : (
-      <>
       {error && <div className="p-3 bg-[#FEF2F2] dark:bg-[#2B1414] border border-[#FECACA] dark:border-[#7F1D1D] rounded-lg text-xs text-[#B91C1C] dark:text-[#FCA5A5]">{error}</div>}
       {okMsg && <div className="p-3 bg-[#F0FDF4] dark:bg-[#112618] border border-[#BBF7D0] dark:border-[#166534] rounded-lg text-xs text-[#15803D] dark:text-[#86EFAC]">{okMsg}</div>}
       <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">

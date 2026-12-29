@@ -27,6 +27,8 @@ interface InventoryCountsPanelProps {
   warehouses?: any[];
   onStockChanged?: () => void | Promise<void>;
   settings?: Record<string, string>;
+  materialsOnly?: boolean;
+  defaultCountType?: CountType;
 }
 
 function roundQty(v: number): number {
@@ -42,9 +44,11 @@ export function InventoryCountsPanel({
   warehouses: externalWarehouses,
   onStockChanged,
   settings: externalSettings,
+  materialsOnly = false,
+  defaultCountType = 'Daily',
 }: InventoryCountsPanelProps) {
   const { t } = usePreferences();
-  const [activeType, setActiveType] = useState<CountType>('Daily');
+  const [activeType, setActiveType] = useState<CountType>(defaultCountType);
   const [warehouses, setWarehouses] = useState<any[]>(externalWarehouses || []);
   const [settings, setSettings] = useState<Record<string, string>>(externalSettings || {});
   const [counts, setCounts] = useState<any[]>([]);
@@ -70,7 +74,7 @@ export function InventoryCountsPanel({
   }>({
     countDate: new Date().toISOString().slice(0, 10),
     warehouseId: 'all',
-    productType: 'all',
+    productType: materialsOnly ? 'Raw Material' : 'all',
     notes: '',
   });
 
@@ -519,11 +523,11 @@ export function InventoryCountsPanel({
                     onChange={(e) => setGenForm({ ...genForm, productType: e.target.value })}
                     className="w-full px-3 py-2 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
                   >
-                    <option value="all">{t('All Types')}</option>
-                    <option value="Finished Good">Finished Good</option>
-                    <option value="Raw Material">Raw Material</option>
-                    <option value="Packaging">Packaging</option>
+                    {!materialsOnly && <option value="all">{t('All Types')}</option>}
+                    {!materialsOnly && <option value="Finished Good">Finished Good</option>}
                     <option value="Consumables">Consumables</option>
+                    <option value="Packaging">Packaging</option>
+                    <option value="Raw Material">Raw Material</option>
                   </select>
                 </div>
                 <div>

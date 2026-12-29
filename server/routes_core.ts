@@ -159,6 +159,7 @@ coreRouter.post('/auth/change-password', requireAuth, (req, res) => {
 coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view'), (req, res) => {
   const branchId = req.query.branchId && req.query.branchId !== 'all' ? Number(req.query.branchId) : null;
   const today = new Date().toISOString().slice(0, 10);
+  const weekStart = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
   const currentMonth = today.slice(0, 7);
   const defaultFrom = new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
   const expiryHorizon = new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10);
@@ -174,11 +175,17 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
     WHERE status = 'Completed' AND substr(created_at, 1, 10) = ? ${branchClause}
   `).get(today, ...bArgs) as { total: number; count: number };
 
+  const weekSales = db.prepare(`
+    SELECT COALESCE(SUM(total_amount), 0) as total, COUNT(*) as count
+    FROM pos_transactions
+    WHERE status = 'Completed' AND substr(created_at, 1, 10) BETWEEN ? AND ? ${branchClause}
+  `).get(weekStart, today, ...bArgs) as { total: number; count: number };
+
   const monthSales = db.prepare(`
-    SELECT COALESCE(SUM(total_amount), 0) as total, COALESCE(SUM(tax_amount), 0) as tax
+    SELECT COALESCE(SUM(total_amount), 0) as total, COALESCE(SUM(tax_amount), 0) as tax, COUNT(*) as count
     FROM pos_transactions
     WHERE status = 'Completed' AND substr(created_at, 1, 7) = ? ${branchClause}
-  `).get(currentMonth, ...bArgs) as { total: number; tax: number };
+  `).get(currentMonth, ...bArgs) as { total: number; tax: number; count: number };
 
   const cogsRow = db.prepare(`
     SELECT COALESCE(SUM(i.qty * i.unit_cost), 0) as cogs
@@ -192,8 +199,26 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
     WHERE status = 'Approved' ${branchClause}
   `).get(...bArgs) as { total: number }).total;
 
-  const grossProfit = (monthSales.total - monthSales.tax) - cogsRow.cogs;
-  const netProfit = grossProfit - totalExpenses;
+  const todayOperatingExpense = (db.prepare(`
+    SELECT COALESCE(SUM(amount), 0) as total FROM expenses
+    WHERE status = 'Approved' AND expense_date = ? ${branchClause}
+  `).get(today, ...bArgs) as { total: number }).total;
+
+  const weekOperatingExpense = (db.prepare(`
+    SELECT COALESCE(SUM(amount), 0) as total FROM expenses
+    WHERE status = 'Approved' AND expense_date BETWEEN ? AND ? ${branchClause}
+  `).get(weekStart, today, ...bArgs) as { total: number }).total;
+
+  const monthOperatingExpense = (db.prepare(`
+    SELECT COALESCE(SUM(amount), 0) as total FROM expenses
+    WHERE status = 'Approved' AND substr(expense_date, 1, 7) = ? ${branchClause}
+  `).get(currentMonth, ...bArgs) as { total: number }).total;
+
+  const monthNetSales = Number((monthSales.total - monthSales.tax).toFixed(2));
+  const grossProfit = Number((monthNetSales - cogsRow.cogs).toFixed(2));
+  const grossProfitMargin = monthNetSales > 0 ? Number(((grossProfit / monthNetSales) * 100).toFixed(1)) : 0;
+  const netProfit = Number((grossProfit - totalExpenses).toFixed(2));
+  const netProfitMargin = monthNetSales > 0 ? Number(((netProfit / monthNetSales) * 100).toFixed(1)) : 0;
 
   const cashBank = (db.prepare(`
     SELECT COALESCE(SUM(balance), 0) as total FROM accounts WHERE code IN ('1000', '1010', '1020', '1030')
@@ -294,6 +319,18 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
     FROM kitchen_consumptions
     WHERE consumption_date = ? ${branchClause}
   `).get(currentDay, ...bArgs) as { total: number; count: number };
+
+  const weekKitchen = db.prepare(`
+    SELECT COALESCE(SUM(total_cost), 0) as total, COUNT(*) as count
+    FROM kitchen_consumptions
+    WHERE consumption_date BETWEEN ? AND ? ${branchClause}
+  `).get(weekStart, currentDay, ...bArgs) as { total: number; count: number };
+
+  const monthKitchen = db.prepare(`
+    SELECT COALESCE(SUM(total_cost), 0) as total, COUNT(*) as count
+    FROM kitchen_consumptions
+    WHERE substr(consumption_date, 1, 7) = ? ${branchClause}
+  `).get(currentMonth, ...bArgs) as { total: number; count: number };
 
   const periodKitchen = db.prepare(`
     SELECT COALESCE(SUM(total_cost), 0) as total, COUNT(*) as count
@@ -411,10 +448,23 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
     kpis: {
       todaySales: todaySales.total,
       todayTransactions: todaySales.count,
+      weekSales: weekSales.total,
+      weekTransactions: weekSales.count,
       monthSales: monthSales.total,
+      monthTransactions: monthSales.count,
+      monthNetSales,
+      monthCogs: Number(cogsRow.cogs.toFixed(2)),
       totalExpenses,
+      todayOperatingExpense,
+      weekOperatingExpense,
+      monthOperatingExpense,
+      todayTotalExpense: Number((todayOperatingExpense + todayKitchen.total).toFixed(2)),
+      weekTotalExpense: Number((weekOperatingExpense + weekKitchen.total).toFixed(2)),
+      monthTotalExpense: Number((monthOperatingExpense + monthKitchen.total).toFixed(2)),
       grossProfit,
+      grossProfitMargin,
       netProfit,
+      netProfitMargin,
       cashBankBalance: cashBank,
       pendingPurchasesCount: pendingPurchases.count,
       pendingPurchasesValue: pendingPurchases.total,
@@ -423,6 +473,10 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
       supplierBalances,
       todayKitchenExpense: todayKitchen.total,
       todayKitchenEntries: todayKitchen.count,
+      weekKitchenExpense: weekKitchen.total,
+      weekKitchenEntries: weekKitchen.count,
+      monthKitchenExpense: monthKitchen.total,
+      monthKitchenEntries: monthKitchen.count,
       periodKitchenExpense: periodKitchen.total,
       periodKitchenEntries: periodKitchen.count,
     },
