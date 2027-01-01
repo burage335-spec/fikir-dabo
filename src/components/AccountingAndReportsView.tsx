@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Printer, Check, Plus, CalendarClock, Trash2, Edit3, Play } from 'lucide-react';
+import { Download, Printer, Check, Plus, CalendarClock, Trash2, Edit3, Play, Building2, Save } from 'lucide-react';
 import { apiFetch } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import { exportRowsToCSV, formatETB, hasModuleAccess, type AuthUser } from '../types.ts';
@@ -62,7 +62,10 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
     expenseDate: new Date().toISOString().slice(0, 10),
   });
   const [expTypeFilter, setExpTypeFilter] = useState<'All' | 'Permanent' | 'One-Off' | 'Maintenance' | 'Insurance'>('All');
+  const [permTableFilter, setPermTableFilter] = useState<'utilities' | 'all'>('utilities');
   const [postAmounts, setPostAmounts] = useState<Record<number, string>>({});
+  const [rentDrafts, setRentDrafts] = useState<Record<number, { amount: string; paymentAccountCode: string }>>({});
+  const [savingBranchRentId, setSavingBranchRentId] = useState<number | null>(null);
   const [confirmDeletePermId, setConfirmDeletePermId] = useState<number | null>(null);
   const [showPermExpModal, setShowPermExpModal] = useState(false);
   const [editingPermExp, setEditingPermExp] = useState<any>(null);
@@ -105,6 +108,19 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
         const next = { ...prev };
         for (const p of perms) {
           if (next[p.id] === undefined) next[p.id] = String(p.default_amount);
+        }
+        return next;
+      });
+      setRentDrafts((prev) => {
+        const next = { ...prev };
+        for (const b of brs) {
+          const rentRow = perms.find((p: any) => Number(p.branch_id) === Number(b.id) && p.category === 'House / Shop Rent');
+          next[b.id] = {
+            amount: prev[b.id]?.amount !== undefined && rentRow === undefined
+              ? prev[b.id].amount
+              : String(rentRow?.default_amount ?? 0),
+            paymentAccountCode: rentRow?.payment_account_code || prev[b.id]?.paymentAccountCode || '1010',
+          };
         }
         return next;
       });
@@ -226,6 +242,75 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
     } catch (e: any) { setError(e.message); }
   };
 
+  const saveBranchRent = async (branch: any, recordNow = false) => {
+    setError(''); setOkMsg('');
+    const draft = rentDrafts[branch.id] || { amount: '0', paymentAccountCode: '1010' };
+    const amt = Number(draft.amount || 0);
+    if (Number.isNaN(amt) || amt < 0) {
+      setError(`Please enter a valid non-negative rent amount for ${branch.name}.`);
+      return;
+    }
+    if (recordNow && amt <= 0) {
+      setError(`Enter a rent amount greater than 0 ETB for ${branch.name} before recording.`);
+      return;
+    }
+    setSavingBranchRentId(branch.id);
+    try {
+      const existing = permanentExpenses.find(
+        (p) => Number(p.branch_id) === Number(branch.id) && p.category === 'House / Shop Rent'
+      );
+      let rentRecord = existing;
+      if (existing) {
+        rentRecord = await apiFetch(`/api/permanent-expenses/${existing.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            branchId: Number(branch.id),
+            category: 'House / Shop Rent',
+            title: existing.title || `${branch.name} — House & Shop Rent`,
+            defaultAmount: amt,
+            frequency: 'Monthly',
+            paymentAccountCode: draft.paymentAccountCode || '1010',
+            dueDay: existing.due_day || 1,
+            notes: existing.notes || `Monthly rent lease for ${branch.name}`,
+            isActive: true,
+          }),
+        });
+      } else {
+        rentRecord = await apiFetch('/api/permanent-expenses', {
+          method: 'POST',
+          body: JSON.stringify({
+            branchId: Number(branch.id),
+            category: 'House / Shop Rent',
+            title: `${branch.name} — House & Shop Rent`,
+            defaultAmount: amt,
+            frequency: 'Monthly',
+            paymentAccountCode: draft.paymentAccountCode || '1010',
+            dueDay: 1,
+            notes: `Monthly rent lease for ${branch.name}`,
+          }),
+        });
+      }
+      if (recordNow && rentRecord?.id) {
+        await apiFetch(`/api/permanent-expenses/${rentRecord.id}/post`, {
+          method: 'POST',
+          body: JSON.stringify({
+            amount: amt,
+            expenseDate: new Date().toISOString().slice(0, 10),
+            description: `${branch.name} Monthly House & Shop Rent`,
+          }),
+        });
+        setOkMsg(`Saved & recorded monthly rent for ${branch.name} (${formatETB(amt)}) for approval.`);
+      } else {
+        setOkMsg(`Saved monthly house rent for ${branch.name} (${formatETB(amt)}).`);
+      }
+      await load();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setSavingBranchRentId(null);
+    }
+  };
+
   const postManualJournal = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(''); setOkMsg('');
@@ -269,6 +354,25 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
     if (p.frequency === 'Weekly') return sum + amt * 4;
     return sum + amt;
   }, 0);
+  const branchRentCards = branches
+    .filter((b) => b.is_active !== 0)
+    .map((b) => {
+      const record = permanentExpenses.find(
+        (p) => Number(p.branch_id) === Number(b.id) && p.category === 'House / Shop Rent'
+      );
+      return { branch: b, record };
+    });
+  const totalBranchRentMonthly = branchRentCards.reduce(
+    (sum, item) => sum + Number(item.record?.default_amount || 0),
+    0
+  );
+  const configuredBranchRentCount = branchRentCards.filter(
+    (item) => Number(item.record?.default_amount || 0) > 0
+  ).length;
+  const visiblePermanentRows =
+    permTableFilter === 'all'
+      ? permanentExpenses
+      : permanentExpenses.filter((p) => p.category !== 'House / Shop Rent');
   const filteredExpenses = expenses.filter((ex) => {
     if (expTypeFilter === 'All') return true;
     return (ex.expense_type || 'One-Off') === expTypeFilter;
@@ -991,6 +1095,123 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
             />
           ) : (
           <div className="space-y-5">
+          {/* Separate House Rent Cards per Branch */}
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 border-b border-[#E8E2D9] dark:border-[#332720] bg-[#FAF8F5] dark:bg-[#241C17]">
+              <div className="flex items-start gap-2.5">
+                <Building2 className="w-4 h-4 text-[#4A2C1D] dark:text-[#E5B966] mt-0.5 shrink-0" />
+                <div>
+                  <h2 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
+                    {t('House / Shop Rent by Branch')}
+                  </h2>
+                  <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                    {t('Set, save, and record monthly house rent separately for each branch')} ·{' '}
+                    <span className="font-semibold text-[#4A2C1D] dark:text-[#E5B966]">
+                      {configuredBranchRentCount}/{branchRentCards.length} {t('branches set')}
+                    </span>{' '}
+                    ·{' '}
+                    <span className="font-mono-num font-semibold text-[#B91C1C] dark:text-[#F87171]">
+                      {formatETB(totalBranchRentMonthly)} / {t('month')}
+                    </span>
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+              {branchRentCards.map(({ branch, record }) => {
+                const draft = rentDrafts[branch.id] || {
+                  amount: String(record?.default_amount ?? 0),
+                  paymentAccountCode: record?.payment_account_code || '1010',
+                };
+                const isSaving = savingBranchRentId === branch.id;
+                const savedAmt = Number(record?.default_amount || 0);
+                return (
+                  <div
+                    key={branch.id}
+                    className="bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5 flex flex-col gap-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#1F1713] dark:text-[#F5EFE6] truncate" title={branch.name}>
+                          {branch.name}
+                        </div>
+                        <div className="font-mono-num text-[10px] text-[#6B5E53] dark:text-[#B5A89B]">
+                          {branch.code} · {record?.last_posted_date ? `${t('Last Posted')}: ${record.last_posted_date}` : t('Not recorded yet')}
+                        </div>
+                      </div>
+                      <span className={`font-mono-num text-[11px] font-semibold whitespace-nowrap ${savedAmt > 0 ? 'text-[#B91C1C] dark:text-[#F87171]' : 'text-[#6B5E53] dark:text-[#B5A89B]'}`}>
+                        {formatETB(savedAmt)}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">
+                          {t('Monthly Rent (ETB)')}
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={draft.amount}
+                          onChange={(e) =>
+                            setRentDrafts({
+                              ...rentDrafts,
+                              [branch.id]: { ...draft, amount: e.target.value },
+                            })
+                          }
+                          className="w-full px-2 py-1.5 text-right text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num bg-white dark:bg-[#1B1512] text-[#1F1713] dark:text-[#F5EFE6]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">
+                          {t('Account')}
+                        </label>
+                        <select
+                          value={draft.paymentAccountCode}
+                          onChange={(e) =>
+                            setRentDrafts({
+                              ...rentDrafts,
+                              [branch.id]: { ...draft, paymentAccountCode: e.target.value },
+                            })
+                          }
+                          className="w-full px-1.5 py-1.5 text-[11px] border border-[#E8E2D9] dark:border-[#332720] rounded-lg bg-white dark:bg-[#1B1512] text-[#1F1713] dark:text-[#F5EFE6]"
+                        >
+                          {PAYMENT_ACCOUNTS.map((a) => (
+                            <option key={a.code} value={a.code}>{a.label.replace(/^\d+\s+/, '')}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {(hasModuleAccess(user, 'expenses', 'edit') || hasModuleAccess(user, 'expenses', 'create')) && (
+                      <div className="flex items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={isSaving}
+                          onClick={() => saveBranchRent(branch, false)}
+                          className="flex-1 px-2.5 py-1.5 text-[11px] font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] bg-white dark:bg-[#1B1512] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg inline-flex items-center justify-center gap-1 disabled:opacity-50"
+                        >
+                          <Save className="w-3 h-3 text-[#B47B2B]" /> {t('Save Rent')}
+                        </button>
+                        {hasModuleAccess(user, 'expenses', 'create') && (
+                          <button
+                            type="button"
+                            disabled={isSaving}
+                            onClick={() => saveBranchRent(branch, true)}
+                            className="flex-1 px-2.5 py-1.5 text-[11px] font-medium bg-[#4A2C1D] hover:bg-[#3A2216] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg inline-flex items-center justify-center gap-1 disabled:opacity-50"
+                          >
+                            <Play className="w-3 h-3" /> {t('Record Now')}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 border-b border-[#E8E2D9] dark:border-[#332720] bg-[#FAF8F5] dark:bg-[#241C17]">
               <div className="flex items-start gap-2.5">
@@ -1005,6 +1226,30 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-lg p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setPermTableFilter('utilities')}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                      permTableFilter === 'utilities'
+                        ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+                        : 'text-[#6B5E53] dark:text-[#B5A89B]'
+                    }`}
+                  >
+                    {t('Bills & Payroll')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPermTableFilter('all')}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                      permTableFilter === 'all'
+                        ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+                        : 'text-[#6B5E53] dark:text-[#B5A89B]'
+                    }`}
+                  >
+                    {t('All incl. Rents')}
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={openExpensesPrintReport}
@@ -1038,14 +1283,14 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
-                  {permanentExpenses.length === 0 ? (
+                  {visiblePermanentRows.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-4 py-6 text-center text-[#6B5E53] dark:text-[#B5A89B]">
                         No permanent expense schedules configured yet.
                       </td>
                     </tr>
                   ) : (
-                    permanentExpenses.map((pe) => (
+                    visiblePermanentRows.map((pe) => (
                       <tr key={pe.id} className={!pe.is_active ? 'opacity-60 bg-[#FAF8F5] dark:bg-[#14100E]' : 'hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]'}>
                         <td className="px-4 py-2.5">
                           <div className="font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t(pe.category)}</div>

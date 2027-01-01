@@ -13,14 +13,16 @@ import {
   Plus,
   RefreshCw,
   Trash2,
+  Truck,
   UserPen,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import { exportRowsToCSV, formatETB, hasModuleAccess, type AuthUser } from '../types.ts';
+import { DeliveryReceivingPanel } from './DeliveryReceivingPanel.tsx';
 
-type TabId = 'orders' | 'production' | 'clients';
+type TabId = 'orders' | 'production' | 'delivery_receiving' | 'clients';
 
 const DELIVERY_STATUS_OPTIONS = [
   'Pending',
@@ -412,6 +414,17 @@ export function CreditOrdersView({ user }: { user: AuthUser }) {
           }`}
         >
           <Factory className="w-3.5 h-3.5" /> Production Demand ({summary?.totalUnitsOrdered || 0} units)
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('delivery_receiving')}
+          className={`px-4 py-2 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 ${
+            tab === 'delivery_receiving'
+              ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+              : 'bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720]'
+          }`}
+        >
+          <Truck className="w-3.5 h-3.5" /> {t('Delivery & Receiving')}
         </button>
         <button
           type="button"
@@ -899,6 +912,15 @@ export function CreditOrdersView({ user }: { user: AuthUser }) {
             </table>
           </div>
         </div>
+      )}
+
+      {/* TAB: DELIVERY & RECEIVING (POS STATIONS + CREDIT CLIENTS) */}
+      {tab === 'delivery_receiving' && (
+        <DeliveryReceivingPanel
+          user={user}
+          defaultTarget="CREDIT_CLIENT"
+          title={t('POS & Credit Client Delivery & Receiving')}
+        />
       )}
 
       {/* MODAL: New Credit Order (on behalf of client) */}

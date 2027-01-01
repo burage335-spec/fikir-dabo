@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { jsPDF } from 'jspdf';
 import { MANUAL_MODULES, MANUAL_QUICK_START, type ManualModuleEntry } from './manualData.ts';
+import { GLOBAL_UI_CONTROLS, MODULE_CONTROLS, type ModuleControlEntry } from './manualControls.ts';
 
 type FontStyle = 'normal' | 'bold';
 type RGB = [number, number, number];
@@ -171,7 +172,6 @@ function wrapMixedText(
       pushCurrentLine();
       appendRuns(runs, tokenWidth);
     } else {
-      // Break an unusually long unbroken token cleanly
       if (currentLine.length > 0) pushCurrentLine();
       for (const ch of Array.from(token)) {
         const chRuns = splitRuns(ch);
@@ -235,189 +235,163 @@ const COLORS = {
   goldBright: [217, 164, 65] as RGB,
   cream: [250, 248, 245] as RGB,
   tint: [245, 239, 230] as RGB,
+  altRow: [251, 248, 243] as RGB,
   tipBg: [255, 251, 235] as RGB,
   tipBorder: [245, 196, 100] as RGB,
   border: [228, 220, 208] as RGB,
   text: [31, 23, 19] as RGB,
   muted: [107, 94, 83] as RGB,
   white: [255, 255, 255] as RGB,
+  badgeBg: [241, 233, 221] as RGB,
 };
 
 const PAGE_W = 210;
-const PAGE_H = 297;
 const MARGIN_X = 12;
 const CONTENT_W = PAGE_W - MARGIN_X * 2; // 186mm
-const COL_GAP = 8;
-const COL_W = (CONTENT_W - COL_GAP) / 2; // 89mm
+const COL_GAP = 6;
+const COL_W = (CONTENT_W - COL_GAP) / 2; // 90mm
 const LEFT_X = MARGIN_X;
 const RIGHT_X = MARGIN_X + COL_W + COL_GAP;
-const TOP_SAFE_Y = 16;
-const BOTTOM_SAFE_Y = 281;
+const TOP_SAFE_Y = 15;
+const BOTTOM_SAFE_Y = 282;
 
-interface MeasuredBlock {
-  headerLinesEn: ScriptRun[][];
-  headerLinesAm: ScriptRun[][];
-  rolesLines: ScriptRun[][];
-  purposeEn: ScriptRun[][];
-  purposeAm: ScriptRun[][];
-  stepsEn: ScriptRun[][][];
-  stepsAm: ScriptRun[][][];
-  tipEn: ScriptRun[][];
-  tipAm: ScriptRun[][];
-  headerHeight: number;
-  bodyHeight: number;
-  totalHeight: number;
+// Exact 16:9 screenshot box for crisp 1280x720 captures
+const SHOT_W = 166;
+const SHOT_H = (SHOT_W * 9) / 16; // 93.375mm
+const SHOT_X = MARGIN_X + (CONTENT_W - SHOT_W) / 2;
+
+const SCREENSHOT_DIR = path.resolve(process.cwd(), 'public', 'manual-screenshots');
+
+function loadScreenshotBuffer(moduleId: string): Buffer | null {
+  const filePath = path.join(SCREENSHOT_DIR, `${moduleId}.jpg`);
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    return fs.readFileSync(filePath);
+  } catch {
+    return null;
+  }
 }
 
-function measureModuleCard(doc: jsPDF, mod: ManualModuleEntry): MeasuredBlock {
-  const innerColW = COL_W - 6; // 83mm inside card padding
-  const headerLinesEn = wrapMixedText(doc, `${String(mod.number).padStart(2, '0')}. ${mod.titleEn}`, 86, 10.5, 'bold');
-  const headerLinesAm = wrapMixedText(doc, mod.titleAm, 86, 10.5, 'bold');
-  const rolesLines = wrapMixedText(
-    doc,
-    `Roles / ሚናዎች: ${mod.rolesEn} (${mod.rolesAm})`,
-    CONTENT_W - 8,
-    7.6,
-    'normal'
-  );
+function drawControlTable(
+  doc: jsPDF,
+  controls: ModuleControlEntry[],
+  startY: number,
+  options: {
+    headingEn: string;
+    headingAm: string;
+    onNewPage: () => number;
+    fontSize?: number;
+    lineH?: number;
+    rowPad?: number;
+  }
+): number {
+  const fsSize = options.fontSize ?? 7.1;
+  const lineH = options.lineH ?? 3.05;
+  const rowPad = options.rowPad ?? 1.8;
 
-  const headerTitleH = Math.max(headerLinesEn.length, headerLinesAm.length) * 4.6;
-  const rolesH = rolesLines.length * 3.4;
-  const headerHeight = 4 + headerTitleH + 1.5 + rolesH + 3.2;
+  // Column widths summing to CONTENT_W = 186mm
+  const colControlW = 46;
+  const colTypeW = 16;
+  const colEnW = 64;
+  const colAmW = CONTENT_W - colControlW - colTypeW - colEnW; // 60mm
 
-  const purposeEn = wrapMixedText(doc, mod.purposeEn, innerColW, 8.2, 'normal');
-  const purposeAm = wrapMixedText(doc, mod.purposeAm, innerColW, 8.2, 'normal');
+  const xControl = MARGIN_X;
+  const xType = xControl + colControlW;
+  const xEn = xType + colTypeW;
+  const xAm = xEn + colEnW;
 
-  const stepsEn = mod.stepsEn.map((s, idx) => wrapMixedText(doc, `${idx + 1}. ${s}`, innerColW, 8.1, 'normal'));
-  const stepsAm = mod.stepsAm.map((s, idx) => wrapMixedText(doc, `${idx + 1}. ${s}`, innerColW, 8.1, 'normal'));
+  const drawHeader = (ty: number, cont: boolean): number => {
+    let curY = ty;
+    // Section sub-bar
+    doc.setFillColor(...COLORS.tint);
+    doc.setDrawColor(...COLORS.border);
+    doc.setLineWidth(0.25);
+    doc.rect(MARGIN_X, curY, CONTENT_W, 5.8, 'FD');
+    const titleEn = cont ? `${options.headingEn} (Continued)` : options.headingEn;
+    const titleAm = cont ? `${options.headingAm} (የቀጠለ)` : options.headingAm;
+    drawMixedLines(doc, [splitRuns(titleEn)], MARGIN_X + 2.5, curY + 4.0, 3.5, 7.6, 'bold', COLORS.cocoa);
+    drawMixedSingleLineRight(doc, titleAm, MARGIN_X + CONTENT_W - 2.5, curY + 4.0, 7.6, 'bold', COLORS.gold);
+    curY += 5.8;
 
-  const tipEn = wrapMixedText(doc, `Tip: ${mod.tipEn}`, innerColW - 4, 7.6, 'normal');
-  const tipAm = wrapMixedText(doc, `ማስታወሻ፡ ${mod.tipAm}`, innerColW - 4, 7.6, 'normal');
+    // Table header row
+    doc.setFillColor(...COLORS.espresso);
+    doc.rect(MARGIN_X, curY, CONTENT_W, 5.8, 'F');
+    drawMixedLines(doc, [splitRuns('Control / Icon')], xControl + 2, curY + 4.0, 3.5, 6.9, 'bold', COLORS.goldBright);
+    drawMixedLines(doc, [splitRuns('Type')], xType + 1.5, curY + 4.0, 3.5, 6.9, 'bold', COLORS.goldBright);
+    drawMixedLines(doc, [splitRuns('What It Does (English)')], xEn + 2, curY + 4.0, 3.5, 6.9, 'bold', COLORS.white);
+    drawMixedLines(doc, [splitRuns('ተግባር (አማርኛ)')], xAm + 2, curY + 4.0, 3.5, 6.9, 'bold', COLORS.white);
+    return curY + 5.8;
+  };
 
-  const calcColH = (purpose: ScriptRun[][], steps: ScriptRun[][][], tip: ScriptRun[][]) => {
-    let h = 4.5 + 3.6; // top offset + PURPOSE label
-    h += purpose.length * 3.7 + 1.6;
-    h += 3.7; // STEPS label
-    for (const st of steps) {
-      h += st.length * 3.65 + 1.1;
+  let y = startY;
+  // Ensure at least header + 1 typical row fit before starting table
+  if (y + 22 > BOTTOM_SAFE_Y) {
+    y = options.onNewPage();
+  }
+  y = drawHeader(y, false);
+
+  for (let i = 0; i < controls.length; i++) {
+    const entry = controls[i];
+    const cLines = wrapMixedText(doc, entry.control, colControlW - 3.5, fsSize, 'bold');
+    const eLines = wrapMixedText(doc, entry.actionEn, colEnW - 3.5, fsSize, 'normal');
+    const aLines = wrapMixedText(doc, entry.actionAm, colAmW - 3.5, fsSize, 'normal');
+    const maxLines = Math.max(1, cLines.length, eLines.length, aLines.length);
+    const rowH = maxLines * lineH + rowPad * 2;
+
+    if (y + rowH > BOTTOM_SAFE_Y) {
+      y = options.onNewPage();
+      y = drawHeader(y, true);
     }
-    h += 1.2; // gap before tip box
-    h += tip.length * 3.4 + 3.8; // tip box height
-    h += 3.2; // bottom breathing room
-    return h;
-  };
 
-  const leftH = calcColH(purposeEn, stepsEn, tipEn);
-  const rightH = calcColH(purposeAm, stepsAm, tipAm);
-  const bodyHeight = Math.max(leftH, rightH);
+    if (i % 2 === 1) {
+      doc.setFillColor(...COLORS.altRow);
+      doc.rect(MARGIN_X, y, CONTENT_W, rowH, 'F');
+    } else {
+      doc.setFillColor(...COLORS.white);
+      doc.rect(MARGIN_X, y, CONTENT_W, rowH, 'F');
+    }
 
-  return {
-    headerLinesEn,
-    headerLinesAm,
-    rolesLines,
-    purposeEn,
-    purposeAm,
-    stepsEn,
-    stepsAm,
-    tipEn,
-    tipAm,
-    headerHeight,
-    bodyHeight,
-    totalHeight: headerHeight + bodyHeight,
-  };
-}
+    doc.setDrawColor(...COLORS.border);
+    doc.setLineWidth(0.2);
+    doc.rect(MARGIN_X, y, CONTENT_W, rowH, 'S');
+    doc.line(xType, y, xType, y + rowH);
+    doc.line(xEn, y, xEn, y + rowH);
+    doc.line(xAm, y, xAm, y + rowH);
 
-function renderModuleCard(doc: jsPDF, mod: ManualModuleEntry, m: MeasuredBlock, startY: number): number {
-  const cardX = MARGIN_X;
-  const cardW = CONTENT_W;
-  const padX = 3.5;
-  const colTextW = COL_W - 6;
+    const textBaseY = y + rowPad + fsSize * 0.34;
+    drawMixedLines(doc, cLines, xControl + 1.8, textBaseY, lineH, fsSize, 'bold', COLORS.cocoa);
 
-  // Outer card background & border
-  doc.setFillColor(...COLORS.white);
-  doc.setDrawColor(...COLORS.border);
-  doc.setLineWidth(0.3);
-  doc.roundedRect(cardX, startY, cardW, m.totalHeight, 2, 2, 'FD');
+    // Subtle inline text label for Type (clean, zero pill clutter)
+    const kindRuns = splitRuns(entry.kind);
+    drawMixedLines(doc, [kindRuns], xType + 1.6, textBaseY, lineH, fsSize - 0.3, 'bold', COLORS.gold);
 
-  // Header tint bar
-  doc.setFillColor(...COLORS.tint);
-  doc.roundedRect(cardX + 0.15, startY + 0.15, cardW - 0.3, m.headerHeight, 1.8, 1.8, 'F');
-  // Left espresso accent stripe on header
-  doc.setFillColor(...COLORS.cocoa);
-  doc.rect(cardX + 0.15, startY + 0.15, 2.4, m.headerHeight, 'F');
+    drawMixedLines(doc, eLines, xEn + 1.8, textBaseY, lineH, fsSize, 'normal', COLORS.text);
+    drawMixedLines(doc, aLines, xAm + 1.8, textBaseY, lineH, fsSize, 'normal', COLORS.text);
 
-  // Header bottom hairline
-  doc.setDrawColor(...COLORS.border);
-  doc.line(cardX, startY + m.headerHeight, cardX + cardW, startY + m.headerHeight);
-
-  // Header Title Left (EN) & Right (AM)
-  drawMixedLines(doc, m.headerLinesEn, cardX + 4.5, startY + 5.2, 4.6, 10.5, 'bold', COLORS.cocoa);
-  const amFirstWidth = m.headerLinesAm[0] ? measureRunsWidth(doc, m.headerLinesAm[0], 10.5, 'bold') : 0;
-  if (m.headerLinesAm.length === 1) {
-    drawMixedLines(doc, m.headerLinesAm, cardX + cardW - 3.5 - amFirstWidth, startY + 5.2, 4.6, 10.5, 'bold', COLORS.espresso);
-  } else {
-    drawMixedLines(doc, m.headerLinesAm, RIGHT_X + 2, startY + 5.2, 4.6, 10.5, 'bold', COLORS.espresso);
+    y += rowH;
   }
 
-  const titleBottomY = startY + 4 + Math.max(m.headerLinesEn.length, m.headerLinesAm.length) * 4.6 + 1.4;
-  drawMixedLines(doc, m.rolesLines, cardX + 4.5, titleBottomY, 3.4, 7.6, 'normal', COLORS.muted);
-
-  // Center column divider
-  const bodyTopY = startY + m.headerHeight;
-  const dividerX = PAGE_W / 2;
-  doc.setDrawColor(236, 229, 219);
-  doc.line(dividerX, bodyTopY + 2, dividerX, startY + m.totalHeight - 2.5);
-
-  const renderColumn = (
-    x: number,
-    purposeLabel: string,
-    purpose: ScriptRun[][],
-    stepsLabel: string,
-    steps: ScriptRun[][][],
-    tip: ScriptRun[][]
-  ) => {
-    let cy = bodyTopY + 4.5;
-    // Purpose label
-    drawMixedLines(doc, wrapMixedText(doc, purposeLabel, colTextW, 7.8, 'bold'), x, cy, 3.6, 7.8, 'bold', COLORS.gold);
-    cy += 3.6;
-    cy = drawMixedLines(doc, purpose, x, cy, 3.7, 8.2, 'normal', COLORS.text) + 1.6;
-
-    // Steps label
-    drawMixedLines(doc, wrapMixedText(doc, stepsLabel, colTextW, 7.8, 'bold'), x, cy, 3.6, 7.8, 'bold', COLORS.gold);
-    cy += 3.7;
-    for (const st of steps) {
-      cy = drawMixedLines(doc, st, x, cy, 3.65, 8.1, 'normal', COLORS.text) + 1.1;
-    }
-
-    // Tip highlight box
-    const tipH = tip.length * 3.4 + 3.2;
-    const tipTop = Math.min(cy + 0.6, startY + m.totalHeight - tipH - 2.5);
-    doc.setFillColor(...COLORS.tipBg);
-    doc.setDrawColor(...COLORS.tipBorder);
-    doc.setLineWidth(0.25);
-    doc.roundedRect(x, tipTop, colTextW, tipH, 1.2, 1.2, 'FD');
-    drawMixedLines(doc, tip, x + 2, tipTop + 3.5, 3.4, 7.6, 'normal', COLORS.cocoa);
-  };
-
-  renderColumn(LEFT_X + padX, 'PURPOSE', m.purposeEn, 'STEP-BY-STEP USAGE', m.stepsEn, m.tipEn);
-  renderColumn(RIGHT_X + 2.5, 'ዓላማ', m.purposeAm, 'የአጠቃቀም ደረጃዎች', m.stepsAm, m.tipAm);
-
-  return startY + m.totalHeight;
+  return y;
 }
 
-function buildDocument(tocPageMap: Record<string, number>): { doc: jsPDF; modulePages: Record<string, number> } {
+function buildDocument(
+  tocPageMap: Record<string, number>,
+  embedImages: boolean
+): { doc: jsPDF; modulePages: Record<string, number> } {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
   registerFonts(doc);
 
   const modulePages: Record<string, number> = {};
+  const totalModuleCount = MANUAL_MODULES.length;
 
   const addRunningHeader = (sectionTitleEn: string, sectionTitleAm: string) => {
     doc.setFillColor(...COLORS.cream);
-    doc.rect(0, 0, PAGE_W, 11.5, 'F');
+    doc.rect(0, 0, PAGE_W, 11.2, 'F');
     doc.setDrawColor(...COLORS.border);
-    doc.line(MARGIN_X, 11.5, PAGE_W - MARGIN_X, 11.5);
-    drawMixedLines(doc, [splitRuns(sectionTitleEn)], MARGIN_X, 7.6, 4, 8, 'bold', COLORS.cocoa);
-    drawMixedSingleLineRight(doc, sectionTitleAm, PAGE_W - MARGIN_X, 7.6, 8, 'bold', COLORS.gold);
+    doc.setLineWidth(0.25);
+    doc.line(MARGIN_X, 11.2, PAGE_W - MARGIN_X, 11.2);
+    drawMixedLines(doc, [splitRuns(sectionTitleEn)], MARGIN_X, 7.4, 4, 7.8, 'bold', COLORS.cocoa);
+    drawMixedSingleLineRight(doc, sectionTitleAm, PAGE_W - MARGIN_X, 7.4, 7.8, 'bold', COLORS.gold);
   };
 
   // ==================== PAGE 1: COVER + QUICK START ====================
@@ -426,48 +400,38 @@ function buildDocument(tocPageMap: Record<string, number>): { doc: jsPDF; module
   doc.setFillColor(...COLORS.gold);
   doc.rect(0, 42, PAGE_W, 1.6, 'F');
 
+  drawMixedLines(doc, [splitRuns('FIKIR BAKERY & PASTRY ERP')], MARGIN_X, 14.5, 6, 18.5, 'bold', COLORS.goldBright);
   drawMixedLines(
     doc,
-    [splitRuns('FIKIR BAKERY & PASTRY ERP')],
-    MARGIN_X,
-    14.5,
-    6,
-    18.5,
-    'bold',
-    COLORS.goldBright
-  );
-  drawMixedLines(
-    doc,
-    [splitRuns('የፍቅር ዳቦ እና ፔስትሪ ኢአርፒ - የተሟላ የአጠቃቀም መመሪያ')],
+    [splitRuns('የፍቅር ዳቦ እና ፔስትሪ ኢአርፒ - የተሟላ ባለ ምስል የአጠቃቀም መመሪያ')],
     MARGIN_X,
     23,
     5,
-    12.5,
+    12,
     'bold',
     COLORS.white
   );
   drawMixedLines(
     doc,
-    [splitRuns('Step-by-Step User Manual for All 38 Integrated Modules  |  English & አማርኛ Bilingual Edition')],
+    [splitRuns(`Illustrated Operating Manual for All ${totalModuleCount} Modules  |  Screenshots + Button & Icon Reference  |  EN & አማርኛ`)],
     MARGIN_X,
     31.5,
     4.5,
-    9.2,
+    8.7,
     'normal',
     [224, 214, 200]
   );
   drawMixedLines(
     doc,
-    [splitRuns('Branches: FBP Gonder Sefer · FBP Gilo Adebabay · Gambella   |   Currency: ETB (15% VAT)   |   System Username & Password Access')],
+    [splitRuns('Branches: FBP Gonder Sefer · FBP Gilo Adebabay · Gambella · Flour Mill   |   Currency: ETB (15% VAT)   |   Live System Edition')],
     MARGIN_X,
     37.5,
     4,
-    7.8,
+    7.6,
     'normal',
     [186, 174, 160]
   );
 
-  // Quick Start Header Banner
   let y = 50;
   doc.setFillColor(...COLORS.tint);
   doc.setDrawColor(...COLORS.border);
@@ -476,7 +440,6 @@ function buildDocument(tocPageMap: Record<string, number>): { doc: jsPDF; module
   drawMixedLines(doc, [splitRuns(MANUAL_QUICK_START.amTitle)], MARGIN_X + 4, y + 10, 4, 9.2, 'bold', COLORS.gold);
   y += 15.5;
 
-  // Render the 3 Quick Start Sections Side-by-Side
   for (const sec of MANUAL_QUICK_START.sections) {
     const innerW = COL_W - 6;
     const hEn = wrapMixedText(doc, sec.headingEn, innerW, 9.2, 'bold');
@@ -512,17 +475,17 @@ function buildDocument(tocPageMap: Record<string, number>): { doc: jsPDF; module
     y += boxH + 4;
   }
 
-  // Bottom Page 1 Reference Box (Access & Security Summary)
-  const noteH = 26;
-  if (y + noteH <= BOTTOM_SAFE_Y) {
+  // What's inside box
+  const summaryH = 26;
+  if (y + summaryH <= BOTTOM_SAFE_Y) {
     doc.setFillColor(...COLORS.tipBg);
     doc.setDrawColor(...COLORS.tipBorder);
-    doc.roundedRect(MARGIN_X, y, CONTENT_W, noteH, 1.8, 1.8, 'FD');
+    doc.roundedRect(MARGIN_X, y, CONTENT_W, summaryH, 1.8, 1.8, 'FD');
     drawMixedLines(
       doc,
       wrapMixedText(
         doc,
-        'Important Security & Staff Login Policy: Staff sign in only with their system-generated Username and Password (no self-registration or email login). When any employee changes their password using their last password, the Owner, General Manager, and Developer automatically receive an instant notification and audit entry.',
+        `What This Manual Includes: Every single one of the ${totalModuleCount} modules has a dedicated illustrated page showing a live screenshot, step-by-step bilingual instructions (English & Amharic), and a complete table explaining what every button, icon, filter, tab, and toggle does in context. Passwords are masked in all screenshots for security.`,
         COL_W - 6,
         7.8,
         'normal'
@@ -538,7 +501,7 @@ function buildDocument(tocPageMap: Record<string, number>): { doc: jsPDF; module
       doc,
       wrapMixedText(
         doc,
-        'አስፈላጊ የደህንነት መመሪያ፡ ሰራተኞች በስርዓቱ የተሰጣቸውን የተጠቃሚ ስም እና የይለፍ ቃል ብቻ በመጠቀም ይገባሉ (በኢሜይል መግባት ተዘግቷል)። ማንኛውም ሰራተኛ የመጨረሻውን የይለፍ ቃል በመጠቀም አዲስ ሲቀይር ለባለቤቱ፣ ለዋና ስራ አስኪያጁ እና ለገንቢው ወዲያውኑ ማሳወቂያ ይላካል።',
+        `በዚህ መመሪያ ውስጥ የተካተቱት፡ እያንዳንዱ ከ${totalModuleCount}ቱ ሞጁሎች የራሱ ባለ ምስል ገጽ አለው፤ ትክክለኛ የስክሪን ፎቶ (Screenshot)፣ የሁለት ቋንቋ የአጠቃቀም ደረጃዎች እና የእያንዳንዱን ቁልፍ፣ ምልክት፣ ትር እና ማጣሪያ ተግባር የሚያብራራ ሰንጠረዥ ያካትታል። ለደህንነት ሲባል የይለፍ ቃላት በፎቶዎች ውስጥ ተደብቀዋል።`,
         COL_W - 6,
         7.8,
         'normal'
@@ -552,32 +515,117 @@ function buildDocument(tocPageMap: Record<string, number>): { doc: jsPDF; module
     );
   }
 
-  // ==================== PAGES 2–3: DIRECTORY OF ALL 38 MODULES ====================
+  // ==================== PAGE 2: GLOBAL TOP-BAR & SIDEBAR ICONS ====================
   doc.addPage();
-  addRunningHeader('Module Directory (38 Integrated Modules)', 'የ38ቱ ሞጁሎች ማውጫ');
+  addRunningHeader('Global Top-Bar & Sidebar Controls', 'የላይኛው አሞሌ እና የግራ ምናሌ ቁልፎች/ምልክቶች');
+  let gY = 17;
+  drawMixedLines(
+    doc,
+    [splitRuns('Global Workspace Controls & Icons  |  በሁሉም ገጾች የሚታዩ መቆጣጠሪያዎች')],
+    MARGIN_X,
+    gY,
+    5,
+    11,
+    'bold',
+    COLORS.cocoa
+  );
+  gY += 4.5;
+  drawMixedLines(
+    doc,
+    wrapMixedText(
+      doc,
+      'These shared buttons, search tools, and icons stay available across every module in the top navigation bar and left sidebar. Use them anytime without losing your place.',
+      CONTENT_W,
+      8.0,
+      'normal'
+    ),
+    MARGIN_X,
+    gY,
+    3.5,
+    8.0,
+    'normal',
+    COLORS.muted
+  );
+  gY += 9;
+
+  drawControlTable(doc, GLOBAL_UI_CONTROLS, gY, {
+    headingEn: 'Top Bar, Sidebar & Notification Icons',
+    headingAm: 'የአናት አሞሌ፣ የጎን ምናሌ እና ማሳወቂያ ምልክቶች',
+    fontSize: 7.5,
+    lineH: 3.4,
+    rowPad: 2.3,
+    onNewPage: () => {
+      doc.addPage();
+      addRunningHeader('Global Workspace Controls (Continued)', 'የስራ ገጽ መቆጣጠሪያዎች (የቀጠለ)');
+      return TOP_SAFE_Y;
+    },
+  });
+
+  // Quick legend card at bottom of Page 2 (fixed non-overlapping wrapped columns)
+  const legendY = 232;
+  const legends = [
+    ['Button', 'Triggers an action such as Save, Print PDF, Export CSV, Dispatch, or Create.', 'እርምጃ ያከናውናል (ማስቀመጥ፣ PDF ማተም፣ CSV ማውረድ፣ መፍጠር)።'],
+    ['Icon', 'Compact symbol (Pencil = Edit, Trash = Delete, Eye = Show/Hide, Copy, Bell).', 'አጭር ምልክት (እርሳስ = ማስተካከል፣ መጣያ = መሰረዝ፣ አይን = ማሳየት/መደበቅ)።'],
+    ['Tab', 'Switches sub-views inside the same module without leaving the screen.', 'በአንድ ሞጁል ውስጥ ያሉ ንዑስ ገጾችን ይቀይራል።'],
+    ['Filter', 'Dropdown or search box that narrows rows by branch, date, status, or category.', 'ዝርዝሮችን በቅርንጫፍ፣ በቀን፣ በሁኔታ ወይም በምድብ ያጣራል።'],
+    ['Toggle / Link', 'Switches a setting on/off (EN/AM, Active) or opens a connected view/portal.', 'ቅንብር ያበራል/ያጠፋል ወይም ከተያያዘ ገጽ ጋር ያገናኛል።'],
+  ];
+  const legKindW = 24;
+  const legEnW = 80;
+  const legAmW = CONTENT_W - 8 - legKindW - legEnW - 6; // 68mm
+  const legRows = legends.map(([k, en, am]) => {
+    const eL = wrapMixedText(doc, en, legEnW, 6.8, 'normal');
+    const aL = wrapMixedText(doc, am, legAmW, 6.8, 'normal');
+    const h = Math.max(1, eL.length, aL.length) * 3.0 + 2.2;
+    return { k, eL, aL, h };
+  });
+  const totalLegH = 11.5 + legRows.reduce((s, r) => s + r.h, 0) + 2.5;
+  doc.setFillColor(...COLORS.cream);
+  doc.setDrawColor(...COLORS.border);
+  doc.setLineWidth(0.25);
+  doc.roundedRect(MARGIN_X, legendY, CONTENT_W, totalLegH, 1.8, 1.8, 'FD');
+  drawMixedLines(doc, [splitRuns('Control Type Legend  |  የመቆጣጠሪያ አይነቶች መግለጫ')], MARGIN_X + 4, legendY + 5.8, 4, 8.4, 'bold', COLORS.cocoa);
+  doc.setDrawColor(...COLORS.border);
+  doc.line(MARGIN_X + 4, legendY + 8.0, MARGIN_X + CONTENT_W - 4, legendY + 8.0);
+  let lyLegend = legendY + 12.2;
+  for (let idx = 0; idx < legRows.length; idx++) {
+    const row = legRows[idx];
+    if (idx > 0) {
+      doc.setDrawColor(238, 232, 224);
+      doc.line(MARGIN_X + 4, lyLegend - 3.0, MARGIN_X + CONTENT_W - 4, lyLegend - 3.0);
+    }
+    drawMixedLines(doc, [splitRuns(row.k)], MARGIN_X + 4, lyLegend, 3.0, 6.9, 'bold', COLORS.gold);
+    drawMixedLines(doc, row.eL, MARGIN_X + 4 + legKindW + 2, lyLegend, 3.0, 6.8, 'normal', COLORS.text);
+    drawMixedLines(doc, row.aL, MARGIN_X + 4 + legKindW + 2 + legEnW + 4, lyLegend, 3.0, 6.8, 'normal', COLORS.muted);
+    lyLegend += row.h;
+  }
+
+  // ==================== PAGE 3: DIRECTORY OF ALL 39 MODULES ====================
+  doc.addPage();
+  addRunningHeader(`Module Directory (${totalModuleCount} Integrated Modules)`, `የ${totalModuleCount}ቱ ሞጁሎች ማውጫ`);
   let dirY = 17;
 
   drawMixedLines(
     doc,
-    [splitRuns('Complete Directory of Integrated Modules  |  የሁሉም 38 ሞጁሎች ዝርዝር ማውጫ')],
+    [splitRuns(`Complete Directory of Integrated Modules  |  የሁሉም ${totalModuleCount} ሞጁሎች ዝርዝር ማውጫ`)],
     MARGIN_X,
     dirY,
     5,
-    11.5,
+    11,
     'bold',
     COLORS.cocoa
   );
-  dirY += 6;
+  dirY += 5.5;
 
   const drawDirTableHeader = (ty: number) => {
     doc.setFillColor(...COLORS.espresso);
-    doc.rect(MARGIN_X, ty, CONTENT_W, 7, 'F');
-    drawMixedLines(doc, [splitRuns('#')], MARGIN_X + 2.5, ty + 4.8, 4, 8, 'bold', COLORS.goldBright);
-    drawMixedLines(doc, [splitRuns('Module (English)')], MARGIN_X + 12, ty + 4.8, 4, 8, 'bold', COLORS.white);
-    drawMixedLines(doc, [splitRuns('ሞጁል (አማርኛ)')], MARGIN_X + 82, ty + 4.8, 4, 8, 'bold', COLORS.white);
-    drawMixedLines(doc, [splitRuns('Authorized Roles')], MARGIN_X + 132, ty + 4.8, 4, 8, 'bold', COLORS.white);
-    drawMixedSingleLineRight(doc, 'Page', PAGE_W - MARGIN_X - 2.5, ty + 4.8, 8, 'bold', COLORS.goldBright);
-    return ty + 7;
+    doc.rect(MARGIN_X, ty, CONTENT_W, 6.5, 'F');
+    drawMixedLines(doc, [splitRuns('#')], MARGIN_X + 2.5, ty + 4.4, 4, 7.6, 'bold', COLORS.goldBright);
+    drawMixedLines(doc, [splitRuns('Module (English)')], MARGIN_X + 11, ty + 4.4, 4, 7.6, 'bold', COLORS.white);
+    drawMixedLines(doc, [splitRuns('ሞጁል (አማርኛ)')], MARGIN_X + 76, ty + 4.4, 4, 7.6, 'bold', COLORS.white);
+    drawMixedLines(doc, [splitRuns('Authorized Roles')], MARGIN_X + 128, ty + 4.4, 4, 7.6, 'bold', COLORS.white);
+    drawMixedSingleLineRight(doc, 'Page', PAGE_W - MARGIN_X - 2.5, ty + 4.4, 7.6, 'bold', COLORS.goldBright);
+    return ty + 6.5;
   };
 
   dirY = drawDirTableHeader(dirY);
@@ -585,68 +633,186 @@ function buildDocument(tocPageMap: Record<string, number>): { doc: jsPDF; module
 
   for (const mod of MANUAL_MODULES) {
     const needGroupHeader = mod.groupEn !== lastGroup;
-    const neededH = (needGroupHeader ? 6.2 : 0) + 5.7;
+    const neededH = (needGroupHeader ? 5.6 : 0) + 5.0;
     if (dirY + neededH > BOTTOM_SAFE_Y) {
       doc.addPage();
       addRunningHeader('Module Directory (Continued)', 'የሞጁሎች ማውጫ (የቀጠለ)');
-      dirY = drawDirTableHeader(17);
+      dirY = drawDirTableHeader(16);
     }
 
     if (needGroupHeader) {
       lastGroup = mod.groupEn;
       doc.setFillColor(...COLORS.tint);
-      doc.rect(MARGIN_X, dirY, CONTENT_W, 6.2, 'F');
+      doc.rect(MARGIN_X, dirY, CONTENT_W, 5.6, 'F');
       doc.setDrawColor(...COLORS.border);
-      doc.line(MARGIN_X, dirY + 6.2, MARGIN_X + CONTENT_W, dirY + 6.2);
-      drawMixedLines(doc, [splitRuns(`${mod.groupEn}  |  ${mod.groupAm}`)], MARGIN_X + 2.5, dirY + 4.3, 4, 8, 'bold', COLORS.cocoa);
-      dirY += 6.2;
+      doc.line(MARGIN_X, dirY + 5.6, MARGIN_X + CONTENT_W, dirY + 5.6);
+      drawMixedLines(doc, [splitRuns(`${mod.groupEn}  |  ${mod.groupAm}`)], MARGIN_X + 2.5, dirY + 3.9, 4, 7.5, 'bold', COLORS.cocoa);
+      dirY += 5.6;
     }
 
     if (mod.number % 2 === 0) {
-      doc.setFillColor(251, 249, 246);
-      doc.rect(MARGIN_X, dirY, CONTENT_W, 5.7, 'F');
+      doc.setFillColor(...COLORS.altRow);
+      doc.rect(MARGIN_X, dirY, CONTENT_W, 5.0, 'F');
     }
     doc.setDrawColor(238, 232, 224);
-    doc.line(MARGIN_X, dirY + 5.7, MARGIN_X + CONTENT_W, dirY + 5.7);
+    doc.line(MARGIN_X, dirY + 5.0, MARGIN_X + CONTENT_W, dirY + 5.0);
 
-    const roleShort = mod.rolesEn.length > 34 ? `${mod.rolesEn.slice(0, 32)}...` : mod.rolesEn;
+    const roleShort = mod.rolesEn.length > 35 ? `${mod.rolesEn.slice(0, 33)}...` : mod.rolesEn;
     const pgLabel = tocPageMap[mod.id] ? String(tocPageMap[mod.id]) : '-';
 
-    drawMixedLines(doc, [splitRuns(String(mod.number).padStart(2, '0'))], MARGIN_X + 2.5, dirY + 4, 3.6, 7.8, 'bold', COLORS.gold);
-    drawMixedLines(doc, [splitRuns(mod.titleEn)], MARGIN_X + 12, dirY + 4, 3.6, 7.9, 'bold', COLORS.text);
-    drawMixedLines(doc, [splitRuns(mod.titleAm)], MARGIN_X + 82, dirY + 4, 3.6, 7.9, 'normal', COLORS.text);
-    drawMixedLines(doc, [splitRuns(roleShort)], MARGIN_X + 132, dirY + 4, 3.6, 7.1, 'normal', COLORS.muted);
-    drawMixedSingleLineRight(doc, pgLabel, PAGE_W - MARGIN_X - 2.5, dirY + 4, 7.9, 'bold', COLORS.cocoa);
-    dirY += 5.7;
+    drawMixedLines(doc, [splitRuns(String(mod.number).padStart(2, '0'))], MARGIN_X + 2.5, dirY + 3.6, 3.4, 7.4, 'bold', COLORS.gold);
+    drawMixedLines(doc, [splitRuns(mod.titleEn)], MARGIN_X + 11, dirY + 3.6, 3.4, 7.4, 'bold', COLORS.text);
+    drawMixedLines(doc, [splitRuns(mod.titleAm)], MARGIN_X + 76, dirY + 3.6, 3.4, 7.3, 'normal', COLORS.text);
+    drawMixedLines(doc, [splitRuns(roleShort)], MARGIN_X + 128, dirY + 3.6, 3.4, 6.7, 'normal', COLORS.muted);
+    drawMixedSingleLineRight(doc, pgLabel, PAGE_W - MARGIN_X - 2.5, dirY + 3.6, 7.4, 'bold', COLORS.cocoa);
+    dirY += 5.0;
   }
 
-  // ==================== PAGES 4+: ALL 38 MODULE GUIDES ====================
-  let currentGroup = '';
-  let yCursor = BOTTOM_SAFE_Y + 1; // Force clean new page for Module #1
-
-  for (let i = 0; i < MANUAL_MODULES.length; i++) {
-    const mod = MANUAL_MODULES[i];
-    const measured = measureModuleCard(doc, mod);
-    const isNewGroup = mod.groupEn !== currentGroup;
-    const groupBannerH = isNewGroup ? 10 : 0;
-
-    if (yCursor + groupBannerH + measured.totalHeight > BOTTOM_SAFE_Y) {
-      doc.addPage();
-      addRunningHeader(`FIKIR ERP Manual - ${mod.groupEn}`, mod.groupAm);
-      yCursor = TOP_SAFE_Y;
-    }
-
-    if (isNewGroup) {
-      currentGroup = mod.groupEn;
-      doc.setFillColor(...COLORS.cocoa);
-      doc.roundedRect(MARGIN_X, yCursor, CONTENT_W, 7.8, 1.5, 1.5, 'F');
-      drawMixedLines(doc, [splitRuns(mod.groupEn)], MARGIN_X + 3.5, yCursor + 5.3, 4, 9.5, 'bold', COLORS.goldBright);
-      drawMixedSingleLineRight(doc, mod.groupAm, PAGE_W - MARGIN_X - 3.5, yCursor + 5.3, 9.5, 'bold', COLORS.white);
-      yCursor += 10;
-    }
-
+  // ==================== PAGES 4+: 1 DEDICATED ILLUSTRATED PAGE PER MODULE ====================
+  const renderModulePage = (mod: ManualModuleEntry) => {
+    doc.addPage();
+    addRunningHeader(`${mod.groupEn}  |  Module ${String(mod.number).padStart(2, '0')} of ${totalModuleCount}`, mod.groupAm);
     modulePages[mod.id] = doc.getNumberOfPages();
-    yCursor = renderModuleCard(doc, mod, measured, yCursor) + 4.5;
+
+    let cy = TOP_SAFE_Y;
+
+    // 1. Module Title Header Banner
+    const rolesLines = wrapMixedText(doc, `Roles / ሚናዎች: ${mod.rolesEn}`, CONTENT_W - 8, 6.8, 'normal');
+    const hdrH = 11.2 + rolesLines.length * 3.0;
+    doc.setFillColor(...COLORS.espresso);
+    doc.roundedRect(MARGIN_X, cy, CONTENT_W, hdrH, 1.8, 1.8, 'F');
+    doc.setFillColor(...COLORS.gold);
+    doc.rect(MARGIN_X, cy, 2.8, hdrH, 'F');
+
+    drawMixedLines(
+      doc,
+      [splitRuns(`${String(mod.number).padStart(2, '0')}. ${mod.titleEn}`)],
+      MARGIN_X + 5.2,
+      cy + 5.8,
+      4.4,
+      11.4,
+      'bold',
+      COLORS.goldBright
+    );
+    drawMixedSingleLineRight(doc, mod.titleAm, MARGIN_X + CONTENT_W - 4, cy + 5.8, 11.0, 'bold', COLORS.white);
+    drawMixedLines(doc, rolesLines, MARGIN_X + 5.2, cy + 10.2, 3.0, 6.8, 'normal', [214, 202, 186]);
+
+    cy += hdrH + 3.2;
+
+    // 2. Live Screenshot Frame (16:9 exact ratio)
+    doc.setFillColor(...COLORS.white);
+    doc.setDrawColor(...COLORS.border);
+    doc.setLineWidth(0.35);
+    doc.roundedRect(SHOT_X - 1, cy - 1, SHOT_W + 2, SHOT_H + 2, 1.5, 1.5, 'FD');
+
+    if (embedImages) {
+      const imgBuf = loadScreenshotBuffer(mod.id);
+      if (imgBuf) {
+        doc.addImage(imgBuf, 'JPEG', SHOT_X, cy, SHOT_W, SHOT_H, `shot_${mod.id}`, 'FAST');
+      } else {
+        doc.setFillColor(...COLORS.tint);
+        doc.rect(SHOT_X, cy, SHOT_W, SHOT_H, 'F');
+        drawMixedLines(
+          doc,
+          [splitRuns(`Screenshot unavailable for ${mod.id}`)],
+          SHOT_X + 46,
+          cy + SHOT_H / 2,
+          4,
+          9,
+          'bold',
+          COLORS.muted
+        );
+      }
+    } else {
+      // Fast Pass 1 placeholder box with identical dimensions
+      doc.setFillColor(...COLORS.tint);
+      doc.rect(SHOT_X, cy, SHOT_W, SHOT_H, 'F');
+    }
+
+    cy += SHOT_H + 4.0;
+    const captionText = `Figure ${String(mod.number).padStart(2, '0')} — ${mod.titleEn} (${mod.titleAm}) Live Interface`;
+    const capRuns = splitRuns(sanitizePdfText(captionText));
+    const capW = measureRunsWidth(doc, capRuns, 6.9, 'normal');
+    drawMixedLines(doc, [capRuns], PAGE_W / 2 - capW / 2, cy, 3, 6.9, 'normal', COLORS.muted);
+    cy += 3.2;
+
+    // 3. Compact Two-Column Purpose & Steps Card (EN left | AM right)
+    const innerColW = COL_W - 5;
+    const pEn = wrapMixedText(doc, mod.purposeEn, innerColW, 7.1, 'normal');
+    const pAm = wrapMixedText(doc, mod.purposeAm, innerColW, 7.1, 'normal');
+    const sEn = mod.stepsEn.map((s, idx) => wrapMixedText(doc, `${idx + 1}. ${s}`, innerColW, 6.95, 'normal'));
+    const sAm = mod.stepsAm.map((s, idx) => wrapMixedText(doc, `${idx + 1}. ${s}`, innerColW, 6.95, 'normal'));
+
+    const calcColH = (purp: ScriptRun[][], sts: ScriptRun[][][]) => {
+      let h = 4.2 + 3.0 + purp.length * 3.05 + 1.3 + 3.0;
+      for (const st of sts) h += st.length * 2.95 + 0.7;
+      return h + 1.6;
+    };
+    const infoH = Math.max(calcColH(pEn, sEn), calcColH(pAm, sAm));
+
+    doc.setFillColor(...COLORS.white);
+    doc.setDrawColor(...COLORS.border);
+    doc.setLineWidth(0.25);
+    doc.roundedRect(MARGIN_X, cy, CONTENT_W, infoH, 1.4, 1.4, 'FD');
+    doc.setDrawColor(236, 229, 219);
+    doc.line(PAGE_W / 2, cy + 2, PAGE_W / 2, cy + infoH - 2);
+
+    const drawCol = (x: number, pLabel: string, purp: ScriptRun[][], sLabel: string, sts: ScriptRun[][][]) => {
+      let py = cy + 4.1;
+      drawMixedLines(doc, [splitRuns(pLabel)], x, py, 3, 6.8, 'bold', COLORS.gold);
+      py += 3.0;
+      py = drawMixedLines(doc, purp, x, py, 3.05, 7.1, 'normal', COLORS.text) + 1.1;
+      drawMixedLines(doc, [splitRuns(sLabel)], x, py, 3, 6.8, 'bold', COLORS.gold);
+      py += 3.0;
+      for (const st of sts) {
+        py = drawMixedLines(doc, st, x, py, 2.95, 6.95, 'normal', COLORS.text) + 0.7;
+      }
+    };
+
+    drawCol(LEFT_X + 2.6, 'PURPOSE', pEn, 'HOW TO USE', sEn);
+    drawCol(RIGHT_X + 2.4, 'ዓላማ', pAm, 'የአጠቃቀም ደረጃዎች', sAm);
+
+    cy += infoH + 2.0;
+
+    // 4. Tip Strip
+    const tipEn = wrapMixedText(doc, `Tip: ${mod.tipEn}`, COL_W - 5, 6.65, 'normal');
+    const tipAm = wrapMixedText(doc, `ማስታወሻ፡ ${mod.tipAm}`, COL_W - 5, 6.65, 'normal');
+    const tipH = Math.max(tipEn.length, tipAm.length) * 2.85 + 2.8;
+    doc.setFillColor(...COLORS.tipBg);
+    doc.setDrawColor(...COLORS.tipBorder);
+    doc.setLineWidth(0.22);
+    doc.roundedRect(MARGIN_X, cy, CONTENT_W, tipH, 1.2, 1.2, 'FD');
+    drawMixedLines(doc, tipEn, LEFT_X + 2.6, cy + 3.4, 2.85, 6.65, 'normal', COLORS.cocoa);
+    drawMixedLines(doc, tipAm, RIGHT_X + 2.4, cy + 3.4, 2.85, 6.65, 'normal', COLORS.cocoa);
+
+    cy += tipH + 2.8;
+
+    // 5. Buttons, Icons & Controls Reference Table (Module-Specific)
+    const controls = MODULE_CONTROLS[mod.id] ?? [
+      {
+        control: 'Global Top-Bar Controls',
+        kind: 'Icon',
+        actionEn: 'Use Jump to module..., EN/አማርኛ toggle, Dark/Light theme, or Manual (PDF) above.',
+        actionAm: 'ከላይ ያሉትን ፍለጋ፣ ቋንቋ፣ ገጽታ እና PDF መመሪያ ቁልፎች ይጠቀሙ።',
+      },
+    ];
+
+    drawControlTable(doc, controls, cy, {
+      headingEn: `Buttons, Icons & Controls in ${mod.titleEn}`,
+      headingAm: `በ${mod.titleAm} ውስጥ ያሉ ቁልፎች እና ምልክቶች`,
+      fontSize: 6.75,
+      lineH: 2.85,
+      rowPad: 1.5,
+      onNewPage: () => {
+        doc.addPage();
+        addRunningHeader(`${mod.titleEn} — Buttons & Icons (Continued)`, `${mod.titleAm} — ቁልፎች (የቀጠለ)`);
+        return TOP_SAFE_Y;
+      },
+    });
+  };
+
+  for (const mod of MANUAL_MODULES) {
+    renderModulePage(mod);
   }
 
   // ==================== PAGE FOOTERS ON EVERY PAGE ====================
@@ -659,23 +825,15 @@ function buildDocument(tocPageMap: Record<string, number>): { doc: jsPDF; module
 
     drawMixedLines(
       doc,
-      [splitRuns('FIKIR Bakery & Pastry ERP  |  Bilingual User Manual (English & አማርኛ)')],
+      [splitRuns('FIKIR Bakery & Pastry ERP  |  Illustrated Bilingual Operating Manual (English & አማርኛ)')],
       MARGIN_X,
       290.5,
       4,
-      7.6,
+      7.4,
       'normal',
       COLORS.muted
     );
-    drawMixedSingleLineRight(
-      doc,
-      `Page ${p} of ${totalPages}`,
-      PAGE_W - MARGIN_X,
-      290.5,
-      7.8,
-      'bold',
-      COLORS.cocoa
-    );
+    drawMixedSingleLineRight(doc, `Page ${p} of ${totalPages}`, PAGE_W - MARGIN_X, 290.5, 7.6, 'bold', COLORS.cocoa);
   }
 
   return { doc, modulePages };
@@ -687,10 +845,10 @@ export function buildBilingualManualPdfBuffer(forceRebuild = false): Buffer {
   if (cachedPdfBuffer && !forceRebuild) {
     return cachedPdfBuffer;
   }
-  // Pass 1: discover exact page numbers for every module
-  const pass1 = buildDocument({});
-  // Pass 2: render final PDF with exact Directory page numbers
-  const pass2 = buildDocument(pass1.modulePages);
+  // Pass 1: discover exact page numbers rapidly without decoding/embedding JPEGs
+  const pass1 = buildDocument({}, false);
+  // Pass 2: render final PDF with exact Directory page numbers + live 16:9 screenshots
+  const pass2 = buildDocument(pass1.modulePages, true);
   const arrayBuf = pass2.doc.output('arraybuffer');
   cachedPdfBuffer = Buffer.from(arrayBuf);
   return cachedPdfBuffer;

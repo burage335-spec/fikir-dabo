@@ -2635,6 +2635,210 @@ export function initDatabase() {
     ).run();
   }
 
+  // Ensure Flour Mill Branch & Warehouse exist (for wheat & flour processing / inventory)
+  const flourMillDone = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'add_flour_mill_branch_v1'")
+    .get() as { value: string } | undefined;
+  if (flourMillDone?.value !== '1') {
+    const existingMill = db
+      .prepare("SELECT id FROM branches WHERE UPPER(code) = 'BR-MILL' OR LOWER(name) LIKE '%flour mill%' LIMIT 1")
+      .get() as { id: number } | undefined;
+    let millBranchId = existingMill?.id;
+    if (!millBranchId) {
+      const r = db.prepare(`
+        INSERT INTO branches (code, name, address, phone, manager_name, is_main, is_active)
+        VALUES ('BR-MILL', 'Flour Mill Branch', 'Gambella Industrial Zone, Gambella', '', '', 0, 1)
+      `).run();
+      millBranchId = Number(r.lastInsertRowid);
+    }
+    const existingMillWh = db
+      .prepare("SELECT id FROM warehouses WHERE UPPER(code) = 'WH-MILL-MAIN' OR (branch_id = ? AND LOWER(name) LIKE '%mill%') LIMIT 1")
+      .get(millBranchId) as { id: number } | undefined;
+    if (!existingMillWh) {
+      db.prepare(`
+        INSERT INTO warehouses (branch_id, code, name, type, is_active)
+        VALUES (?, 'WH-MILL-MAIN', 'Flour Mill Wheat & Flour Warehouse', 'Raw Materials & Processing', 1)
+      `).run(millBranchId);
+    }
+    db.prepare(
+      "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('add_flour_mill_branch_v1', '1')"
+    ).run();
+  }
+
+  // Ensure every active branch has its own House / Shop Rent permanent expense record
+  const branchRentDone = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'branch_house_rent_cards_v1'")
+    .get() as { value: string } | undefined;
+  if (branchRentDone?.value !== '1') {
+    const activeBranches = db
+      .prepare('SELECT id, name FROM branches WHERE is_active = 1 ORDER BY id ASC')
+      .all() as Array<{ id: number; name: string }>;
+    const findRent = db.prepare(
+      "SELECT id FROM permanent_expenses WHERE branch_id = ? AND category = 'House / Shop Rent' LIMIT 1"
+    );
+    const insRent = db.prepare(`
+      INSERT INTO permanent_expenses (branch_id, category, title, default_amount, frequency, payment_account_code, due_day, notes, is_active)
+      VALUES (?, 'House / Shop Rent', ?, 0, 'Monthly', '1010', 1, ?, 1)
+    `);
+    for (const br of activeBranches) {
+      const existing = findRent.get(br.id) as { id: number } | undefined;
+      if (!existing) {
+        insRent.run(br.id, `${br.name} — House & Shop Rent`, `Monthly rent lease for ${br.name}`);
+      }
+    }
+    db.prepare(
+      "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('branch_house_rent_cards_v1', '1')"
+    ).run();
+  }
+
+  // Delivery & Receiving workflow table for every POS station and B2B credit client
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS dispatch_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      dispatch_no TEXT UNIQUE NOT NULL,
+      target_type TEXT NOT NULL CHECK(target_type IN ('POS', 'CREDIT_CLIENT')),
+      branch_id INTEGER REFERENCES branches(id),
+      customer_id INTEGER REFERENCES customers(id),
+      credit_order_id INTEGER REFERENCES credit_orders(id),
+      dispatch_date TEXT NOT NULL,
+      item_summary TEXT NOT NULL DEFAULT '',
+      total_qty REAL NOT NULL DEFAULT 0,
+      total_amount REAL NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'Pending' CHECK(status IN ('Pending', 'Dispatched', 'Delivered', 'Received', 'Discrepancy', 'Cancelled')),
+      driver_name TEXT DEFAULT '',
+      vehicle_no TEXT DEFAULT '',
+      dispatched_by_id INTEGER REFERENCES users(id),
+      dispatched_by_name TEXT DEFAULT '',
+      dispatched_at TEXT,
+      received_by_name TEXT DEFAULT '',
+      received_at TEXT,
+      notes TEXT DEFAULT '',
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_dispatch_target_status ON dispatch_records(target_type, status);
+    CREATE INDEX IF NOT EXISTS idx_dispatch_branch ON dispatch_records(branch_id);
+    CREATE INDEX IF NOT EXISTS idx_dispatch_customer ON dispatch_records(customer_id);
+  `);
+
+  const creditOrderCols = (db.prepare('PRAGMA table_info(credit_orders)').all() as Array<{ name: string }>).map((c) => c.name);
+  if (!creditOrderCols.includes('dispatched_by_name')) {
+    db.exec("ALTER TABLE credit_orders ADD COLUMN dispatched_by_name TEXT DEFAULT ''");
+  }
+  if (!creditOrderCols.includes('dispatched_at')) {
+    db.exec('ALTER TABLE credit_orders ADD COLUMN dispatched_at TEXT');
+  }
+  if (!creditOrderCols.includes('received_by_name')) {
+    db.exec("ALTER TABLE credit_orders ADD COLUMN received_by_name TEXT DEFAULT ''");
+  }
+  if (!creditOrderCols.includes('received_at')) {
+    db.exec('ALTER TABLE credit_orders ADD COLUMN received_at TEXT');
+  }
+
+  // Scoped Trial Data Reset: zero out ONLY yesterday's (2026-12-31) production kitchen consumption records.
+  // STRICT: Never modify, delete, or adjust inventory stock levels.
+  const resetYesterdayDone = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'reset_yesterday_consumption_v1'")
+    .get() as { value: string } | undefined;
+  if (resetYesterdayDone?.value !== '1') {
+    const yesterdayDate = '2026-12-31';
+    const ownTx = !(_db as any).isTransaction;
+    if (ownTx) db.exec('BEGIN');
+    try {
+      const targetRows = db
+        .prepare('SELECT id, consumption_no FROM kitchen_consumptions WHERE consumption_date = ?')
+        .all(yesterdayDate) as Array<{ id: number; consumption_no: string }>;
+      if (targetRows.length > 0) {
+        const zeroItemsStmt = db.prepare(
+          'UPDATE kitchen_consumption_items SET qty = 0, line_total = 0 WHERE consumption_id = ?'
+        );
+        const zeroHeaderStmt = db.prepare(
+          `UPDATE kitchen_consumptions
+           SET total_cost = 0,
+               notes = CASE
+                 WHEN COALESCE(notes, '') LIKE '%[Trial reset%' THEN notes
+                 ELSE TRIM(COALESCE(notes, '') || ' [Trial reset: yesterday consumption cleared to 0; inventory untouched]')
+               END
+           WHERE id = ?`
+        );
+        for (const r of targetRows) {
+          zeroItemsStmt.run(r.id);
+          zeroHeaderStmt.run(r.id);
+        }
+        db.prepare(
+          `INSERT INTO audit_logs (user_id, username, module, action, entity_type, entity_id, details)
+           VALUES (1, 'system', 'Production', 'Scoped Trial Reset (Consumption Zeroed)', 'KitchenConsumption', ?, ?)`
+        ).run(
+          targetRows.map((r) => r.consumption_no).join(', '),
+          `Cleared ${targetRows.length} consumption record(s) from ${yesterdayDate} to 0. Inventory stock levels untouched.`
+        );
+      }
+      db.prepare(
+        "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('reset_yesterday_consumption_v1', '1')"
+      ).run();
+      if (ownTx) db.exec('COMMIT');
+    } catch (err) {
+      if (ownTx) db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Rotate EVERY database-issued password (all staff users + all B2B credit clients) once.
+  // Existing session tokens stay alive so the active operator is not locked out during preview.
+  // Plaintext passwords are NEVER written to logs or repo files; authorized admins view/export via API.
+  const rotateCredsDone = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'rotate_all_credentials_v1'")
+    .get() as { value: string } | undefined;
+  if (rotateCredsDone?.value !== '1') {
+    const ownTx = !(_db as any).isTransaction;
+    if (ownTx) db.exec('BEGIN');
+    try {
+      const allUsers = db.prepare('SELECT id FROM users ORDER BY id ASC').all() as Array<{ id: number }>;
+      const updUser = db.prepare(
+        'UPDATE users SET password_hash = ?, credential_cipher = ?, is_temp_password = 1, password_changed_at = NULL WHERE id = ?'
+      );
+      for (const u of allUsers) {
+        const freshPw = generateSystemPassword(12);
+        updUser.run(hashPassword(freshPw), encryptCredential(freshPw), u.id);
+      }
+
+      const creditCusts = db
+        .prepare('SELECT id, name, portal_username FROM customers WHERE is_credit_client = 1 OR portal_enabled = 1 ORDER BY id ASC')
+        .all() as Array<{ id: number; name: string; portal_username: string | null }>;
+      const updCust = db.prepare(
+        'UPDATE customers SET portal_username = ?, portal_password_hash = ?, portal_credential_cipher = ? WHERE id = ?'
+      );
+      for (const c of creditCusts) {
+        const username =
+          (c.portal_username && c.portal_username.trim()) ||
+          String(c.name || `client.${c.id}`)
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '.')
+            .replace(/^\.+|\.+$/g, '')
+            .slice(0, 22) ||
+          `client.${c.id}`;
+        const freshPw = generateSystemPassword(12);
+        updCust.run(username, hashPassword(freshPw), encryptCredential(freshPw), c.id);
+      }
+
+      db.prepare(
+        `INSERT INTO audit_logs (user_id, username, module, action, entity_type, entity_id, details)
+         VALUES (1, 'system', 'Security', 'Full Credential Rotation', 'Credentials', ?, ?)`
+      ).run(
+        `${allUsers.length + creditCusts.length}`,
+        `Rotated passwords for ${allUsers.length} ERP staff accounts and ${creditCusts.length} B2B credit client portal accounts.`
+      );
+      db.prepare(
+        "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('rotate_all_credentials_v1', '1')"
+      ).run();
+      if (ownTx) db.exec('COMMIT');
+    } catch (err) {
+      if (ownTx) db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
   const hasRemotePg = Boolean(
     (process.env['SQL_HOST']?.trim() &&
       process.env['SQL_USER']?.trim() &&

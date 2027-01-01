@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { User as FirebaseUser } from 'firebase/auth';
-import { Plus, Download, Database, ShieldAlert, Check, ArchiveRestore, Cloud, RefreshCw, LogOut, Copy, Globe, KeyRound, UserCheck, X, Search, Eye, EyeOff } from 'lucide-react';
+import { Plus, Download, Database, ShieldAlert, Check, ArchiveRestore, Cloud, RefreshCw, LogOut, Copy, Globe, KeyRound, UserCheck, X, Search, Eye, EyeOff, Printer, ShieldCheck } from 'lucide-react';
 import { apiFetch, downloadProtectedFile } from '../api.ts';
 import { firebaseConfig } from '../firebase.ts';
 import {
@@ -16,7 +16,9 @@ import {
 } from '../firebaseSync.ts';
 import { usePreferences } from '../i18n.tsx';
 import { evaluatePasswordPolicy } from '../passwordPolicy.ts';
-import { exportRowsToCSV, formatETB, NAV_GROUPS, type AuthUser } from '../types.ts';
+import { exportRowsToCSV, formatETB, hasModuleAccess, NAV_GROUPS, type AuthUser } from '../types.ts';
+import { generateCredentialsAccessSheetPdf, type CredentialsAccessSheetData } from '../utils/credentialsPdf.ts';
+import { extractShopInfo } from '../utils/orderPdf.ts';
 
 type Mode = 'branches' | 'users' | 'roles' | 'notifications' | 'settings' | 'it_admin' | 'backup_restore' | 'audit_logs';
 
@@ -56,6 +58,9 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
     isNewAccount?: boolean;
   }> | null>(null);
   const [credModalTitle, setCredModalTitle] = useState('');
+  const [accessSheetBusy, setAccessSheetBusy] = useState(false);
+  const [rotateConfirm, setRotateConfirm] = useState(false);
+  const [lastMatrixSummary, setLastMatrixSummary] = useState<CredentialsAccessSheetData['totals'] | null>(null);
 
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [cloudSummary, setCloudSummary] = useState<FirestoreWorkspaceStatus | null>(null);
@@ -268,6 +273,103 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
     }
   };
 
+  const canManageAccessSheet =
+    ['owner', 'developer', 'it_admin'].includes(user.role_slug) ||
+    hasModuleAccess(user, 'users', 'edit');
+
+  const downloadAccessSheetPdf = async (overrideMatrix?: CredentialsAccessSheetData) => {
+    setError(''); setOkMsg(''); setAccessSheetBusy(true);
+    try {
+      const [matrix, cfg] = await Promise.all([
+        overrideMatrix ? Promise.resolve(overrideMatrix) : apiFetch<CredentialsAccessSheetData>('/api/credentials/access-sheet'),
+        apiFetch<Record<string, string>>('/api/settings').catch(() => ({})),
+      ]);
+      setLastMatrixSummary(matrix.totals);
+      const doc = generateCredentialsAccessSheetPdf(matrix, extractShopInfo(cfg || {}), user.full_name);
+      doc.save(`fikir-confidential-credentials-${new Date().toISOString().slice(0, 10)}.pdf`);
+      setOkMsg(`Downloaded confidential PDF access sheet (${matrix.totals.staffTotal} staff + ${matrix.totals.clientsTotal} B2B clients). Store securely.`);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setAccessSheetBusy(false);
+    }
+  };
+
+  const downloadAccessSheetCsv = async () => {
+    setError(''); setOkMsg(''); setAccessSheetBusy(true);
+    try {
+      const matrix = await apiFetch<CredentialsAccessSheetData>('/api/credentials/access-sheet');
+      setLastMatrixSummary(matrix.totals);
+      const rows = [
+        ...matrix.staff.map((s) => ({
+          AccountType: 'Staff / ERP',
+          Code: s.branchCode || '',
+          Name: s.fullName,
+          Username: s.username,
+          RoleOrScope: `${s.roleName} (${s.scope})`,
+          Status: s.isActive ? 'Active' : 'Inactive',
+          Password: s.password,
+          TempPassword: s.isTempPassword ? 'Yes' : 'No',
+          ContactPhone: '',
+        })),
+        ...matrix.clients.map((c) => ({
+          AccountType: 'B2B Credit Client',
+          Code: c.code,
+          Name: c.businessName,
+          Username: c.username,
+          RoleOrScope: c.scope,
+          Status: c.portalEnabled && c.isActive ? 'Enabled' : 'Disabled',
+          Password: c.password,
+          TempPassword: 'Yes',
+          ContactPhone: [c.contactPerson, c.phone].filter(Boolean).join(' / '),
+        })),
+      ];
+      exportRowsToCSV(`fikir-confidential-credentials-${new Date().toISOString().slice(0, 10)}.csv`, rows);
+      setOkMsg(`Exported confidential CSV access sheet (${matrix.totals.grandTotal} total accounts). Protect this file carefully.`);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setAccessSheetBusy(false);
+    }
+  };
+
+  const rotateAllDatabasePasswords = async () => {
+    setError(''); setOkMsg(''); setAccessSheetBusy(true);
+    try {
+      const fresh = await apiFetch<CredentialsAccessSheetData & { revokedSessions?: number }>('/api/credentials/rotate-all', {
+        method: 'POST',
+        body: JSON.stringify({ revokeOtherSessions: false }),
+      });
+      setLastMatrixSummary(fresh.totals);
+      setRotateConfirm(false);
+      setCredModalTitle(`Rotated All ${fresh.totals.grandTotal} Accounts (${fresh.totals.staffTotal} Staff + ${fresh.totals.clientsTotal} B2B Clients)`);
+      setGeneratedCreds([
+        ...fresh.staff.map((s) => ({
+          id: s.id,
+          username: s.username,
+          full_name: s.fullName,
+          role_name: s.roleName,
+          branch_name: s.scope,
+          password: s.password,
+        })),
+        ...fresh.clients.map((c) => ({
+          id: 100000 + c.id,
+          username: c.username,
+          full_name: `${c.code} · ${c.businessName}`,
+          role_name: 'B2B Credit Client',
+          branch_name: 'Client Portal',
+          password: c.password,
+        })),
+      ]);
+      setOkMsg(`Rotated passwords for ${fresh.totals.staffTotal} staff accounts and ${fresh.totals.clientsTotal} B2B client accounts. Export PDF/CSV now and distribute privately.`);
+      if (mode === 'users') await load();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setAccessSheetBusy(false);
+    }
+  };
+
   const createRole = async (e: React.FormEvent) => {
     e.preventDefault();
     await apiFetch('/api/roles', { method: 'POST', body: JSON.stringify({ ...roleForm, modules: ['dashboard', 'pos'] }) });
@@ -382,6 +484,30 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
 
       {mode === 'branches' && (
         <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Branches')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#1F1713] dark:text-[#F5EFE6] mt-0.5">{branches.length}</div>
+            </div>
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('POS Stations')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#B47B2B] dark:text-[#E5B966] mt-0.5">
+                {branches.filter((b) => String(b.code || '').toUpperCase().startsWith('POS-')).length}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Assigned Staff')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#1F1713] dark:text-[#F5EFE6] mt-0.5">
+                {branches.reduce((s, b) => s + Number(b.staff_count || 0), 0)}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Branch Sales')}</div>
+              <div className="font-mono-num text-base font-bold text-[#15803D] dark:text-[#4ADE80] mt-0.5">
+                {formatETB(branches.reduce((s, b) => s + Number(b.total_sales || 0), 0))}
+              </div>
+            </div>
+          </div>
           <form onSubmit={createBranch} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
             <div>
               <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Branch Code')}</label>
@@ -422,6 +548,100 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
 
       {mode === 'users' && (
         <div className="space-y-4">
+          {/* KPI Summary Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Staff Accounts')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#1F1713] dark:text-[#F5EFE6] mt-0.5">{users.length}</div>
+            </div>
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Active Users')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#15803D] dark:text-[#4ADE80] mt-0.5">
+                {users.filter((u) => u.is_active).length}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Temporary Passwords')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#B45309] dark:text-[#FBBF24] mt-0.5">
+                {users.filter((u) => u.is_temp_password).length}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('System Roles')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#4A2C1D] dark:text-[#E5B966] mt-0.5">{roles.length}</div>
+            </div>
+          </div>
+
+          {/* Sensitive Credentials Rotation & Exportable Access Sheet (Staff + B2B Clients) */}
+          {canManageAccessSheet && (
+            <div className="bg-[#FEF2F2] dark:bg-[#241414] border border-[#FECACA] dark:border-[#7F1D1D] rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 max-w-2xl">
+                  <ShieldCheck className="w-5 h-5 text-[#B91C1C] dark:text-[#FCA5A5] shrink-0 mt-0.5" />
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#991B1B] dark:text-[#FECACA]">
+                      {t('Full Credentials Access Sheet & Password Rotation (Staff + B2B Credit Clients)')}
+                    </h3>
+                    <p className="text-[11px] text-[#7F1D1D] dark:text-[#FCA5A5] mt-0.5">
+                      {t('CONFIDENTIAL: Contains rotated passwords for all ERP staff accounts and all B2B credit client portal accounts. Store exported files securely, distribute privately, require immediate password change, and destroy printed copies after handover.')}
+                    </p>
+                    {lastMatrixSummary && (
+                      <div className="text-[11px] font-medium text-[#991B1B] dark:text-[#FECACA] mt-1">
+                        {lastMatrixSummary.staffTotal} Staff ERP ({lastMatrixSummary.staffActive} Active) · {lastMatrixSummary.clientsTotal} B2B Credit Clients ({lastMatrixSummary.clientsEnabled} Enabled)
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={accessSheetBusy}
+                    onClick={() => downloadAccessSheetPdf()}
+                    className="px-3 py-2 text-xs font-semibold bg-[#4A2C1D] hover:bg-[#382115] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg inline-flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> {t('Export Printable PDF')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={accessSheetBusy}
+                    onClick={downloadAccessSheetCsv}
+                    className="px-3 py-2 text-xs font-semibold bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg inline-flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Export Full CSV')}
+                  </button>
+                  {!rotateConfirm ? (
+                    <button
+                      type="button"
+                      disabled={accessSheetBusy}
+                      onClick={() => setRotateConfirm(true)}
+                      className="px-3 py-2 text-xs font-semibold bg-[#B91C1C] hover:bg-[#991B1B] text-white rounded-lg inline-flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" /> {t('Rotate All Passwords')}
+                    </button>
+                  ) : (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={accessSheetBusy}
+                        onClick={rotateAllDatabasePasswords}
+                        className="px-3 py-2 text-xs font-semibold bg-[#B91C1C] text-white rounded-lg disabled:opacity-60"
+                      >
+                        {accessSheetBusy ? t('Rotating...') : t('Confirm Rotate All')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRotateConfirm(false)}
+                        className="px-2.5 py-2 text-xs bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+                      >
+                        {t('Cancel')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* System Username & Password Generator Banner */}
           <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-4">
@@ -842,7 +1062,26 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
       )}
 
       {mode === 'notifications' && (
-        <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-3">
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Alerts')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#1F1713] dark:text-[#F5EFE6] mt-0.5">{notifications.length}</div>
+            </div>
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Unread')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#B45309] dark:text-[#FBBF24] mt-0.5">{notifications.filter((n) => !n.is_read).length}</div>
+            </div>
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Critical')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#B91C1C] dark:text-[#FCA5A5] mt-0.5">{notifications.filter((n) => n.severity === 'Critical').length}</div>
+            </div>
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Warnings')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#4A2C1D] dark:text-[#E5B966] mt-0.5">{notifications.filter((n) => n.severity === 'Warning').length}</div>
+            </div>
+          </div>
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 space-y-3">
           <div className="flex items-center justify-between border-b border-[#E8E2D9] dark:border-[#332720] pb-3">
             <h2 className="text-base font-semibold">{t('System Alerts & Operational Notifications')}</h2>
             <button
@@ -880,6 +1119,7 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
                 )}
               </div>
             ))}
+          </div>
           </div>
         </div>
       )}
@@ -930,6 +1170,69 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
 
       {(mode === 'backup_restore' || mode === 'it_admin') && (
         <div className="space-y-5">
+          {/* Sensitive Credentials Rotation & Exportable Access Sheet (Staff + B2B Clients) */}
+          {canManageAccessSheet && (
+            <div className="bg-[#FEF2F2] dark:bg-[#241414] border border-[#FECACA] dark:border-[#7F1D1D] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 max-w-xl">
+                <ShieldCheck className="w-5 h-5 text-[#B91C1C] dark:text-[#FCA5A5] shrink-0 mt-0.5" />
+                <div>
+                  <h2 className="text-sm font-semibold text-[#991B1B] dark:text-[#FECACA]">
+                    {t('Credentials Access Sheet (All ERP Staff & B2B Clients)')}
+                  </h2>
+                  <p className="text-[11px] text-[#7F1D1D] dark:text-[#FCA5A5] mt-0.5">
+                    {t('CONFIDENTIAL: Export newly rotated passwords in printable PDF or CSV format, or rotate every database-issued password on demand.')}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={accessSheetBusy}
+                  onClick={() => downloadAccessSheetPdf()}
+                  className="px-3 py-2 text-xs font-semibold bg-[#4A2C1D] hover:bg-[#382115] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  <Printer className="w-3.5 h-3.5" /> {t('Export Printable PDF')}
+                </button>
+                <button
+                  type="button"
+                  disabled={accessSheetBusy}
+                  onClick={downloadAccessSheetCsv}
+                  className="px-3 py-2 text-xs font-semibold bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Export Full CSV')}
+                </button>
+                {!rotateConfirm ? (
+                  <button
+                    type="button"
+                    disabled={accessSheetBusy}
+                    onClick={() => setRotateConfirm(true)}
+                    className="px-3 py-2 text-xs font-semibold bg-[#B91C1C] hover:bg-[#991B1B] text-white rounded-lg inline-flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" /> {t('Rotate All Passwords')}
+                  </button>
+                ) : (
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={accessSheetBusy}
+                      onClick={rotateAllDatabasePasswords}
+                      className="px-3 py-2 text-xs font-semibold bg-[#B91C1C] text-white rounded-lg disabled:opacity-60"
+                    >
+                      {accessSheetBusy ? t('Rotating...') : t('Confirm Rotate All')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRotateConfirm(false)}
+                      className="px-2.5 py-2 text-xs bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+                    >
+                      {t('Cancel')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* DirectAdmin Deployment Card */}
           <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
             <div>
@@ -1257,29 +1560,55 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
       )}
 
       {mode === 'audit_logs' && (
-        <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead className="bg-[#F4EFE8] dark:bg-[#241C17] border-b border-[#E8E2D9] dark:border-[#332720]">
-              <tr>
-                <th className="text-left px-4 py-3">{t('Timestamp')}</th>
-                <th className="text-left px-4 py-3">{t('User')}</th>
-                <th className="text-left px-4 py-3">{t('Module')}</th>
-                <th className="text-left px-4 py-3">{t('Action')}</th>
-                <th className="text-left px-4 py-3">{t('Details')}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
-              {auditLogs.map((a) => (
-                <tr key={a.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
-                  <td className="px-4 py-2 font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{a.created_at}</td>
-                  <td className="px-4 py-2 font-mono-num font-semibold">{a.username}</td>
-                  <td className="px-4 py-2">{a.module}</td>
-                  <td className="px-4 py-2 font-medium">{a.action}</td>
-                  <td className="px-4 py-2 text-[#6B5E53] dark:text-[#B5A89B]">{a.entity_type} {a.entity_id} {a.details ? `· ${a.details}` : ''}</td>
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Audit Events')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#1F1713] dark:text-[#F5EFE6] mt-0.5">{auditLogs.length}</div>
+            </div>
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Security Events')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#B91C1C] dark:text-[#FCA5A5] mt-0.5">
+                {auditLogs.filter((a) => String(a.module || '').toLowerCase().includes('security') || String(a.action || '').toLowerCase().includes('credential')).length}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Active Users Logged')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#4A2C1D] dark:text-[#E5B966] mt-0.5">
+                {new Set(auditLogs.map((a) => a.username).filter(Boolean)).size}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Modules Audited')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#B47B2B] dark:text-[#E5B966] mt-0.5">
+                {new Set(auditLogs.map((a) => a.module).filter(Boolean)).size}
+              </div>
+            </div>
+          </div>
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-[#F4EFE8] dark:bg-[#241C17] border-b border-[#E8E2D9] dark:border-[#332720]">
+                <tr>
+                  <th className="text-left px-4 py-3">{t('Timestamp')}</th>
+                  <th className="text-left px-4 py-3">{t('User')}</th>
+                  <th className="text-left px-4 py-3">{t('Module')}</th>
+                  <th className="text-left px-4 py-3">{t('Action')}</th>
+                  <th className="text-left px-4 py-3">{t('Details')}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+                {auditLogs.map((a) => (
+                  <tr key={a.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+                    <td className="px-4 py-2 font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{a.created_at}</td>
+                    <td className="px-4 py-2 font-mono-num font-semibold">{a.username}</td>
+                    <td className="px-4 py-2">{a.module}</td>
+                    <td className="px-4 py-2 font-medium">{a.action}</td>
+                    <td className="px-4 py-2 text-[#6B5E53] dark:text-[#B5A89B]">{a.entity_type} {a.entity_id} {a.details ? `· ${a.details}` : ''}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>

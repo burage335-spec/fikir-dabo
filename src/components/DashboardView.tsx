@@ -78,6 +78,18 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
     totalOrdered: 0,
     totalCreditLimit: 0,
   };
+  const pes = data?.permanentExpenseSummary || {
+    totalMonthly: 0,
+    facilitiesMonthly: 0,
+    payrollMonthly: 0,
+    activeCount: 0,
+    postedThisMonth: 0,
+    rentTotalMonthly: 0,
+    rentBranchCount: 0,
+    rentConfiguredCount: 0,
+    breakdown: [],
+  };
+  const permanentBreakdown: Array<{ category: string; monthlyAmount: number; itemCount: number; configuredCount: number }> = pes.breakdown || [];
   const allCreditClients: any[] = data?.creditClients || [];
   const visibleCreditClients =
     creditFilter === 'owing'
@@ -172,6 +184,7 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
                     rows: [
                       { metric: "Today's Total Sales", detail: `${k.todayTransactions || 0} receipts`, amount: formatETB(k.todaySales) },
                       { metric: 'Period Kitchen Expense', detail: `${k.todayKitchenEntries || 0} today logs`, amount: formatETB(k.periodKitchenExpense) },
+                      { metric: 'Permanent Monthly Expenses', detail: `${pes.activeCount} active schedules (Rent, Water, Electricity, Firewood, Staff Meal, Payroll)`, amount: formatETB(pes.totalMonthly) },
                       { metric: 'Monthly Sales', detail: 'Incl. VAT & corporate', amount: formatETB(k.monthSales) },
                       { metric: 'Gross Profit', detail: 'Net sales minus COGS', amount: formatETB(k.grossProfit) },
                       { metric: 'Net Profit', detail: `After ${formatETB(k.totalExpenses)} expenses`, amount: formatETB(k.netProfit) },
@@ -246,6 +259,32 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
         </div>
       </div>
 
+      {/* Daily Live Operations Quick Bar */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        {[
+          { label: t('Open POS Terminal'), target: 'pos' as PageId, accent: true },
+          { label: t('Daily Production'), target: 'production' as PageId },
+          { label: t('Credit & Deliveries'), target: 'credit_orders' as PageId },
+          { label: t('Store & Inventory'), target: 'inventory' as PageId },
+          { label: t('Expenses & Rent'), target: 'expenses' as PageId },
+          { label: t('HR & Payroll'), target: 'payroll' as PageId },
+        ].map((q) => (
+          <button
+            key={q.target}
+            type="button"
+            onClick={() => onNavigate(q.target)}
+            className={`px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 transition-colors border ${
+              q.accent
+                ? 'bg-[#4A2C1D] hover:bg-[#382115] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white border-[#4A2C1D] dark:border-[#B47B2B]'
+                : 'bg-white dark:bg-[#1B1512] hover:border-[#B47B2B] text-[#1F1713] dark:text-[#F5EFE6] border-[#E8E2D9] dark:border-[#332720]'
+            }`}
+          >
+            <span className="truncate">{q.label}</span>
+            <ArrowUpRight className={`w-3.5 h-3.5 shrink-0 ${q.accent ? 'text-white/80' : 'text-[#B47B2B]'}`} />
+          </button>
+        ))}
+      </div>
+
       {/* 1. Revenues Summary */}
       <section className="space-y-2.5">
         <div className="flex items-center justify-between">
@@ -280,23 +319,29 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
         </div>
       </section>
 
-      {/* 2. Expenses Summary (Daily / Weekly / Monthly Kitchen & Operating) */}
-      <section className="space-y-2.5">
-        <div className="flex items-center justify-between">
+      {/* 2. Expenses Summary (Daily / Weekly / Monthly Kitchen, Operating & Permanent Monthly) */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Expenses Summary')}</h3>
-            <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Daily, weekly, and monthly kitchen expenses from Production plus approved operating expenses')}</p>
+            <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Daily, weekly, and monthly kitchen expenses, approved operating expenses, and standing monthly bills')}</p>
           </div>
-          <button type="button" onClick={() => onNavigate('production')} className="text-xs font-medium text-[#B47B2B] dark:text-[#E5B966] hover:underline whitespace-nowrap">
-            {t('Log Kitchen Usage')} →
-          </button>
+          <div className="flex items-center gap-3">
+            <button type="button" onClick={() => onNavigate('expenses')} className="text-xs font-medium text-[#B91C1C] dark:text-[#F87171] hover:underline whitespace-nowrap">
+              {t('Manage Expenses')} →
+            </button>
+            <button type="button" onClick={() => onNavigate('production')} className="text-xs font-medium text-[#B47B2B] dark:text-[#E5B966] hover:underline whitespace-nowrap">
+              {t('Log Kitchen Usage')} →
+            </button>
+          </div>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
           {[
             { label: t('Daily Kitchen Expense'), value: formatETB(k.todayKitchenExpense), sub: `${k.todayKitchenEntries || 0} ${t('logs today')} · ${t('Operating')}: ${formatETB(k.todayOperatingExpense)}`, target: 'production' as PageId },
             { label: t('Weekly Kitchen Expense'), value: formatETB(k.weekKitchenExpense), sub: `${k.weekKitchenEntries || 0} ${t('logs (7 days)')} · ${t('Operating')}: ${formatETB(k.weekOperatingExpense)}`, target: 'production' as PageId },
             { label: t('Monthly Kitchen Expense'), value: formatETB(k.monthKitchenExpense), sub: `${k.monthKitchenEntries || 0} ${t('logs this month')} · ${t('Total')}: ${formatETB(k.monthTotalExpense)}`, target: 'production' as PageId },
             { label: t('Approved Operating Expenses'), value: formatETB(k.totalExpenses), sub: `${t('This month')}: ${formatETB(k.monthOperatingExpense)}`, target: 'expenses' as PageId },
+            { label: t('Permanent Monthly Expenses'), value: formatETB(pes.facilitiesMonthly), sub: `${t('Incl. Payroll')}: ${formatETB(pes.totalMonthly)} · ${pes.activeCount} ${t('items')}`, target: 'expenses' as PageId },
           ].map((card) => (
             <button
               key={card.label}
@@ -304,14 +349,70 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
               onClick={() => onNavigate(card.target)}
               className="text-left bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B91C1C] dark:hover:border-[#F87171] rounded-xl p-4 transition-colors group"
             >
-              <div className="flex items-center justify-between text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+              <div className="flex items-center justify-between gap-1 text-xs text-[#6B5E53] dark:text-[#B5A89B]">
                 <span>{card.label}</span>
-                <ArrowUpRight className="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 text-[#B91C1C] dark:text-[#F87171] transition-opacity" />
+                <ArrowUpRight className="w-3.5 h-3.5 shrink-0 opacity-0 group-hover:opacity-100 text-[#B91C1C] dark:text-[#F87171] transition-opacity" />
               </div>
               <div className="font-mono-num text-xl font-semibold text-[#B91C1C] dark:text-[#F87171] mt-1.5">{card.value}</div>
               <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1">{card.sub}</div>
             </button>
           ))}
+        </div>
+
+        {/* Permanent Monthly Expenses Breakdown Card */}
+        <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h4 className="text-xs font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
+                {t('Permanent Monthly Expenses Breakdown')}
+              </h4>
+              <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+                {t('Standing monthly bills: House Rent across branches, Water, Electricity, Firewood, Staff Meal, Charcoal, Fuel, Telecom & Payroll')}
+              </p>
+            </div>
+            <div className="flex items-center gap-3 text-[11px]">
+              <span className="text-[#6B5E53] dark:text-[#B5A89B]">
+                {t('Posted this month')}: <span className="font-mono-num font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{formatETB(pes.postedThisMonth)}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigate('expenses')}
+                className="px-2.5 py-1 text-xs font-medium bg-[#4A2C1D] hover:bg-[#3A2216] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg whitespace-nowrap"
+              >
+                {t('Edit Branch Rents & Bills')}
+              </button>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
+            {permanentBreakdown
+              .filter((item) => item.category !== 'Payroll' || item.monthlyAmount > 0)
+              .map((item) => {
+                const isRent = item.category === 'House / Shop Rent';
+                const detailLabel = isRent
+                  ? `${item.configuredCount}/${item.itemCount} ${t('branches set')}`
+                  : item.itemCount > 1
+                    ? `${item.itemCount} ${t('schedules')}`
+                    : t('Monthly fixed');
+                return (
+                  <button
+                    key={item.category}
+                    type="button"
+                    onClick={() => onNavigate('expenses')}
+                    className="text-left bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B91C1C] dark:hover:border-[#F87171] rounded-lg px-3 py-2.5 transition-colors"
+                  >
+                    <div className="text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] truncate">
+                      {t(item.category)}
+                    </div>
+                    <div className={`font-mono-num text-sm font-semibold mt-1 ${item.monthlyAmount > 0 ? 'text-[#B91C1C] dark:text-[#F87171]' : 'text-[#6B5E53] dark:text-[#B5A89B]'}`}>
+                      {formatETB(item.monthlyAmount)}
+                    </div>
+                    <div className="text-[10px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5 truncate">
+                      {detailLabel}
+                    </div>
+                  </button>
+                );
+              })}
+          </div>
         </div>
       </section>
 

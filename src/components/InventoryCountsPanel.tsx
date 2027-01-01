@@ -18,6 +18,7 @@ import { usePreferences } from '../i18n.tsx';
 import { exportRowsToCSV, formatETB, hasModuleAccess, type AuthUser } from '../types.ts';
 import { extractShopInfo } from '../utils/orderPdf.ts';
 import type { PrintableReportConfig } from '../utils/reportPdf.ts';
+import { downloadMaterialsCountSheetPdf, type CountSheetMaterialRow } from '../utils/inventoryCountSheetPdf.ts';
 import { ReportPrintModal } from './ReportPrintModal.tsx';
 
 type CountType = 'Daily' | 'Weekly' | 'Monthly';
@@ -65,6 +66,7 @@ export function InventoryCountsPanel({
   const [error, setError] = useState('');
   const [okMsg, setOkMsg] = useState('');
   const [printReport, setPrintReport] = useState<PrintableReportConfig | null>(null);
+  const [printingSheet, setPrintingSheet] = useState(false);
 
   const [genForm, setGenForm] = useState<{
     countDate: string;
@@ -74,7 +76,7 @@ export function InventoryCountsPanel({
   }>({
     countDate: new Date().toISOString().slice(0, 10),
     warehouseId: 'all',
-    productType: materialsOnly ? 'Raw Material' : 'all',
+    productType: materialsOnly ? 'all_materials' : 'all',
     notes: '',
   });
 
@@ -400,6 +402,95 @@ export function InventoryCountsPanel({
     });
   };
 
+  const handlePrintMaterialsSheetPdf = async (blindCount: boolean, sourceCount?: any) => {
+    setError('');
+    setPrintingSheet(true);
+    try {
+      const shop = extractShopInfo(settings);
+      if (sourceCount && Array.isArray(sourceCount.items)) {
+        const rows: CountSheetMaterialRow[] = sourceCount.items
+          .filter((it: any) => !materialsOnly || it.product_type !== 'Finished Good')
+          .map((it: any) => {
+            const d = selectedCount?.id === sourceCount.id ? draftItems[it.id] : null;
+            const hasDraft = Boolean(d && d.countedQty !== '');
+            return {
+              code: String(it.product_code || ''),
+              name: String(it.product_name || ''),
+              productType: String(it.product_type || 'Other Materials'),
+              unit: String(it.unit || 'pcs'),
+              categoryName: String(it.category_name || ''),
+              systemQty: Number(it.system_qty || 0),
+              countedQty: blindCount ? null : hasDraft ? Number(d!.countedQty) : null,
+              notes: String(d?.notes ?? it.notes ?? ''),
+            };
+          });
+        downloadMaterialsCountSheetPdf(rows, shop, {
+          countType: sourceCount.count_type || activeType,
+          countDate: sourceCount.count_date || genForm.countDate,
+          warehouseName: sourceCount.warehouse_name || 'All Warehouses',
+          sheetNo: sourceCount.count_no,
+          blindCount,
+          includeWriteInRows: true,
+          preparedBy: user.full_name,
+          notes: sourceCount.notes || '',
+        });
+        setOkMsg(`Downloaded printable ${blindCount ? 'blind ' : ''}materials count sheet PDF (${rows.length} items).`);
+        return;
+      }
+
+      const [prods, inv] = await Promise.all([
+        apiFetch<any[]>('/api/products'),
+        apiFetch<any[]>('/api/inventory'),
+      ]);
+      const selectedWhId = genForm.warehouseId !== 'all' ? Number(genForm.warehouseId) : null;
+      const whObj = selectedWhId ? warehouses.find((w) => Number(w.id) === selectedWhId) : null;
+      const stockMap = new Map<number, number>();
+      for (const row of Array.isArray(inv) ? inv : []) {
+        if (selectedWhId && Number(row.warehouse_id) !== selectedWhId) continue;
+        const pid = Number(row.product_id);
+        stockMap.set(pid, (stockMap.get(pid) || 0) + Number(row.qty_on_hand || 0));
+      }
+
+      const materialProducts = (Array.isArray(prods) ? prods : []).filter((p) => {
+        if (!p.is_active) return false;
+        if (p.product_type === 'Finished Good') return false;
+        if (genForm.productType === 'Raw Material' || genForm.productType === 'Packaging' || genForm.productType === 'Consumables') {
+          return p.product_type === genForm.productType;
+        }
+        if (genForm.productType === 'Other Materials') {
+          return !['Raw Material', 'Packaging', 'Consumables'].includes(String(p.product_type || ''));
+        }
+        return true;
+      });
+
+      const rows: CountSheetMaterialRow[] = materialProducts.map((p) => ({
+        code: String(p.code || ''),
+        name: String(p.name || ''),
+        productType: String(p.product_type || 'Other Materials'),
+        unit: String(p.unit || 'pcs'),
+        categoryName: String(p.category_name || ''),
+        systemQty: Number(stockMap.get(Number(p.id)) || 0),
+        countedQty: null,
+        notes: '',
+      }));
+
+      downloadMaterialsCountSheetPdf(rows, shop, {
+        countType: activeType,
+        countDate: genForm.countDate,
+        warehouseName: whObj?.name || 'All Warehouses',
+        blindCount,
+        includeWriteInRows: true,
+        preparedBy: user.full_name,
+        notes: genForm.notes || '',
+      });
+      setOkMsg(`Downloaded printable ${blindCount ? 'blind ' : ''}materials count sheet PDF (${rows.length} items across Raw, Packaging, Consumables & Other).`);
+    } catch (err: any) {
+      setError(err.message || 'Failed to generate printable count sheet PDF.');
+    } finally {
+      setPrintingSheet(false);
+    }
+  };
+
   const handleExportCsv = () => {
     if (!selectedCount) return;
     exportRowsToCSV(
@@ -486,9 +577,32 @@ export function InventoryCountsPanel({
               onSubmit={handleGenerate}
               className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 space-y-3"
             >
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#4A2C1D] dark:text-[#E5B966]">
-                <CalendarDays className="w-3.5 h-3.5" />
-                {t(`Generate New ${activeType} Count Sheet`)}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#4A2C1D] dark:text-[#E5B966]">
+                  <CalendarDays className="w-3.5 h-3.5" />
+                  {t(`Generate New ${activeType} Count Sheet`)}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={printingSheet}
+                    onClick={() => handlePrintMaterialsSheetPdf(false)}
+                    className="px-3 py-1.5 text-xs font-medium bg-[#4A2C1D] hover:bg-[#3A2216] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg inline-flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    {printingSheet ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Printer className="w-3.5 h-3.5" />}
+                    {t('Print Count Sheet (PDF)')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={printingSheet}
+                    onClick={() => handlePrintMaterialsSheetPdf(true)}
+                    className="px-3 py-1.5 text-xs font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] bg-[#FAF8F5] dark:bg-[#241C17] text-[#1F1713] dark:text-[#F5EFE6] rounded-lg inline-flex items-center gap-1.5 disabled:opacity-60"
+                    title={t('Hides System Qty so staff record unbiased physical counts')}
+                  >
+                    <Printer className="w-3.5 h-3.5 text-[#B47B2B]" />
+                    {t('Print Blind Count Sheet')}
+                  </button>
+                </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
                 <div>
@@ -524,10 +638,12 @@ export function InventoryCountsPanel({
                     className="w-full px-3 py-2 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
                   >
                     {!materialsOnly && <option value="all">{t('All Types')}</option>}
-                    {!materialsOnly && <option value="Finished Good">Finished Good</option>}
-                    <option value="Consumables">Consumables</option>
-                    <option value="Packaging">Packaging</option>
-                    <option value="Raw Material">Raw Material</option>
+                    <option value="all_materials">{t('All Materials (Raw, Packaging, Consumables, Other)')}</option>
+                    {!materialsOnly && <option value="Finished Good">{t('Finished Good')}</option>}
+                    <option value="Raw Material">{t('Raw Material')}</option>
+                    <option value="Packaging">{t('Packaging')}</option>
+                    <option value="Consumables">{t('Consumables')}</option>
+                    <option value="Other Materials">{t('Other Materials')}</option>
                   </select>
                 </div>
                 <div>
@@ -699,6 +815,22 @@ export function InventoryCountsPanel({
                   className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1.5"
                 >
                   <Printer className="w-3.5 h-3.5" /> {t('Print / PDF')}
+                </button>
+                <button
+                  type="button"
+                  disabled={printingSheet}
+                  onClick={() => handlePrintMaterialsSheetPdf(false, selectedCount)}
+                  className="px-3 py-1.5 text-xs font-medium bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  <Printer className="w-3.5 h-3.5" /> {t('Printable Count Sheet PDF')}
+                </button>
+                <button
+                  type="button"
+                  disabled={printingSheet}
+                  onClick={() => handlePrintMaterialsSheetPdf(true, selectedCount)}
+                  className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  <Printer className="w-3.5 h-3.5 text-[#B47B2B]" /> {t('Blind Sheet PDF')}
                 </button>
                 {!isLocked && (
                   <>

@@ -1581,7 +1581,7 @@ opsRouter.post('/inventory/counts/generate', requireAuth, requirePermission('inv
     }
   }
 
-  const validProductTypes = new Set(['all', 'Finished Good', 'Raw Material', 'Packaging', 'Consumables']);
+  const validProductTypes = new Set(['all', 'all_materials', 'Finished Good', 'Raw Material', 'Packaging', 'Consumables', 'Other Materials']);
   const typeFilter = typeof productType === 'string' && validProductTypes.has(productType) ? productType : 'all';
   const { countDate: resolvedDate, periodStart, periodEnd } = computeCountPeriod(typed, countDate);
   const compactDate = resolvedDate.replace(/-/g, '');
@@ -1599,12 +1599,31 @@ opsRouter.post('/inventory/counts/generate', requireAuth, requirePermission('inv
       countNo = `${prefix}-${String(seq).padStart(3, '0')}`;
     }
 
+    let prodWhere = 'is_active = 1';
+    const prodParams: string[] = [];
+    if (typeFilter === 'all_materials') {
+      prodWhere += " AND product_type != 'Finished Good'";
+    } else if (typeFilter === 'Other Materials') {
+      prodWhere += " AND product_type NOT IN ('Finished Good', 'Raw Material', 'Packaging', 'Consumables')";
+    } else if (typeFilter !== 'all') {
+      prodWhere += ' AND product_type = ?';
+      prodParams.push(typeFilter);
+    }
+
     const products = db.prepare(`
       SELECT id, product_type, cost_price
       FROM products
-      WHERE is_active = 1 ${typeFilter !== 'all' ? 'AND product_type = ?' : ''}
-      ORDER BY CASE WHEN product_type = 'Finished Good' THEN 0 ELSE 1 END, code ASC
-    `).all(...(typeFilter !== 'all' ? [typeFilter] : [])) as Array<{ id: number; product_type: string; cost_price: number }>;
+      WHERE ${prodWhere}
+      ORDER BY
+        CASE
+          WHEN product_type = 'Raw Material' THEN 0
+          WHEN product_type = 'Packaging' THEN 1
+          WHEN product_type = 'Consumables' THEN 2
+          WHEN product_type = 'Finished Good' THEN 4
+          ELSE 3
+        END,
+        name ASC
+    `).all(...prodParams) as Array<{ id: number; product_type: string; cost_price: number }>;
 
     if (products.length === 0) {
       throw new Error('No active products match the selected filter.');

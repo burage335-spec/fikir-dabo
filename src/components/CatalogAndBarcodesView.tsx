@@ -630,8 +630,30 @@ export function CatalogAndBarcodesView({ mode, user }: { mode: 'products' | 'cat
   const showCatalogTable = productSubTab === 'catalog';
 
   // Products Master Catalog & Store Workflow Hub (Raw Materials, Packaging & Consumables only; Finished Goods live in Production)
+  const rawCount = products.filter((p) => p.product_type === 'Raw Material' && p.is_active).length;
+  const packCount = products.filter((p) => p.product_type === 'Packaging' && p.is_active).length;
+  const consCount = products.filter((p) => p.product_type === 'Consumables' && p.is_active).length;
+  const activeMaterialsTotal = products.filter((p) => p.product_type !== 'Finished Good' && p.is_active).length;
   return (
     <div className="space-y-4">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+          <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Active Store Items')}</div>
+          <div className="font-mono-num text-lg font-bold text-[#1F1713] dark:text-[#F5EFE6] mt-0.5">{activeMaterialsTotal}</div>
+        </div>
+        <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+          <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Raw Materials')}</div>
+          <div className="font-mono-num text-lg font-bold text-[#4A2C1D] dark:text-[#E5B966] mt-0.5">{rawCount}</div>
+        </div>
+        <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+          <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Packaging')}</div>
+          <div className="font-mono-num text-lg font-bold text-[#B47B2B] dark:text-[#E5B966] mt-0.5">{packCount}</div>
+        </div>
+        <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+          <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Consumables')}</div>
+          <div className="font-mono-num text-lg font-bold text-[#15803D] dark:text-[#4ADE80] mt-0.5">{consCount}</div>
+        </div>
+      </div>
       <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-2 flex flex-wrap items-center gap-1.5">
         {[
           { id: 'catalog', label: t('Materials & Store Items') },

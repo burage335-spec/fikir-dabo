@@ -160,6 +160,34 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
   },
   {
     number: 4,
+    id: 'credit_orders',
+    groupEn: '2. Point of Sale & Sales',
+    groupAm: '2. የሽያጭ መመዝገቢያ እና ሽያጮች',
+    titleEn: 'Credit Orders & Deliveries',
+    titleAm: 'የዱቤ ትዕዛዞች እና ማድረሻ',
+    rolesEn: 'Owner, GM, Head of Sales, POS Cashier, Production, Accountant',
+    rolesAm: 'ባለቤት፣ ዋና ስራ አስኪያጅ፣ ሽያጭ ሃላፊ፣ ገንዘብ ተቀባይ፣ ምርት፣ ሂሳብ',
+    purposeEn: 'Manage B2B corporate credit orders, production demand roll-ups, POS station & client delivery/receiving workflows, partial/full payments, and Client Portal access.',
+    purposeAm: 'የB2B ድርጅት የዱቤ ትዕዛዞችን፣ የምርት ፍላጎትን፣ የPOS ጣቢያ እና ደንበኛ ማድረሻ/መቀበያ ሂደትን፣ ክፍያዎችን እና የፖርታል መግቢያን ያስተዳድራል።',
+    stepsEn: [
+      'Open Credit Orders to review pending, confirmed, dispatched, and delivered B2B orders alongside payment statuses.',
+      'Click New Credit Order (or share the Client Portal URL) to create an order with quantities and delivery date.',
+      'Use Production Demand to see total units bakers must prepare for open credit orders.',
+      'Open the Delivery & Receiving tab to dispatch and confirm receipt across all POS stations and credit clients with full audit history.',
+      'Click Submit Payment on any order row to record partial or full settlement and update receivable balances.',
+    ],
+    stepsAm: [
+      'የዱቤ ትዕዛዞች (Credit Orders) ከፍተው የትዕዛዝ እና የክፍያ ሁኔታዎችን ይመልከቱ።',
+      'አዲስ ትዕዛዝ ለመፍጠር New Credit Order ይጫኑ (ወይም የClient Portal አድራሻውን ለደንበኛ ይላኩ)።',
+      'ጋጋሪዎች ማዘጋጀት ያለባቸውን ጠቅላላ ብዛት ለማየት Production Demand ትር ይክፈቱ።',
+      'ለሁሉም POS ጣቢያዎች እና ደንበኞች መላኪያ እና መቀበያ ለመመዝገብ Delivery & Receiving ትር ይጠቀሙ።',
+      'ክፍያ ሲፈጸም ቀሪ ዕዳውን ለመቀነስ Submit Payment ይጫኑ።',
+    ],
+    tipEn: 'Every dispatch, delivery, and receiving transition records who changed it and when in the Audit Trail.',
+    tipAm: 'እያንዳንዱ የማድረሻ እና የመቀበያ ለውጥ ማን እና መቼ እንዳደረገው በኦዲት መዝገብ ላይ ይቀመጣል።',
+  },
+  {
+    number: 5,
     id: 'customers',
     groupEn: '2. Point of Sale & Sales',
     groupAm: '2. የሽያጭ መመዝገቢያ እና ሽያጮች',
@@ -189,7 +217,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
 
   // GROUP 3: CATALOG & BARCODES
   {
-    number: 5,
+    number: 6,
     id: 'products',
     groupEn: '3. Catalog & Barcodes',
     groupAm: '3. የምርት ዝርዝር እና ባርኮድ',
@@ -217,7 +245,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'በPOS መሸጫ ላይ የሚታዩት የተጠናቀቁ ምርቶች (Finished Good) ብቻ ናቸው።',
   },
   {
-    number: 6,
+    number: 7,
     id: 'categories',
     groupEn: '3. Catalog & Barcodes',
     groupAm: '3. የምርት ዝርዝር እና ባርኮድ',
@@ -243,7 +271,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'የFinished Good ምድቦች በPOS አናት ላይ እንደ ማጣሪያ ቁልፎች በራስ-ሰር ይታያሉ።',
   },
   {
-    number: 7,
+    number: 8,
     id: 'product_images',
     groupEn: '3. Catalog & Barcodes',
     groupAm: '3. የምርት ዝርዝር እና ባርኮድ',
@@ -269,7 +297,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'ግልጽ የምርት ፎቶዎች የገንዘብ ተቀባይ ስህተትን ይቀንሳሉ እና አገልግሎትን ያፋጥናሉ።',
   },
   {
-    number: 8,
+    number: 9,
     id: 'barcodes',
     groupEn: '3. Catalog & Barcodes',
     groupAm: '3. የምርት ዝርዝር እና ባርኮድ',
@@ -297,7 +325,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
 
   // GROUP 4: INVENTORY & PURCHASING
   {
-    number: 9,
+    number: 10,
     id: 'inventory',
     groupEn: '4. Inventory & Purchasing',
     groupAm: '4. ክምችት እና ግዢ',
@@ -323,7 +351,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'እቃ ሲወጣ ወይም ሲሸጥ የቆዩ ባቾች በቅድሚያ (FIFO) ይቀነሳሉ።',
   },
   {
-    number: 10,
+    number: 11,
     id: 'warehouses',
     groupEn: '4. Inventory & Purchasing',
     groupAm: '4. ክምችት እና ግዢ',
@@ -349,7 +377,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'አዲስ ቅርንጫፍ ሲፈጠር ነባሪ የሽያጭ መጋዘን በራስ-ሰር ይፈጠርለታል።',
   },
   {
-    number: 11,
+    number: 12,
     id: 'purchasing',
     groupEn: '4. Inventory & Purchasing',
     groupAm: '4. ክምችት እና ግዢ',
@@ -377,7 +405,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'የጸደቁ POዎች በGRN መቀበያ ውስጥ በቀጥታ ይታያሉ።',
   },
   {
-    number: 12,
+    number: 13,
     id: 'stock_receiving',
     groupEn: '4. Inventory & Purchasing',
     groupAm: '4. ክምችት እና ግዢ',
@@ -403,7 +431,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'GRN ሲረጋገጥ የክምችት ሃብት (1200) እና የአቅራቢ ዕዳ (2000) በራስ-ሰር ይመዘገባሉ።',
   },
   {
-    number: 13,
+    number: 14,
     id: 'stock_issuing',
     groupEn: '4. Inventory & Purchasing',
     groupAm: '4. ክምችት እና ግዢ',
@@ -429,7 +457,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'የቆዩ ባቾች በራስ-ሰር ቅድሚያ ስለሚወጡ እቃ ሳይበላሽ በጊዜው ጥቅም ላይ ይውላል።',
   },
   {
-    number: 14,
+    number: 15,
     id: 'stock_transfers',
     groupEn: '4. Inventory & Purchasing',
     groupAm: '4. ክምችት እና ግዢ',
@@ -455,7 +483,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'ወደ ሌላ ቅርንጫፍ የተላኩ ምርቶች ከመሸጣቸው በፊት የዝውውር ምዝገባ ያድርጉ።',
   },
   {
-    number: 15,
+    number: 16,
     id: 'stock_adjustments',
     groupEn: '4. Inventory & Purchasing',
     groupAm: '4. ክምችት እና ግዢ',
@@ -481,7 +509,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'የብክነት ማስተካከያዎች የጥፋት ወጪን ወደ ሂሳብ መዝገብ በራስ-ሰር ይመዘግባሉ።',
   },
   {
-    number: 16,
+    number: 17,
     id: 'suppliers',
     groupEn: '4. Inventory & Purchasing',
     groupAm: '4. ክምችት እና ግዢ',
@@ -509,7 +537,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
 
   // GROUP 5: BAKERY PRODUCTION
   {
-    number: 17,
+    number: 18,
     id: 'production',
     groupEn: '5. Bakery Production',
     groupAm: '5. የዳቦ ቤት ምርት',
@@ -535,7 +563,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'ዕለታዊ የኩሽና ፍጆታ ድምር በቀጥታ ዳሽቦርድ እና GL 5200 ላይ ይታያል።',
   },
   {
-    number: 18,
+    number: 19,
     id: 'recipes',
     groupEn: '5. Bakery Production',
     groupAm: '5. የዳቦ ቤት ምርት',
@@ -561,7 +589,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'መደበኛ የአዘገጃጀት ቀመር የዳቦ እና የኬክ ጥራት በሁሉም ቅርንጫፎች አንድ እንዲሆን ያደርጋል።',
   },
   {
-    number: 19,
+    number: 20,
     id: 'production_planning',
     groupEn: '5. Bakery Production',
     groupAm: '5. የዳቦ ቤት ምርት',
@@ -589,7 +617,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
 
   // GROUP 6: HUMAN RESOURCES
   {
-    number: 20,
+    number: 21,
     id: 'hr',
     groupEn: '6. Human Resources',
     groupAm: '6. የሰው ሃይል አስተዳደር',
@@ -615,7 +643,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'የክፍል ሃላፊዎች እና መደቦች በእንግሊዝኛ እና በአማርኛ ይታያሉ።',
   },
   {
-    number: 21,
+    number: 22,
     id: 'employees',
     groupEn: '6. Human Resources',
     groupAm: '6. የሰው ሃይል አስተዳደር',
@@ -641,7 +669,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'እዚህ የተመዘገቡ የባንክ ቁጥሮች በወርሃዊ የባንክ ደመወዝ PDF ላይ በቀጥታ ይወጣሉ።',
   },
   {
-    number: 22,
+    number: 23,
     id: 'attendance',
     groupEn: '6. Human Resources',
     groupAm: '6. የሰው ሃይል አስተዳደር',
@@ -667,7 +695,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'የተመዘገበ የትርፍ ሰዓት በPayroll ውስጥ 1.5x ክፍያን በራስ-ሰር ያሰላል።',
   },
   {
-    number: 23,
+    number: 24,
     id: 'leave',
     groupEn: '6. Human Resources',
     groupAm: '6. የሰው ሃይል አስተዳደር',
@@ -693,7 +721,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'ከማጽደቅዎ በፊት በጥያቄው ላይ የሚታየውን ቀሪ የፈቃድ ቀናት ያረጋግጡ።',
   },
   {
-    number: 24,
+    number: 25,
     id: 'payroll',
     groupEn: '6. Human Resources',
     groupAm: '6. የሰው ሃይል አስተዳደር',
@@ -721,7 +749,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
 
   // GROUP 7: FINANCE & REPORTS
   {
-    number: 25,
+    number: 26,
     id: 'accounting',
     groupEn: '7. Finance & Reports',
     groupAm: '7. ፋይናንስ እና ሪፖርቶች',
@@ -747,7 +775,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'ስርዓቱ ያልተመጣጠነ (Debit != Credit) የጆርናል ምዝገባን በፍጹም አይፈቅድም።',
   },
   {
-    number: 26,
+    number: 27,
     id: 'expenses',
     groupEn: '7. Finance & Reports',
     groupAm: '7. ፋይናንስ እና ሪፖርቶች',
@@ -775,7 +803,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'ማስታወሻ፡ በደህንነት ፖሊሲ መሰረት የIT አስተዳዳሪዎች የገንዘብ ወጪዎችን ማጽደቅ አይችሉም።',
   },
   {
-    number: 27,
+    number: 28,
     id: 'maintenance_expenses',
     groupEn: '7. Finance & Reports',
     groupAm: '7. ፋይናንስ እና ሪፖርቶች',
@@ -803,7 +831,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'የጄነሬተር ዘይት መቀየሪያ እና የኦቭን ማስተካከያ ጊዜ እንዳያመልጥ የሚቀጥለውን ሰርቪስ ቀን ይከታተሉ።',
   },
   {
-    number: 28,
+    number: 29,
     id: 'insurance_records',
     groupEn: '7. Finance & Reports',
     groupAm: '7. ፋይናንስ እና ሪፖርቶች',
@@ -829,7 +857,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'በ30 ቀናት ውስጥ የሚያልቁ ፖሊሲዎች በቀለም ስለሚለዩ ሽፋኑ ሳይታወቅ እንዳይቋረጥ ይረዳል።',
   },
   {
-    number: 29,
+    number: 30,
     id: 'financial_reports',
     groupEn: '7. Finance & Reports',
     groupAm: '7. ፋይናንስ እና ሪፖርቶች',
@@ -855,7 +883,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'POS ሽያጭ፣ ደመወዝ ወይም የጸደቀ ወጪ ሲመዘገብ ቁጥሮቹ ወዲያውኑ ይዘምናሉ።',
   },
   {
-    number: 30,
+    number: 31,
     id: 'business_reports',
     groupEn: '7. Finance & Reports',
     groupAm: '7. ፋይናንስ እና ሪፖርቶች',
@@ -883,7 +911,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
 
   // GROUP 8: ADMINISTRATION
   {
-    number: 31,
+    number: 32,
     id: 'branches',
     groupEn: '8. Administration',
     groupAm: '8. አስተዳደር',
@@ -909,7 +937,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'FBP ጎንደር ሰፈር እንደ ዋና ቅርንጫፍ (Main Flagship) ተመዝግቧል።',
   },
   {
-    number: 32,
+    number: 33,
     id: 'users',
     groupEn: '8. Administration',
     groupAm: '8. አስተዳደር',
@@ -937,7 +965,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'የይለፍ ቃላትን ማየት የሚችሉት የተጠቃሚ አስተዳደር ፍቃድ ያላቸው ሃላፊዎች ብቻ ናቸው።',
   },
   {
-    number: 33,
+    number: 34,
     id: 'roles',
     groupEn: '8. Administration',
     groupAm: '8. አስተዳደር',
@@ -963,7 +991,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'የደህንነት ፖሊሲ የIT አስተዳዳሪ የሂሳብ ወይም የደመወዝ ክፍያዎችን እንዳያጸድቅ ይከለክላል።',
   },
   {
-    number: 34,
+    number: 35,
     id: 'notifications',
     groupEn: '8. Administration',
     groupAm: '8. አስተዳደር',
@@ -989,7 +1017,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'አንዱ ሃላፊ ማሳወቂያውን ሲያነብ ለሌሎቹ (ባለቤት/GM/ገንቢ) እስኪያነቡት ድረስ እንዳልተነበበ ይቆያል።',
   },
   {
-    number: 35,
+    number: 36,
     id: 'settings',
     groupEn: '8. Administration',
     groupAm: '8. አስተዳደር',
@@ -1015,7 +1043,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'እዚህ የተደረጉ ለውጦች በሚታተሙ POS ደረሰኞች እና PDF ሪፖርቶች ላይ ወዲያውኑ ይታያሉ።',
   },
   {
-    number: 36,
+    number: 37,
     id: 'it_admin',
     groupEn: '8. Administration',
     groupAm: '8. አስተዳደር',
@@ -1041,7 +1069,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'ያልተሳኩ የመግቢያ ሙከራዎች ሰዓቱን፣ IP አድራሻውን እና የተሞከረውን ስም በግልጽ ያሳያሉ።',
   },
   {
-    number: 37,
+    number: 38,
     id: 'backup_restore',
     groupEn: '8. Administration',
     groupAm: '8. አስተዳደር',
@@ -1067,7 +1095,7 @@ export const MANUAL_MODULES: ManualModuleEntry[] = [
     tipAm: 'ዳታቤዙ ከአካባቢው SQLite በተጨማሪ ወደ Cloud SQL PostgreSQL በራስ-ሰር ይቀመጣል።',
   },
   {
-    number: 38,
+    number: 39,
     id: 'audit_logs',
     groupEn: '8. Administration',
     groupAm: '8. አስተዳደር',

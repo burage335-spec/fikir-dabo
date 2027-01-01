@@ -727,8 +727,27 @@ export function HrAndPayrollView({ mode, user }: { mode: 'hr' | 'employees' | 'a
           return `${e.emp_code} ${e.id_number || ''} ${e.full_name} ${e.full_name_am || ''} ${e.position} ${e.position_am || ''} ${e.department_name} ${e.department_name_am || ''} ${e.phone} ${e.bank_account_number || ''}`.toLowerCase().includes(q);
         });
         const filteredBasicTotal = filteredEmployees.reduce((sum, e) => sum + Number(e.basic_salary || 0), 0);
+        const activeEmpCount = filteredEmployees.filter((e) => e.status === 'Active').length;
         return (
         <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Employees')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#1F1713] dark:text-[#F5EFE6] mt-0.5">{filteredEmployees.length}</div>
+            </div>
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Active Staff')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#15803D] dark:text-[#4ADE80] mt-0.5">{activeEmpCount}</div>
+            </div>
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Departments')}</div>
+              <div className="font-mono-num text-lg font-bold text-[#4A2C1D] dark:text-[#E5B966] mt-0.5">{departments.length}</div>
+            </div>
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Monthly Basic Payroll')}</div>
+              <div className="font-mono-num text-base font-bold text-[#B47B2B] dark:text-[#E5B966] mt-0.5">{formatETB(filteredBasicTotal)}</div>
+            </div>
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
             <div>
               <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Employee Directory & HR Documents')}</h2>

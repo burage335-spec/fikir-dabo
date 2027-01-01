@@ -5,6 +5,7 @@ import { usePreferences } from '../i18n.tsx';
 import { formatETB, hasModuleAccess, type AuthUser, type PageId } from '../types.ts';
 import { downloadOrderPdf, extractShopInfo, type OrderPdfDocument } from '../utils/orderPdf.ts';
 import type { PrintableReportConfig } from '../utils/reportPdf.ts';
+import { downloadMaterialsCountSheetPdf } from '../utils/inventoryCountSheetPdf.ts';
 import { OrderDocumentModal } from './OrderDocumentModal.tsx';
 import { ReportPrintModal } from './ReportPrintModal.tsx';
 import { InventoryCountsPanel } from './InventoryCountsPanel.tsx';
@@ -554,9 +555,30 @@ export function InventoryAndPurchasingView({
     return true;
   });
 
+  const invTotalValue = inventory.reduce((s, r) => s + Number(r.total_value || (Number(r.qty_on_hand || 0) * Number(r.cost_price || 0))), 0);
+  const lowStockCount = inventory.filter((r) => Number(r.reorder_level || 0) > 0 && Number(r.qty_on_hand || 0) <= Number(r.reorder_level || 0)).length;
+  const openPoCount = pos.filter((p) => p.status !== 'Received' && p.status !== 'Cancelled').length;
   return (
     <>
       <div className={`space-y-4 ${pdfModalDoc ? 'no-print' : ''}`}>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Inventory Records')}</div>
+            <div className="font-mono-num text-lg font-bold text-[#1F1713] dark:text-[#F5EFE6] mt-0.5">{inventory.length}</div>
+          </div>
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Inventory Valuation')}</div>
+            <div className="font-mono-num text-base font-bold text-[#4A2C1D] dark:text-[#E5B966] mt-0.5">{formatETB(invTotalValue)}</div>
+          </div>
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Low Stock Alerts')}</div>
+            <div className={`font-mono-num text-lg font-bold mt-0.5 ${lowStockCount > 0 ? 'text-[#B91C1C] dark:text-[#FCA5A5]' : 'text-[#15803D] dark:text-[#4ADE80]'}`}>{lowStockCount}</div>
+          </div>
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Open Purchase Orders')}</div>
+            <div className="font-mono-num text-lg font-bold text-[#B47B2B] dark:text-[#E5B966] mt-0.5">{openPoCount}</div>
+          </div>
+        </div>
         {showOrderHub && (
           <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -687,6 +709,46 @@ export function InventoryAndPurchasingView({
                   {t('Daily / Weekly / Monthly Counts')}
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const [prods, inv] = await Promise.all([
+                      apiFetch<any[]>('/api/products'),
+                      apiFetch<any[]>('/api/inventory'),
+                    ]);
+                    const stockMap = new Map<number, number>();
+                    for (const row of Array.isArray(inv) ? inv : []) {
+                      const pid = Number(row.product_id);
+                      stockMap.set(pid, (stockMap.get(pid) || 0) + Number(row.qty_on_hand || 0));
+                    }
+                    const rows = (Array.isArray(prods) ? prods : [])
+                      .filter((p) => p.is_active && p.product_type !== 'Finished Good')
+                      .map((p) => ({
+                        code: String(p.code || ''),
+                        name: String(p.name || ''),
+                        productType: String(p.product_type || 'Other Materials'),
+                        unit: String(p.unit || 'pcs'),
+                        categoryName: String(p.category_name || ''),
+                        systemQty: Number(stockMap.get(Number(p.id)) || 0),
+                        countedQty: null,
+                      }));
+                    downloadMaterialsCountSheetPdf(rows, extractShopInfo(settings || {}), {
+                      countType: 'Daily',
+                      countDate: new Date().toISOString().slice(0, 10),
+                      warehouseName: 'All Warehouses',
+                      blindCount: false,
+                      includeWriteInRows: true,
+                      preparedBy: user.full_name,
+                    });
+                  } catch (err: any) {
+                    setError(err.message || 'Failed to print count sheet.');
+                  }
+                }}
+                className="px-3 py-1.5 text-xs font-medium bg-[#4A2C1D] hover:bg-[#3A2216] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg inline-flex items-center gap-1.5"
+              >
+                <Printer className="w-3.5 h-3.5" /> {t('Print Count Sheet (PDF)')}
+              </button>
             </div>
             {inventoryTab === 'counts' ? (
               <InventoryCountsPanel

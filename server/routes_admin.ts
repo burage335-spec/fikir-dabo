@@ -717,8 +717,8 @@ adminRouter.get('/permanent-expenses', requireAuth, requirePermission('expenses'
 
 adminRouter.post('/permanent-expenses', requireAuth, requirePermission('expenses', 'create'), (req, res) => {
   const { branchId, category, title, defaultAmount, frequency, paymentAccountCode, dueDay, notes } = req.body || {};
-  if (!category || !title || Number(defaultAmount) <= 0) {
-    res.status(400).json({ error: 'Category, title, and positive amount are required.' });
+  if (!category || !title || Number(defaultAmount) < 0 || Number.isNaN(Number(defaultAmount))) {
+    res.status(400).json({ error: 'Category, title, and a non-negative amount are required.' });
     return;
   }
   const r = db.prepare(`
@@ -1345,6 +1345,10 @@ adminRouter.post('/branches', requireAuth, requirePermission('branches', 'create
     db.prepare('INSERT INTO warehouses (branch_id, code, name, type) VALUES (?, ?, ?, ?)').run(
       branchId, `WH-${code.trim().toUpperCase()}`, `${name.trim()} Store`, 'Retail & Finished'
     );
+    db.prepare(`
+      INSERT INTO permanent_expenses (branch_id, category, title, default_amount, frequency, payment_account_code, due_day, notes, is_active)
+      VALUES (?, 'House / Shop Rent', ?, 0, 'Monthly', '1010', 1, ?, 1)
+    `).run(branchId, `${name.trim()} — House & Shop Rent`, `Monthly rent lease for ${name.trim()}`);
     logAudit(req.authUser!, 'Branches', 'Created Branch & Default Warehouse', 'Branch', code, name);
     db.exec('COMMIT');
     res.json(db.prepare('SELECT * FROM branches WHERE id = ?').get(branchId));
@@ -2138,3 +2142,555 @@ adminRouter.post('/printers/print', requireAuth, async (req, res) => {
     }
   }
 });
+
+// ---------------- FULL CREDENTIALS ACCESS SHEET & ROTATION ----------------
+function canAccessCredentialMatrix(user: any): boolean {
+  if (!user) return false;
+  if (['owner', 'developer', 'it_admin'].includes(user.role_slug)) return true;
+  const perms = user.permissions;
+  if (perms && typeof perms === 'object' && !Array.isArray(perms)) {
+    return Boolean(perms.users?.edit);
+  }
+  return Array.isArray(perms) && perms.some((p: any) => p.module === 'users' && Boolean(p.can_edit));
+}
+
+function buildFullCredentialsMatrix() {
+  const staffRows = db
+    .prepare(
+      `SELECT u.id, u.username, u.full_name, u.credential_cipher, u.is_temp_password, u.password_changed_at, u.is_active,
+              r.name as role_name, r.slug as role_slug, b.name as branch_name, b.code as branch_code,
+              COALESCE(d.name, '') as department_name
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       JOIN branches b ON b.id = u.branch_id
+       LEFT JOIN departments d ON d.id = u.department_id
+       ORDER BY u.is_active DESC, r.id ASC, u.id ASC`
+    )
+    .all() as any[];
+
+  const clientRows = db
+    .prepare(
+      `SELECT id, code, name, tin_number, contact_person, phone, portal_username, portal_credential_cipher,
+              portal_enabled, is_credit_client, is_active
+       FROM customers
+       WHERE is_credit_client = 1 OR portal_enabled = 1
+       ORDER BY code ASC, name ASC`
+    )
+    .all() as any[];
+
+  const staff = staffRows.map((u) => ({
+    id: u.id,
+    accountType: 'Staff / ERP',
+    username: u.username,
+    fullName: u.full_name,
+    roleName: u.role_name,
+    roleSlug: u.role_slug,
+    scope: `${u.branch_name}${u.department_name ? ` · ${u.department_name}` : ''}`,
+    branchCode: u.branch_code,
+    branchName: u.branch_name,
+    departmentName: u.department_name,
+    isActive: Boolean(u.is_active),
+    isTempPassword: Boolean(u.is_temp_password),
+    passwordChangedAt: u.password_changed_at || null,
+    password: decryptCredential(u.credential_cipher) || '',
+  }));
+
+  const clients = clientRows.map((c) => ({
+    id: c.id,
+    accountType: 'B2B Credit Client',
+    code: c.code,
+    businessName: c.name,
+    username: c.portal_username || '',
+    contactPerson: c.contact_person || '',
+    phone: c.phone || '',
+    tinNumber: c.tin_number || '',
+    scope: 'Client Portal (B2B Orders & Invoices)',
+    isActive: Boolean(c.is_active),
+    portalEnabled: Boolean(c.portal_enabled),
+    password: decryptCredential(c.portal_credential_cipher) || '',
+  }));
+
+  return {
+    generatedAt: new Date().toISOString(),
+    totals: {
+      staffTotal: staff.length,
+      staffActive: staff.filter((s) => s.isActive).length,
+      clientsTotal: clients.length,
+      clientsEnabled: clients.filter((c) => c.portalEnabled && c.isActive).length,
+      grandTotal: staff.length + clients.length,
+    },
+    staff,
+    clients,
+  };
+}
+
+adminRouter.get('/credentials/access-sheet', requireAuth, (req, res) => {
+  if (!canAccessCredentialMatrix(req.authUser)) {
+    res.status(403).json({ error: 'Only Owner, Developer, IT Admin, or authorized User Managers can view the credentials access sheet.' });
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  const matrix = buildFullCredentialsMatrix();
+  logAudit(
+    req.authUser!,
+    'Security',
+    'Viewed Credentials Access Sheet',
+    'Credentials',
+    String(matrix.totals.grandTotal),
+    `Accessed matrix for ${matrix.totals.staffTotal} staff accounts and ${matrix.totals.clientsTotal} B2B client accounts`
+  );
+  res.json(matrix);
+});
+
+adminRouter.post('/credentials/rotate-all', requireAuth, (req, res) => {
+  if (!canAccessCredentialMatrix(req.authUser)) {
+    res.status(403).json({ error: 'Only Owner, Developer, IT Admin, or authorized User Managers can rotate all passwords.' });
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+
+  const revokeOtherSessions = Boolean(req.body?.revokeOtherSessions);
+  const authHeader = String(req.headers.authorization || '');
+  const currentToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+  db.exec('BEGIN');
+  try {
+    const allUsers = db.prepare('SELECT id FROM users ORDER BY id ASC').all() as Array<{ id: number }>;
+    const updUser = db.prepare(
+      'UPDATE users SET password_hash = ?, credential_cipher = ?, is_temp_password = 1, password_changed_at = NULL WHERE id = ?'
+    );
+    for (const u of allUsers) {
+      const freshPw = generateSystemPassword(12);
+      updUser.run(hashPassword(freshPw), encryptCredential(freshPw), u.id);
+    }
+
+    const creditCusts = db
+      .prepare('SELECT id, name, portal_username FROM customers WHERE is_credit_client = 1 OR portal_enabled = 1 ORDER BY id ASC')
+      .all() as Array<{ id: number; name: string; portal_username: string | null }>;
+    const updCust = db.prepare(
+      'UPDATE customers SET portal_username = ?, portal_password_hash = ?, portal_credential_cipher = ? WHERE id = ?'
+    );
+    for (const c of creditCusts) {
+      const username =
+        (c.portal_username && c.portal_username.trim()) ||
+        String(c.name || `client.${c.id}`)
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '.')
+          .replace(/^\.+|\.+$/g, '')
+          .slice(0, 22) ||
+        `client.${c.id}`;
+      const freshPw = generateSystemPassword(12);
+      updCust.run(username, hashPassword(freshPw), encryptCredential(freshPw), c.id);
+    }
+
+    let revokedSessions = 0;
+    if (revokeOtherSessions && currentToken) {
+      const r = db.prepare('DELETE FROM sessions WHERE token != ?').run(currentToken);
+      revokedSessions = Number(r.changes || 0);
+    }
+
+    logAudit(
+      req.authUser!,
+      'Security',
+      'Rotated All Database Passwords',
+      'Credentials',
+      String(allUsers.length + creditCusts.length),
+      `Rotated ${allUsers.length} ERP staff and ${creditCusts.length} B2B client passwords${revokeOtherSessions ? ` (${revokedSessions} other sessions revoked)` : ''}`
+    );
+    db.exec('COMMIT');
+    res.json({
+      ...buildFullCredentialsMatrix(),
+      revokedSessions,
+    });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(500).json({ error: err?.message || 'Failed to rotate credentials.' });
+  }
+});
+
+// ---------------- POS & CREDIT CLIENT DELIVERY & RECEIVING ----------------
+const DISPATCH_STATUSES = ['Pending', 'Dispatched', 'Delivered', 'Received', 'Discrepancy', 'Cancelled'] as const;
+type DispatchStatus = (typeof DISPATCH_STATUSES)[number];
+
+const DISPATCH_ALLOWED_TRANSITIONS: Record<DispatchStatus, DispatchStatus[]> = {
+  Pending: ['Dispatched', 'Delivered', 'Cancelled', 'Discrepancy'],
+  Dispatched: ['Delivered', 'Received', 'Discrepancy', 'Cancelled'],
+  Delivered: ['Received', 'Discrepancy'],
+  Discrepancy: ['Dispatched', 'Delivered', 'Received', 'Cancelled'],
+  Received: [],
+  Cancelled: [],
+};
+
+function generateDispatchNo(): string {
+  const year = new Date().toISOString().slice(0, 4);
+  const prefix = `DSP-${year}-`;
+  const rows = db
+    .prepare('SELECT dispatch_no FROM dispatch_records WHERE dispatch_no LIKE ?')
+    .all(`${prefix}%`) as Array<{ dispatch_no: string }>;
+  let maxNum = 0;
+  for (const r of rows) {
+    const m = String(r.dispatch_no || '').match(/-(\d+)$/);
+    if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+  }
+  return `${prefix}${String(maxNum + 1).padStart(3, '0')}`;
+}
+
+adminRouter.get('/dispatches', requireAuth, (req, res) => {
+  const targetType = typeof req.query.targetType === 'string' ? req.query.targetType.trim().toUpperCase() : '';
+  const branchId = req.query.branchId ? Number(req.query.branchId) : null;
+  const customerId = req.query.customerId ? Number(req.query.customerId) : null;
+  const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+  const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+
+  const clauses: string[] = [];
+  const params: any[] = [];
+
+  if (targetType === 'POS' || targetType === 'CREDIT_CLIENT') {
+    clauses.push('d.target_type = ?');
+    params.push(targetType);
+  }
+  if (branchId && Number.isFinite(branchId)) {
+    clauses.push('d.branch_id = ?');
+    params.push(branchId);
+  }
+  if (customerId && Number.isFinite(customerId)) {
+    clauses.push('d.customer_id = ?');
+    params.push(customerId);
+  }
+  if (status && status !== 'all' && DISPATCH_STATUSES.includes(status as DispatchStatus)) {
+    clauses.push('d.status = ?');
+    params.push(status);
+  }
+  if (search) {
+    clauses.push(
+      '(LOWER(d.dispatch_no) LIKE ? OR LOWER(d.item_summary) LIKE ? OR LOWER(COALESCE(b.name, \'\')) LIKE ? OR LOWER(COALESCE(b.code, \'\')) LIKE ? OR LOWER(COALESCE(c.name, \'\')) LIKE ? OR LOWER(COALESCE(c.code, \'\')) LIKE ? OR LOWER(COALESCE(d.driver_name, \'\')) LIKE ? OR LOWER(COALESCE(d.received_by_name, \'\')) LIKE ?)'
+    );
+    const like = `%${search}%`;
+    params.push(like, like, like, like, like, like, like, like);
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const records = db
+    .prepare(
+      `SELECT d.*,
+              b.code as branch_code, b.name as branch_name,
+              c.code as customer_code, c.name as customer_name, c.tin_number as customer_tin,
+              co.order_no as credit_order_no
+       FROM dispatch_records d
+       LEFT JOIN branches b ON b.id = d.branch_id
+       LEFT JOIN customers c ON c.id = d.customer_id
+       LEFT JOIN credit_orders co ON co.id = d.credit_order_id
+       ${whereSql}
+       ORDER BY d.id DESC
+       LIMIT 250`
+    )
+    .all(...params) as any[];
+
+  const allDispatches = db
+    .prepare('SELECT id, dispatch_no, target_type, branch_id, customer_id, status, dispatch_date, total_qty, total_amount, dispatched_by_name, dispatched_at, received_by_name, received_at, item_summary FROM dispatch_records ORDER BY id DESC')
+    .all() as any[];
+
+  // Build station-level summary cards for EVERY active POS station (and retail branches)
+  const branchRows = db
+    .prepare(
+      `SELECT id, code, name, manager_name, phone, address, is_main
+       FROM branches
+       WHERE is_active = 1
+       ORDER BY CASE WHEN UPPER(code) LIKE 'POS-%' THEN 0 ELSE 1 END, id ASC`
+    )
+    .all() as any[];
+
+  const posStations = branchRows
+    .filter((b) => String(b.code || '').toUpperCase().startsWith('POS-'))
+    .map((b) => {
+      const stationRows = allDispatches.filter((d) => d.target_type === 'POS' && Number(d.branch_id) === Number(b.id));
+      return {
+        ...b,
+        counts: {
+          total: stationRows.length,
+          pending: stationRows.filter((d) => d.status === 'Pending').length,
+          dispatched: stationRows.filter((d) => d.status === 'Dispatched').length,
+          delivered: stationRows.filter((d) => d.status === 'Delivered').length,
+          received: stationRows.filter((d) => d.status === 'Received').length,
+          discrepancy: stationRows.filter((d) => d.status === 'Discrepancy').length,
+        },
+        latest: stationRows[0] || null,
+      };
+    });
+
+  // Build client-level summary cards for EVERY active B2B credit client
+  const clientRows = db
+    .prepare(
+      `SELECT id, code, name, tin_number, contact_person, phone, address, portal_username
+       FROM customers
+       WHERE is_active = 1 AND is_credit_client = 1
+       ORDER BY code ASC, name ASC`
+    )
+    .all() as any[];
+
+  const creditOrdersAgg = db
+    .prepare(
+      `SELECT customer_id,
+              COUNT(*) as open_orders
+       FROM credit_orders
+       WHERE delivery_status NOT IN ('Cancelled')
+       GROUP BY customer_id`
+    )
+    .all() as Array<{ customer_id: number; open_orders: number }>;
+  const openOrdersMap = new Map(creditOrdersAgg.map((r) => [Number(r.customer_id), Number(r.open_orders)]));
+
+  const creditClients = clientRows.map((c) => {
+    const cRows = allDispatches.filter((d) => d.target_type === 'CREDIT_CLIENT' && Number(d.customer_id) === Number(c.id));
+    return {
+      ...c,
+      openOrders: openOrdersMap.get(Number(c.id)) || 0,
+      counts: {
+        total: cRows.length,
+        pending: cRows.filter((d) => d.status === 'Pending').length,
+        dispatched: cRows.filter((d) => d.status === 'Dispatched').length,
+        delivered: cRows.filter((d) => d.status === 'Delivered').length,
+        received: cRows.filter((d) => d.status === 'Received').length,
+        discrepancy: cRows.filter((d) => d.status === 'Discrepancy').length,
+      },
+      latest: cRows[0] || null,
+    };
+  });
+
+  const summary = {
+    total: allDispatches.length,
+    pending: allDispatches.filter((d) => d.status === 'Pending').length,
+    dispatched: allDispatches.filter((d) => d.status === 'Dispatched').length,
+    delivered: allDispatches.filter((d) => d.status === 'Delivered').length,
+    received: allDispatches.filter((d) => d.status === 'Received').length,
+    discrepancy: allDispatches.filter((d) => d.status === 'Discrepancy').length,
+    posStationCount: posStations.length,
+    creditClientCount: creditClients.length,
+  };
+
+  res.json({ records, posStations, creditClients, summary });
+});
+
+adminRouter.post('/dispatches', requireAuth, (req, res) => {
+  const {
+    targetType,
+    branchId,
+    customerId,
+    creditOrderId,
+    dispatchDate,
+    itemSummary,
+    totalQty,
+    totalAmount,
+    driverName,
+    vehicleNo,
+    notes,
+    initialStatus,
+  } = req.body || {};
+
+  const type = String(targetType || '').toUpperCase();
+  if (type !== 'POS' && type !== 'CREDIT_CLIENT') {
+    res.status(400).json({ error: 'targetType must be POS or CREDIT_CLIENT.' });
+    return;
+  }
+
+  let resolvedBranchId: number | null = null;
+  let resolvedCustomerId: number | null = null;
+  let attributionLabel = '';
+
+  if (type === 'POS') {
+    resolvedBranchId = Number(branchId);
+    const br = db.prepare('SELECT id, code, name FROM branches WHERE id = ? AND is_active = 1').get(resolvedBranchId) as any;
+    if (!br) {
+      res.status(404).json({ error: 'POS station branch not found.' });
+      return;
+    }
+    attributionLabel = `${br.code} · ${br.name}`;
+  } else {
+    resolvedCustomerId = Number(customerId);
+    const cust = db.prepare('SELECT id, code, name FROM customers WHERE id = ? AND is_active = 1').get(resolvedCustomerId) as any;
+    if (!cust) {
+      res.status(404).json({ error: 'Credit client not found.' });
+      return;
+    }
+    attributionLabel = `${cust.code} · ${cust.name}`;
+  }
+
+  const cleanSummary = String(itemSummary || '').trim();
+  if (!cleanSummary) {
+    res.status(400).json({ error: 'Item summary is required.' });
+    return;
+  }
+
+  const qty = Number(totalQty || 0);
+  const amount = Number(totalAmount || 0);
+  if (!Number.isFinite(qty) || qty < 0 || !Number.isFinite(amount) || amount < 0) {
+    res.status(400).json({ error: 'Quantity and amount must be valid non-negative numbers.' });
+    return;
+  }
+
+  const statusVal: DispatchStatus = initialStatus === 'Dispatched' ? 'Dispatched' : 'Pending';
+  const cleanDate =
+    typeof dispatchDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dispatchDate)
+      ? dispatchDate
+      : new Date().toISOString().slice(0, 10);
+  const dispatchNo = generateDispatchNo();
+
+  const ins = db
+    .prepare(
+      `INSERT INTO dispatch_records (
+         dispatch_no, target_type, branch_id, customer_id, credit_order_id, dispatch_date,
+         item_summary, total_qty, total_amount, status, driver_name, vehicle_no,
+         dispatched_by_id, dispatched_by_name, dispatched_at, notes, created_by
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      dispatchNo,
+      type,
+      resolvedBranchId,
+      resolvedCustomerId,
+      creditOrderId ? Number(creditOrderId) : null,
+      cleanDate,
+      cleanSummary,
+      qty,
+      amount,
+      statusVal,
+      String(driverName || '').trim(),
+      String(vehicleNo || '').trim(),
+      statusVal === 'Dispatched' ? req.authUser!.id : null,
+      statusVal === 'Dispatched' ? req.authUser!.full_name : '',
+      statusVal === 'Dispatched' ? new Date().toISOString() : null,
+      String(notes || '').trim(),
+      req.authUser!.id
+    );
+
+  logAudit(
+    req.authUser!,
+    'Delivery & Receiving',
+    `Created ${type === 'POS' ? 'POS Station' : 'Credit Client'} Dispatch`,
+    'Dispatch',
+    dispatchNo,
+    `${attributionLabel} · ${cleanSummary} · Qty ${qty} · Status: ${statusVal}`
+  );
+
+  const created = db.prepare('SELECT * FROM dispatch_records WHERE id = ?').get(Number(ins.lastInsertRowid));
+  res.status(201).json(created);
+});
+
+adminRouter.patch('/dispatches/:id/status', requireAuth, (req, res) => {
+  const id = Number(req.params.id);
+  const { status, receivedByName, driverName, notes } = req.body || {};
+
+  if (!DISPATCH_STATUSES.includes(status as DispatchStatus)) {
+    res.status(400).json({ error: 'Invalid dispatch status.' });
+    return;
+  }
+
+  const existing = db
+    .prepare(
+      `SELECT d.*, b.code as branch_code, b.name as branch_name, c.code as customer_code, c.name as customer_name
+       FROM dispatch_records d
+       LEFT JOIN branches b ON b.id = d.branch_id
+       LEFT JOIN customers c ON c.id = d.customer_id
+       WHERE d.id = ?`
+    )
+    .get(id) as any;
+
+  if (!existing) {
+    res.status(404).json({ error: 'Dispatch record not found.' });
+    return;
+  }
+
+  const prevStatus = existing.status as DispatchStatus;
+  const nextStatus = status as DispatchStatus;
+  if (prevStatus !== nextStatus && !DISPATCH_ALLOWED_TRANSITIONS[prevStatus]?.includes(nextStatus)) {
+    res.status(400).json({ error: `Status cannot transition from "${prevStatus}" to "${nextStatus}".` });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextDispatchedById =
+    nextStatus === 'Dispatched' ? req.authUser!.id : existing.dispatched_by_id;
+  const nextDispatchedByName =
+    nextStatus === 'Dispatched'
+      ? req.authUser!.full_name
+      : existing.dispatched_by_name || '';
+  const nextDispatchedAt =
+    nextStatus === 'Dispatched'
+      ? nowIso
+      : existing.dispatched_at || null;
+  const nextReceivedByName =
+    nextStatus === 'Received'
+      ? String(receivedByName || req.authUser!.full_name).trim()
+      : existing.received_by_name || '';
+  const nextReceivedAt =
+    nextStatus === 'Received' ? nowIso : existing.received_at || null;
+  const nextDriverName =
+    typeof driverName === 'string' && driverName.trim()
+      ? driverName.trim()
+      : existing.driver_name || '';
+  const nextNotes =
+    typeof notes === 'string' && notes.trim()
+      ? `${existing.notes ? `${existing.notes} | ` : ''}[${nextStatus}] ${notes.trim()}`
+      : existing.notes || '';
+
+  db.prepare(
+    `UPDATE dispatch_records
+     SET status = ?,
+         driver_name = ?,
+         dispatched_by_id = ?,
+         dispatched_by_name = ?,
+         dispatched_at = ?,
+         received_by_name = ?,
+         received_at = ?,
+         notes = ?,
+         updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(
+    nextStatus,
+    nextDriverName,
+    nextDispatchedById,
+    nextDispatchedByName,
+    nextDispatchedAt,
+    nextReceivedByName,
+    nextReceivedAt,
+    nextNotes,
+    id
+  );
+
+  const targetLabel =
+    existing.target_type === 'POS'
+      ? `${existing.branch_code || 'POS'} · ${existing.branch_name || ''}`
+      : `${existing.customer_code || 'CLIENT'} · ${existing.customer_name || ''}`;
+
+  logAudit(
+    req.authUser!,
+    'Delivery & Receiving',
+    `Dispatch Status: ${prevStatus} → ${nextStatus}`,
+    'Dispatch',
+    existing.dispatch_no,
+    `${targetLabel}${nextReceivedByName && nextStatus === 'Received' ? ` · Received by: ${nextReceivedByName}` : ''}${notes ? ` · Note: ${String(notes).trim()}` : ''}`
+  );
+
+  const updated = db.prepare('SELECT * FROM dispatch_records WHERE id = ?').get(id);
+  res.json(updated);
+});
+
+adminRouter.get('/dispatches/:id/audit', requireAuth, (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT dispatch_no FROM dispatch_records WHERE id = ?').get(id) as { dispatch_no: string } | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Dispatch record not found.' });
+    return;
+  }
+  const logs = db
+    .prepare(
+      `SELECT id, username, module, action, entity_id, details, created_at
+       FROM audit_logs
+       WHERE entity_type = 'Dispatch' AND entity_id = ?
+       ORDER BY id DESC`
+    )
+    .all(existing.dispatch_no);
+  res.json({ dispatchNo: existing.dispatch_no, logs });
+});
+

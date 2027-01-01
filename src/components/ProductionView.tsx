@@ -45,6 +45,7 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
   const [recIngredients, setRecIngredients] = useState<{ ingredientProductId: string; qty: string; unit: string }[]>([
     { ingredientProductId: '1', qty: '5', unit: 'kg' },
   ]);
+  const [recIngSearch, setRecIngSearch] = useState('');
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const [showKcModal, setShowKcModal] = useState(false);
@@ -197,9 +198,10 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
   };
 
   const openCreateRecipe = () => {
-    const firstFin = finishedGoodsSorted[0] || products[0];
-    const firstRaw = rawMaterials[0] || products[0];
+    const firstFin = activeFinishedGoodsSorted[0] || finishedGoodsSorted[0] || products[0];
+    const firstRaw = rawOnlyMaterials[0] || rawMaterials[0] || products[0];
     setEditingRecipe(null);
+    setRecIngSearch('');
     setRecForm({
       productId: firstFin ? String(firstFin.id) : '',
       name: '',
@@ -215,6 +217,7 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
 
   const openEditRecipe = (r: any) => {
     setEditingRecipe(r);
+    setRecIngSearch('');
     setRecForm({
       productId: String(r.product_id),
       name: r.name || '',
@@ -231,7 +234,7 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
             qty: String(i.qty),
             unit: i.unit || 'kg',
           }))
-        : [{ ingredientProductId: rawMaterials[0] ? String(rawMaterials[0].id) : '', qty: '1', unit: rawMaterials[0]?.unit || 'kg' }]
+        : [{ ingredientProductId: rawOnlyMaterials[0] ? String(rawOnlyMaterials[0].id) : '', qty: '1', unit: rawOnlyMaterials[0]?.unit || 'kg' }]
     );
     setShowRecipeModal(true);
   };
@@ -323,16 +326,78 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
     }
   };
 
-  const rawMaterials = [...products]
-    .filter((p) => p.product_type !== 'Finished Good')
-    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
-  const finishedGoodsSorted = [...products]
-    .filter((p) => p.product_type === 'Finished Good')
-    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
-  const materialChoices = rawMaterials.length > 0 ? rawMaterials : [...products].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  const byNameAsc = (a: any, b: any) => String(a.name || '').localeCompare(String(b.name || ''));
+  const rawOnlyMaterials = [...products].filter((p) => p.product_type === 'Raw Material').sort(byNameAsc);
+  const packagingMaterials = [...products].filter((p) => p.product_type === 'Packaging').sort(byNameAsc);
+  const consumableMaterials = [...products].filter((p) => p.product_type === 'Consumables').sort(byNameAsc);
+  const otherMaterials = [...products]
+    .filter((p) => !['Raw Material', 'Packaging', 'Consumables', 'Finished Good'].includes(String(p.product_type || '')))
+    .sort(byNameAsc);
+  const rawMaterials = [...rawOnlyMaterials, ...packagingMaterials, ...consumableMaterials, ...otherMaterials];
+  const activeFinishedGoodsSorted = [...products]
+    .filter((p) => p.product_type === 'Finished Good' && Boolean(p.is_active))
+    .sort(byNameAsc);
+  const inactiveFinishedGoodsSorted = [...products]
+    .filter((p) => p.product_type === 'Finished Good' && !Boolean(p.is_active))
+    .sort(byNameAsc);
+  const finishedGoodsSorted = [...activeFinishedGoodsSorted, ...inactiveFinishedGoodsSorted];
+  const allRecipeMaterials = [...rawMaterials, ...activeFinishedGoodsSorted];
+  const materialChoices = rawMaterials.length > 0 ? rawMaterials : [...products].sort(byNameAsc);
+
+  const renderGroupedMaterialOptions = (opts: { includeFinishedGoods?: boolean; selectedId?: string; search?: string; showCost?: boolean } = {}) => {
+    const q = (opts.search || '').trim().toLowerCase();
+    const matches = (p: any) => {
+      if (opts.selectedId && String(p.id) === String(opts.selectedId)) return true;
+      if (!q) return true;
+      const en = String(p.name || '').toLowerCase();
+      const am = String(t(p.name) || '').toLowerCase();
+      const code = String(p.code || '').toLowerCase();
+      const cat = String(p.category_name || '').toLowerCase();
+      return en.includes(q) || am.includes(q) || code.includes(q) || cat.includes(q);
+    };
+    const groups = [
+      { label: `${t('Raw Materials')}`, items: rawOnlyMaterials.filter(matches) },
+      { label: `${t('Packaging')}`, items: packagingMaterials.filter(matches) },
+      { label: `${t('Consumables')}`, items: consumableMaterials.filter(matches) },
+      { label: `${t('Other Materials')}`, items: otherMaterials.filter(matches) },
+      ...(opts.includeFinishedGoods
+        ? [{ label: `${t('Finished Goods / Sub-Recipes')}`, items: activeFinishedGoodsSorted.filter(matches) }]
+        : []),
+    ].filter((g) => g.items.length > 0);
+    // Keep currently selected inactive product visible if editing an older recipe
+    const selectedMissing =
+      opts.selectedId &&
+      !groups.some((g) => g.items.some((i) => String(i.id) === String(opts.selectedId)))
+        ? products.find((p) => String(p.id) === String(opts.selectedId))
+        : null;
+    return (
+      <>
+        {groups.map((g) => (
+          <optgroup key={g.label} label={`${g.label} (${g.items.length})`}>
+            {g.items.map((p) => (
+              <option key={p.id} value={p.id}>
+                {opts.showCost
+                  ? `${t(p.name)} (${formatETB(p.cost_price)}/${p.unit})`
+                  : `${t(p.name)} (${p.unit})`}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+        {selectedMissing && (
+          <optgroup label={t('Selected Item')}>
+            <option value={selectedMissing.id}>
+              {opts.showCost
+                ? `${t(selectedMissing.name)} (${formatETB(selectedMissing.cost_price)}/${selectedMissing.unit})`
+                : `${t(selectedMissing.name)} (${selectedMissing.unit})`}
+            </option>
+          </optgroup>
+        )}
+      </>
+    );
+  };
 
   const recipeLiveBatchCost = recIngredients.reduce((sum, ing) => {
-    const prod = rawMaterials.find((m) => String(m.id) === ing.ingredientProductId) || products.find((m) => String(m.id) === ing.ingredientProductId);
+    const prod = allRecipeMaterials.find((m) => String(m.id) === ing.ingredientProductId) || products.find((m) => String(m.id) === ing.ingredientProductId);
     return sum + Number(prod?.cost_price || 0) * Number(ing.qty || 0);
   }, 0);
   const recipeLiveUnitCost = recipeLiveBatchCost / Math.max(0.01, Number(recForm.expectedYield || 1));
@@ -654,7 +719,14 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
               <div>
                 <label className="block text-[11px] font-medium text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Finished Product')}</label>
                 <select value={recForm.productId} onChange={(e) => setRecForm({ ...recForm, productId: e.target.value })} className="w-full px-3 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-                  {finishedGoodsSorted.map((p) => <option key={p.id} value={p.id}>{t(p.name)}</option>)}
+                  <optgroup label={`${t('Active Products')} (${activeFinishedGoodsSorted.length})`}>
+                    {activeFinishedGoodsSorted.map((p) => <option key={p.id} value={p.id}>{t(p.name)}</option>)}
+                  </optgroup>
+                  {inactiveFinishedGoodsSorted.length > 0 && (
+                    <optgroup label={`${t('Inactive / Legacy')} (${inactiveFinishedGoodsSorted.length})`}>
+                      {inactiveFinishedGoodsSorted.map((p) => <option key={p.id} value={p.id}>{t(p.name)}</option>)}
+                    </optgroup>
+                  )}
                 </select>
               </div>
               <div>
@@ -687,16 +759,28 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
               </div>
 
               <div className="space-y-2 pt-1">
-                <div className="flex items-center justify-between text-xs font-semibold text-[#4A2C1D] dark:text-[#E5B966]">
-                  <span>{t('Recipe Ingredients')}</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#4A2C1D] dark:text-[#E5B966]">
+                  <span>
+                    {t('Recipe Ingredients')}{' '}
+                    <span className="font-mono-num text-[10px] font-normal text-[#6B5E53] dark:text-[#B5A89B]">
+                      ({allRecipeMaterials.length} {t('materials available')})
+                    </span>
+                  </span>
                   <button
                     type="button"
-                    onClick={() => setRecIngredients([...recIngredients, { ingredientProductId: String(rawMaterials[0]?.id || 9), qty: '1', unit: rawMaterials[0]?.unit || 'kg' }])}
+                    onClick={() => setRecIngredients([...recIngredients, { ingredientProductId: String(rawOnlyMaterials[0]?.id || rawMaterials[0]?.id || 1), qty: '1', unit: rawOnlyMaterials[0]?.unit || rawMaterials[0]?.unit || 'kg' }])}
                     className="text-[11px] text-[#B47B2B] dark:text-[#E5B966] hover:underline flex items-center gap-1"
                   >
                     <Plus className="w-3 h-3" /> {t('Add Ingredient')}
                   </button>
                 </div>
+                <input
+                  type="search"
+                  placeholder={t('Search all materials (raw, packaging, consumables, sub-recipes)...')}
+                  value={recIngSearch}
+                  onChange={(e) => setRecIngSearch(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+                />
                 <div className="grid grid-cols-12 gap-2 text-[10px] font-medium text-[#6B5E53] dark:text-[#B5A89B] px-0.5">
                   <span className="col-span-6">{t('Ingredient')}</span>
                   <span className="col-span-3">{t('Qty')}</span>
@@ -708,14 +792,19 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
                       aria-label="Ingredient"
                       value={ing.ingredientProductId}
                       onChange={(e) => {
-                        const prod = rawMaterials.find((m) => String(m.id) === e.target.value);
+                        const prod = allRecipeMaterials.find((m) => String(m.id) === e.target.value) || products.find((m) => String(m.id) === e.target.value);
                         const copy = [...recIngredients];
                         copy[idx] = { ...copy[idx], ingredientProductId: e.target.value, unit: prod?.unit || copy[idx].unit };
                         setRecIngredients(copy);
                       }}
                       className="col-span-6 px-2.5 py-2 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
                     >
-                      {rawMaterials.map((p) => <option key={p.id} value={p.id}>{t(p.name)} ({formatETB(p.cost_price)}/{p.unit})</option>)}
+                      {renderGroupedMaterialOptions({
+                        includeFinishedGoods: true,
+                        selectedId: ing.ingredientProductId,
+                        search: recIngSearch,
+                        showCost: true,
+                      })}
                     </select>
                     <input
                       type="number"
@@ -1427,9 +1516,11 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
                           }}
                           className="w-full px-2.5 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
                         >
-                          {materialChoices.map((m) => (
-                            <option key={m.id} value={m.id}>{t(m.name)} ({m.unit})</option>
-                          ))}
+                          {renderGroupedMaterialOptions({
+                            includeFinishedGoods: false,
+                            selectedId: it.productId,
+                            showCost: false,
+                          })}
                         </select>
                       </div>
                       <div className="sm:col-span-2">
@@ -1776,7 +1867,11 @@ export function ProductionView({ mode, user }: { mode: 'production' | 'recipes' 
                     }}
                     className="col-span-5 px-2.5 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
                   >
-                    {materialChoices.map((m) => <option key={m.id} value={m.id}>{t(m.name)} ({m.unit})</option>)}
+                    {renderGroupedMaterialOptions({
+                      includeFinishedGoods: false,
+                      selectedId: it.productId,
+                      showCost: false,
+                    })}
                   </select>
                   <input type="number" step="0.01" min="0.01" required placeholder={t('Qty')} value={it.qty} onChange={(e) => { const copy = [...kcItems]; copy[idx] = { ...copy[idx], qty: e.target.value }; setKcItems(copy); }} className="col-span-2 px-2.5 py-1.5 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
                   <input type="number" step="0.01" min="0" required placeholder={t('Cost')} value={it.unitCost} onChange={(e) => { const copy = [...kcItems]; copy[idx] = { ...copy[idx], unitCost: e.target.value }; setKcItems(copy); }} className="col-span-2 px-2.5 py-1.5 text-xs font-mono-num border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />

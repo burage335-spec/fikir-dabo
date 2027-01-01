@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Search, ScanBarcode, Trash2, Plus, Minus, CreditCard, X, ReceiptText, FileSpreadsheet, UserCheck, Camera } from 'lucide-react';
+import { Search, ScanBarcode, Trash2, Plus, Minus, CreditCard, X, ReceiptText, FileSpreadsheet, UserCheck, Camera, Truck } from 'lucide-react';
 import { apiFetch } from '../api.ts';
 import { getAmharicName, usePreferences } from '../i18n.tsx';
 import { formatETB, type AuthUser } from '../types.ts';
@@ -9,6 +9,7 @@ import { ReceiptBillSlip, normalizeTransactionToSlip, type BillSlipData } from '
 import { PosReportsModal } from './PosReportsModal.tsx';
 import { ReportPrintModal } from './ReportPrintModal.tsx';
 import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
+import { DeliveryReceivingPanel } from './DeliveryReceivingPanel.tsx';
 
 interface PosWorkspaceProps {
   user: AuthUser;
@@ -61,6 +62,7 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
   const [openShifts, setOpenShifts] = useState<any[]>([]);
   const [staffList, setStaffList] = useState<any[]>([]);
   const [reportsOpen, setReportsOpen] = useState(false);
+  const [deliveryOpen, setDeliveryOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [printReport, setPrintReport] = useState<PrintableReportConfig | null>(null);
   const [shopInfo, setShopInfo] = useState<ShopHeaderInfo>(() => extractShopInfo({}));
@@ -421,6 +423,14 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-[#B47B2B]" />
             <span>{t('Daily Sales / X & Z Reports')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setDeliveryOpen(true)}
+            className="px-3 py-1.5 bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#4A2C1D] dark:text-[#E5B966] rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
+          >
+            <Truck className="w-3.5 h-3.5 text-[#B47B2B]" />
+            <span>{t('Delivery & Receiving')}</span>
           </button>
         </div>
 
@@ -937,6 +947,34 @@ export function PosWorkspace({ user }: PosWorkspaceProps) {
         onClose={() => setScannerOpen(false)}
         onDetected={(code) => processBarcodeValue(code)}
       />
+
+      {/* POS Station & Credit Client Delivery & Receiving Modal */}
+      {deliveryOpen && (
+        <div className="fixed inset-0 bg-black/55 z-50 flex items-center justify-center p-4 overflow-y-auto no-print">
+          <div className="bg-[#FAF8F5] dark:bg-[#120E0C] border border-[#E8E2D9] dark:border-[#332720] rounded-xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden my-2">
+            <div className="px-4 py-3 border-b border-[#E8E2D9] dark:border-[#332720] bg-white dark:bg-[#1B1512] flex items-center justify-between">
+              <div className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
+                {t('POS Station Delivery & Receiving')} · {activeBranchName}
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeliveryOpen(false)}
+                className="p-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto flex-1">
+              <DeliveryReceivingPanel
+                user={user}
+                defaultTarget="POS"
+                title={t('Delivery & Receiving for All POS Stations & Credit Clients')}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

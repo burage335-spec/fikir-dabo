@@ -444,6 +444,75 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
     totalCreditLimit: Number(creditClients.reduce((s, c) => s + c.credit_limit, 0).toFixed(2)),
   };
 
+  const permRows = db.prepare(`
+    SELECT pe.id, pe.branch_id, pe.category, pe.title, pe.default_amount, pe.frequency, pe.last_posted_date, b.name as branch_name
+    FROM permanent_expenses pe
+    LEFT JOIN branches b ON b.id = pe.branch_id
+    WHERE pe.is_active = 1 ${branchId ? 'AND pe.branch_id = ?' : ''}
+    ORDER BY pe.category ASC, pe.branch_id ASC
+  `).all(...bArgs) as Array<{
+    id: number;
+    branch_id: number;
+    category: string;
+    title: string;
+    default_amount: number;
+    frequency: string;
+    last_posted_date: string | null;
+    branch_name: string | null;
+  }>;
+
+  const permPostedThisMonth = (db.prepare(`
+    SELECT COALESCE(SUM(amount), 0) as total
+    FROM expenses
+    WHERE status = 'Approved' AND expense_type = 'Permanent' AND substr(expense_date, 1, 7) = ? ${branchClause}
+  `).get(currentMonth, ...bArgs) as { total: number }).total;
+
+  const catTotals = new Map<string, { category: string; monthlyAmount: number; itemCount: number; configuredCount: number }>();
+  for (const row of permRows) {
+    const rawAmt = Number(row.default_amount || 0);
+    const monthlyAmt = row.frequency === 'Daily' ? rawAmt * 30 : row.frequency === 'Weekly' ? rawAmt * 4 : rawAmt;
+    const key = row.category || 'Other';
+    const prev = catTotals.get(key) || { category: key, monthlyAmount: 0, itemCount: 0, configuredCount: 0 };
+    prev.monthlyAmount = Number((prev.monthlyAmount + monthlyAmt).toFixed(2));
+    prev.itemCount += 1;
+    if (monthlyAmt > 0) prev.configuredCount += 1;
+    catTotals.set(key, prev);
+  }
+
+  const coreOrder = [
+    'House / Shop Rent',
+    'Water',
+    'Electricity',
+    'Firewood',
+    'Staff Meal',
+    'Charcoal',
+    'Fuel',
+    'Telecom & Internet',
+    'Payroll',
+  ];
+  const permanentBreakdown = [
+    ...coreOrder.map((cat) => catTotals.get(cat) || { category: cat, monthlyAmount: 0, itemCount: 0, configuredCount: 0 }),
+    ...Array.from(catTotals.values()).filter((item) => !coreOrder.includes(item.category)),
+  ];
+  const permTotalMonthly = Number(
+    Array.from(catTotals.values()).reduce((s, item) => s + item.monthlyAmount, 0).toFixed(2)
+  );
+  const permPayrollMonthly = Number((catTotals.get('Payroll')?.monthlyAmount || 0).toFixed(2));
+  const permFacilitiesMonthly = Number((permTotalMonthly - permPayrollMonthly).toFixed(2));
+  const rentEntry = catTotals.get('House / Shop Rent') || { monthlyAmount: 0, itemCount: 0, configuredCount: 0 };
+
+  const permanentExpenseSummary = {
+    totalMonthly: permTotalMonthly,
+    facilitiesMonthly: permFacilitiesMonthly,
+    payrollMonthly: permPayrollMonthly,
+    activeCount: permRows.length,
+    postedThisMonth: Number(permPostedThisMonth.toFixed(2)),
+    rentTotalMonthly: rentEntry.monthlyAmount,
+    rentBranchCount: rentEntry.itemCount,
+    rentConfiguredCount: rentEntry.configuredCount,
+    breakdown: permanentBreakdown,
+  };
+
   res.json({
     kpis: {
       todaySales: todaySales.total,
@@ -479,7 +548,10 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
       monthKitchenEntries: monthKitchen.count,
       periodKitchenExpense: periodKitchen.total,
       periodKitchenEntries: periodKitchen.count,
+      permanentMonthlyExpense: permTotalMonthly,
+      permanentFacilitiesMonthly: permFacilitiesMonthly,
     },
+    permanentExpenseSummary,
     lowStockAlerts,
     expiringProducts,
     dailyProduction,
@@ -1590,10 +1662,10 @@ coreRouter.get('/products/next-sku', requireAuth, (req, res) => {
 
 coreRouter.get('/products', requireAuth, (_req, res) => {
   const prods = db.prepare(`
-    SELECT p.*, c.name as category_name,
+    SELECT p.*, COALESCE(c.name, 'Uncategorized') as category_name,
            COALESCE((SELECT SUM(inv.qty_on_hand) FROM inventory inv WHERE inv.product_id = p.id), 0) as total_stock
     FROM products p
-    JOIN categories c ON c.id = p.category_id
+    LEFT JOIN categories c ON c.id = p.category_id
     ORDER BY CASE WHEN p.product_type = 'Finished Good' THEN 0 ELSE 1 END,
              CASE WHEN p.product_type = 'Finished Good' THEN p.selling_price ELSE 0 END ASC,
              CASE WHEN p.product_type = 'Finished Good' THEN p.name ELSE '' END ASC,

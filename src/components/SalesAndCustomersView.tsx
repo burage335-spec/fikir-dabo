@@ -149,8 +149,30 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
     const filtered = sales.filter((s) =>
       !search || s.receipt_no.toLowerCase().includes(search.toLowerCase()) || s.customer_name.toLowerCase().includes(search.toLowerCase())
     );
+    const completedSales = filtered.filter((s) => s.status === 'Completed');
+    const completedTotal = completedSales.reduce((sum, s) => sum + Number(s.total_amount || 0), 0);
+    const vatTotal = completedSales.reduce((sum, s) => sum + Number(s.tax_amount || 0), 0);
+    const returnedCount = filtered.length - completedSales.length;
     return (
       <div className="space-y-4">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 no-print">
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Receipts')}</div>
+            <div className="font-mono-num text-lg font-bold text-[#1F1713] dark:text-[#F5EFE6] mt-0.5">{filtered.length}</div>
+          </div>
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Completed Sales')}</div>
+            <div className="font-mono-num text-base font-bold text-[#15803D] dark:text-[#4ADE80] mt-0.5">{formatETB(completedTotal)}</div>
+          </div>
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('VAT Collected')}</div>
+            <div className="font-mono-num text-base font-bold text-[#B47B2B] dark:text-[#E5B966] mt-0.5">{formatETB(vatTotal)}</div>
+          </div>
+          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Returns')}</div>
+            <div className={`font-mono-num text-lg font-bold mt-0.5 ${returnedCount > 0 ? 'text-[#B91C1C] dark:text-[#FCA5A5]' : 'text-[#1F1713] dark:text-[#F5EFE6]'}`}>{returnedCount}</div>
+          </div>
+        </div>
         <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4 no-print">
           <div>
             <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Sales Transactions & Returns')}</h2>
@@ -328,8 +350,30 @@ export function SalesAndCustomersView({ mode, user }: { mode: 'sales' | 'custome
   }
 
   // Customers View
+  const totalCustomers = customers.length;
+  const creditClientsCount = customers.filter((c) => c.is_credit_client || c.customer_type === 'Credit Client').length;
+  const totalReceivable = customers.reduce((s, c) => s + Number(c.balance || 0), 0);
+  const portalEnabledCount = customers.filter((c) => c.portal_enabled).length;
   return (
     <div className="space-y-4">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+          <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Accounts')}</div>
+          <div className="font-mono-num text-lg font-bold text-[#1F1713] dark:text-[#F5EFE6] mt-0.5">{totalCustomers}</div>
+        </div>
+        <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+          <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Credit Clients')}</div>
+          <div className="font-mono-num text-lg font-bold text-[#4A2C1D] dark:text-[#E5B966] mt-0.5">{creditClientsCount}</div>
+        </div>
+        <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+          <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Portal Enabled')}</div>
+          <div className="font-mono-num text-lg font-bold text-[#B47B2B] dark:text-[#E5B966] mt-0.5">{portalEnabledCount}</div>
+        </div>
+        <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+          <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Outstanding Receivables')}</div>
+          <div className={`font-mono-num text-base font-bold mt-0.5 ${totalReceivable > 0 ? 'text-[#B91C1C] dark:text-[#FCA5A5]' : 'text-[#15803D] dark:text-[#4ADE80]'}`}>{formatETB(totalReceivable)}</div>
+        </div>
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
         <div>
           <h2 className="text-base font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Customers & Accounts Receivable')}</h2>
