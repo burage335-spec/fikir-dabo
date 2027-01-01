@@ -502,6 +502,9 @@ async function syncRelationalMirrors(): Promise<void> {
   }
 }
 
+let lastVersionCheckMs = 0;
+const VERSION_CHECK_INTERVAL_MS = 5000;
+
 export async function pushErpSnapshotToCloudSql(
   actor = 'system',
   includeMirrors = false
@@ -516,13 +519,12 @@ export async function pushErpSnapshotToCloudSql(
       const checksum = crypto.createHash('sha256').update(gzipBuf).digest('hex');
 
       if (checksum !== lastChecksum || currentVersion === 0) {
-        const nextVersion = currentVersion + 1;
         const doUpsert = () =>
           pgDb
             .insert(erpSnapshots)
             .values({
               key: 'main',
-              version: nextVersion,
+              version: Math.max(1, currentVersion + 1),
               payloadGzipB64: b64,
               checksumSha256: checksum,
               updatedBy: actor,
@@ -531,26 +533,31 @@ export async function pushErpSnapshotToCloudSql(
             .onConflictDoUpdate({
               target: erpSnapshots.key,
               set: {
-                version: nextVersion,
+                // Atomic increment prevents two instances sharing one DB from colliding on version numbers
+                version: sql`${erpSnapshots.version} + 1`,
                 payloadGzipB64: b64,
                 checksumSha256: checksum,
                 updatedBy: actor,
                 updatedAt: new Date(),
               },
-            });
+            })
+            .returning({ version: erpSnapshots.version });
 
+        let rows;
         try {
-          await withPgRetry(doUpsert);
+          rows = await withPgRetry(doUpsert);
         } catch (err) {
           if (extractPgErrorCode(err) === '42P01') {
             await ensurePgSchema();
-            await withPgRetry(doUpsert);
+            rows = await withPgRetry(doUpsert);
           } else {
             throw err;
           }
         }
+        const savedVersion = Number(rows?.[0]?.version || currentVersion + 1);
         lastChecksum = checksum;
-        saveLocalVersion(nextVersion);
+        saveLocalVersion(savedVersion);
+        lastVersionCheckMs = Date.now();
       }
 
       if (includeMirrors) {
@@ -569,8 +576,57 @@ export async function pushErpSnapshotToCloudSql(
   return writeQueue;
 }
 
-export async function ensureCloudSqlReady(): Promise<void> {
-  if (!isCloudSqlConfigured() || cloudReady) return;
+async function refreshFromRemoteIfNewer(): Promise<void> {
+  const pgDb = getPgDb();
+  const verRows = await withPgRetry(() =>
+    pgDb
+      .select({ version: erpSnapshots.version, checksumSha256: erpSnapshots.checksumSha256 })
+      .from(erpSnapshots)
+      .where(eq(erpSnapshots.key, 'main'))
+      .limit(1)
+  );
+  const remoteMeta = verRows[0];
+  lastVersionCheckMs = Date.now();
+  if (!remoteMeta) return;
+  if (remoteMeta.version <= currentVersion || remoteMeta.checksumSha256 === lastChecksum) {
+    return;
+  }
+  const fullRows = await withPgRetry(() =>
+    pgDb
+      .select()
+      .from(erpSnapshots)
+      .where(eq(erpSnapshots.key, 'main'))
+      .limit(1)
+  );
+  const remote = fullRows[0];
+  if (remote && remote.payloadGzipB64 && remote.version > currentVersion) {
+    const gzipBuf = Buffer.from(remote.payloadGzipB64, 'base64');
+    importSnapshotBuffer(gzipBuf);
+    lastChecksum = remote.checksumSha256;
+    saveLocalVersion(remote.version);
+  }
+}
+
+export async function ensureCloudSqlReady(forceVersionCheck = false): Promise<void> {
+  if (!isCloudSqlConfigured()) return;
+  if (cloudReady) {
+    if (!forceVersionCheck && Date.now() - lastVersionCheckMs < VERSION_CHECK_INTERVAL_MS) {
+      return;
+    }
+    const checkTask = async () => {
+      try {
+        await refreshFromRemoteIfNewer();
+        lastDbError = null;
+      } catch (error) {
+        // Non-fatal during routine refresh; keep serving existing local snapshot if transient error hits
+        const formatted = formatUserFacingDbError(error);
+        lastDbError = formatted;
+        console.error('Cloud SQL version refresh warning:', error);
+      }
+    };
+    writeQueue = writeQueue.then(checkTask, checkTask);
+    return writeQueue;
+  }
   if (!readyPromise) {
     readyPromise = (async () => {
       const diag = getDbConnectionDiagnostics();
@@ -624,6 +680,7 @@ export async function ensureCloudSqlReady(): Promise<void> {
           });
         }
         cloudReady = true;
+        lastVersionCheckMs = Date.now();
         lastDbError = null;
       } catch (error) {
         readyPromise = null;

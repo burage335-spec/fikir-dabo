@@ -84,15 +84,17 @@ export function createApiApp(): Express {
 
   // Lazy Cloud SQL/Postgres hydration & write persistence
   app.use('/api', async (req, res, next) => {
+    const isWrite = req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS';
+    const forceVersionCheck = isWrite || /\/(auth|users|credentials|client-portal)/.test(req.path);
     try {
-      await ensureCloudSqlReady();
+      await ensureCloudSqlReady(forceVersionCheck);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Database connection error';
       res.status(503).json({ error: message });
       return;
     }
 
-    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+    if (isWrite) {
       const syncMirrors = /\/(users|branches|products|inventory|employees|pos|auth|customers|credit-orders|client-portal)/.test(req.path);
       if (IS_SERVERLESS && isCloudSqlConfigured()) {
         const origJson = res.json.bind(res);
