@@ -1241,6 +1241,351 @@ adminRouter.delete('/insurance-policies/:id', requireAuth, requirePermission('ex
   res.json({ ok: true });
 });
 
+// ---------------- STAFF MEAL INGREDIENTS & CONSUMPTION EXPENSE LOG ----------------
+const STAFF_MEAL_GROUPS = [
+  'Protein & Meat',
+  'Grains, Legumes & Pasta',
+  'Produce & Vegetables',
+  'Oils & Fats',
+  'Spices & Seasonings',
+  'Beverages & Sweeteners',
+  'General',
+];
+
+adminRouter.get('/staff-meal/ingredients', requireAuth, requirePermission('expenses', 'view'), (req, res) => {
+  const includeInactive = req.query.includeInactive === '1';
+  const rows = db.prepare(`
+    SELECT * FROM staff_meal_ingredients
+    ${includeInactive ? '' : 'WHERE is_active = 1'}
+    ORDER BY sort_order ASC, id ASC
+  `).all();
+  res.json(rows);
+});
+
+adminRouter.post('/staff-meal/ingredients', requireAuth, requirePermission('expenses', 'create'), (req, res) => {
+  const { nameEn, nameAm, categoryGroup, defaultUnit, defaultUnitCost } = req.body || {};
+  const cleanEn = String(nameEn || '').trim();
+  const cleanAm = String(nameAm || '').trim();
+  if (!cleanEn) {
+    res.status(400).json({ error: 'Ingredient name (English) is required.' });
+    return;
+  }
+  const unit = String(defaultUnit || 'kg').trim().slice(0, 20) || 'kg';
+  const cost = Math.max(0, Number(defaultUnitCost || 0));
+  if (!Number.isFinite(cost)) {
+    res.status(400).json({ error: 'Default unit cost must be a valid non-negative number.' });
+    return;
+  }
+  const group = STAFF_MEAL_GROUPS.includes(String(categoryGroup || ''))
+    ? String(categoryGroup)
+    : 'General';
+
+  const maxRow = db.prepare('SELECT COALESCE(MAX(id), 0) as m, COALESCE(MAX(sort_order), 0) as s FROM staff_meal_ingredients').get() as { m: number; s: number };
+  const code = `SM-${String(maxRow.m + 1).padStart(2, '0')}`;
+  try {
+    const r = db.prepare(`
+      INSERT INTO staff_meal_ingredients (code, name_en, name_am, category_group, default_unit, default_unit_cost, is_active, sort_order)
+      VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+    `).run(code, cleanEn, cleanAm || cleanEn, group, unit, round2(cost), maxRow.s + 1);
+    logAudit(req.authUser!, 'Expenses', 'Added Staff Meal Ingredient', 'StaffMealIngredient', code, `${cleanEn}${cleanAm ? ` (${cleanAm})` : ''}`);
+    res.status(201).json(db.prepare('SELECT * FROM staff_meal_ingredients WHERE id = ?').get(Number(r.lastInsertRowid)));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Could not add staff meal ingredient.' });
+  }
+});
+
+adminRouter.put('/staff-meal/ingredients/:id', requireAuth, requirePermission('expenses', 'edit'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM staff_meal_ingredients WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Staff meal ingredient not found.' });
+    return;
+  }
+  const { nameEn, nameAm, categoryGroup, defaultUnit, defaultUnitCost, isActive } = req.body || {};
+  const nextEn = nameEn !== undefined ? String(nameEn).trim() : existing.name_en;
+  const nextAm = nameAm !== undefined ? String(nameAm).trim() : existing.name_am;
+  if (!nextEn) {
+    res.status(400).json({ error: 'Ingredient name (English) cannot be empty.' });
+    return;
+  }
+  const nextUnit = defaultUnit !== undefined ? String(defaultUnit).trim().slice(0, 20) || existing.default_unit : existing.default_unit;
+  const rawCost = defaultUnitCost !== undefined ? Number(defaultUnitCost) : Number(existing.default_unit_cost || 0);
+  if (!Number.isFinite(rawCost) || rawCost < 0) {
+    res.status(400).json({ error: 'Default unit cost must be a valid non-negative number.' });
+    return;
+  }
+  const nextGroup = categoryGroup !== undefined && STAFF_MEAL_GROUPS.includes(String(categoryGroup))
+    ? String(categoryGroup)
+    : existing.category_group;
+  const nextActive = isActive !== undefined ? (isActive ? 1 : 0) : existing.is_active;
+
+  db.prepare(`
+    UPDATE staff_meal_ingredients
+    SET name_en = ?, name_am = ?, category_group = ?, default_unit = ?, default_unit_cost = ?, is_active = ?
+    WHERE id = ?
+  `).run(nextEn, nextAm, nextGroup, nextUnit, round2(rawCost), nextActive, id);
+  logAudit(req.authUser!, 'Expenses', 'Updated Staff Meal Ingredient', 'StaffMealIngredient', existing.code, `${nextEn} · ${nextUnit} · ${round2(rawCost)} ETB`);
+  res.json(db.prepare('SELECT * FROM staff_meal_ingredients WHERE id = ?').get(id));
+});
+
+adminRouter.delete('/staff-meal/ingredients/:id', requireAuth, requirePermission('expenses', 'delete'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM staff_meal_ingredients WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Staff meal ingredient not found.' });
+    return;
+  }
+  const used = db.prepare('SELECT COUNT(*) as c FROM staff_meal_consumption_items WHERE ingredient_id = ?').get(id) as { c: number };
+  if (used.c > 0) {
+    db.prepare('UPDATE staff_meal_ingredients SET is_active = 0 WHERE id = ?').run(id);
+    logAudit(req.authUser!, 'Expenses', 'Deactivated Staff Meal Ingredient', 'StaffMealIngredient', existing.code, existing.name_en);
+    res.json({ ok: true, deactivated: true });
+    return;
+  }
+  db.prepare('DELETE FROM staff_meal_ingredients WHERE id = ?').run(id);
+  logAudit(req.authUser!, 'Expenses', 'Deleted Staff Meal Ingredient', 'StaffMealIngredient', existing.code, existing.name_en);
+  res.json({ ok: true });
+});
+
+adminRouter.get('/staff-meal/consumptions', requireAuth, requirePermission('expenses', 'view'), (req, res) => {
+  const branchId = req.query.branchId && req.query.branchId !== 'all' ? Number(req.query.branchId) : null;
+  const dateFrom = typeof req.query.dateFrom === 'string' && req.query.dateFrom ? req.query.dateFrom : null;
+  const dateTo = typeof req.query.dateTo === 'string' && req.query.dateTo ? req.query.dateTo : null;
+
+  const where: string[] = ['1=1'];
+  const params: any[] = [];
+  if (branchId) {
+    where.push('c.branch_id = ?');
+    params.push(branchId);
+  }
+  if (dateFrom) {
+    where.push('c.meal_date >= ?');
+    params.push(dateFrom);
+  }
+  if (dateTo) {
+    where.push('c.meal_date <= ?');
+    params.push(dateTo);
+  }
+
+  const rows = db.prepare(`
+    SELECT c.*, b.name as branch_name, u.full_name as created_by_name, ex.expense_no
+    FROM staff_meal_consumptions c
+    JOIN branches b ON b.id = c.branch_id
+    LEFT JOIN users u ON u.id = c.created_by
+    LEFT JOIN expenses ex ON ex.id = c.expense_id
+    WHERE ${where.join(' AND ')}
+    ORDER BY c.meal_date DESC, c.id DESC
+  `).all(...params) as any[];
+
+  const itemStmt = db.prepare(`
+    SELECT * FROM staff_meal_consumption_items
+    WHERE consumption_id = ?
+    ORDER BY id ASC
+  `);
+
+  res.json(rows.map((r) => ({ ...r, items: itemStmt.all(r.id) })));
+});
+
+adminRouter.post('/staff-meal/consumptions', requireAuth, requirePermission('expenses', 'create'), (req, res) => {
+  const {
+    branchId, mealDate, mealType, headcount, paymentAccountCode,
+    recordedByName, notes, postToExpenseLedger, items,
+  } = req.body || {};
+
+  if (!Array.isArray(items) || items.length === 0) {
+    res.status(400).json({ error: 'Please add at least one staff meal ingredient line.' });
+    return;
+  }
+
+  const dateStr = String(mealDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const bId = Number(branchId || 1);
+  const allowedMealTypes = ['Breakfast', 'Lunch', 'Dinner', 'Tea & Coffee', 'All Day'];
+  const cleanMealType = allowedMealTypes.includes(String(mealType || '')) ? String(mealType) : 'Lunch';
+  const countNum = Math.max(1, Math.min(500, Math.round(Number(headcount || 1))));
+  const payAcc = ['1000', '1010', '1030'].includes(String(paymentAccountCode || '')) ? String(paymentAccountCode) : '1000';
+  const recorder = String(recordedByName || req.authUser!.full_name).trim();
+  const cleanNotes = notes ? String(notes).trim() : null;
+  const shouldPostExpense = postToExpenseLedger !== false && postToExpenseLedger !== 0;
+
+  db.exec('BEGIN');
+  try {
+    let totalAmount = 0;
+    const prepared: Array<{
+      ingredientId: number | null;
+      nameEn: string;
+      nameAm: string;
+      qty: number;
+      unit: string;
+      unitCost: number;
+      lineTotal: number;
+      notes: string | null;
+    }> = [];
+
+    for (const rawItem of items) {
+      const ingId = rawItem?.ingredientId ? Number(rawItem.ingredientId) : null;
+      const qty = Number(rawItem?.qty || 0);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new Error('Every ingredient row must have a positive quantity.');
+      }
+      let ingRow: any = null;
+      if (ingId) {
+        ingRow = db.prepare('SELECT id, name_en, name_am, default_unit, default_unit_cost FROM staff_meal_ingredients WHERE id = ?').get(ingId);
+        if (!ingRow) throw new Error(`Staff meal ingredient ID ${ingId} not found.`);
+      }
+      const nameEn = String(ingRow?.name_en || rawItem?.nameEn || '').trim();
+      const nameAm = String(ingRow?.name_am || rawItem?.nameAm || '').trim();
+      if (!nameEn) throw new Error('Each row must specify a valid ingredient.');
+
+      const unit = String(rawItem?.unit || ingRow?.default_unit || 'kg').trim().slice(0, 20) || 'kg';
+      const rawUnitCost = rawItem?.unitCost !== undefined && rawItem?.unitCost !== ''
+        ? Number(rawItem.unitCost)
+        : Number(ingRow?.default_unit_cost || 0);
+      if (!Number.isFinite(rawUnitCost) || rawUnitCost < 0) {
+        throw new Error(`Unit cost for ${nameEn} must be a non-negative number.`);
+      }
+      const unitCost = round2(rawUnitCost);
+      const lineTotal = round2(qty * unitCost);
+      totalAmount = round2(totalAmount + lineTotal);
+
+      prepared.push({
+        ingredientId: ingRow?.id ?? null,
+        nameEn,
+        nameAm,
+        qty: Math.round(qty * 1000) / 1000,
+        unit,
+        unitCost,
+        lineTotal,
+        notes: rawItem?.notes ? String(rawItem.notes).trim() : null,
+      });
+    }
+
+    const randSuffix = `${Math.floor(1000 + Math.random() * 8999)}`;
+    const mealNo = `SML-${dateStr.slice(0, 4)}-${randSuffix}`;
+
+    let expenseId: number | null = null;
+    if (shouldPostExpense && totalAmount > 0) {
+      const expNo = `EXP-${dateStr.slice(0, 4)}-SM${randSuffix}`;
+      const summary = `Staff Meal (${cleanMealType}, ${countNum} staff, ${prepared.length} items) — ${mealNo}`;
+      const expRes = db.prepare(`
+        INSERT INTO expenses (expense_no, branch_id, category, expense_type, description, amount, payment_account_code, expense_date, status, created_by)
+        VALUES (?, ?, 'Staff Meal', 'Staff Meal', ?, ?, ?, ?, 'Pending', ?)
+      `).run(expNo, bId, summary, totalAmount, payAcc, dateStr, req.authUser!.id);
+      expenseId = Number(expRes.lastInsertRowid);
+    }
+
+    const r = db.prepare(`
+      INSERT INTO staff_meal_consumptions (
+        meal_no, branch_id, meal_date, meal_type, headcount, total_amount,
+        payment_account_code, expense_id, recorded_by_name, notes, status, created_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?)
+    `).run(
+      mealNo, bId, dateStr, cleanMealType, countNum, totalAmount,
+      payAcc, expenseId, recorder, cleanNotes, req.authUser!.id
+    );
+    const consumptionId = Number(r.lastInsertRowid);
+
+    const insItem = db.prepare(`
+      INSERT INTO staff_meal_consumption_items (
+        consumption_id, ingredient_id, ingredient_name_en, ingredient_name_am, qty, unit, unit_cost, line_total, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const p of prepared) {
+      insItem.run(consumptionId, p.ingredientId, p.nameEn, p.nameAm, p.qty, p.unit, p.unitCost, p.lineTotal, p.notes);
+    }
+
+    logAudit(req.authUser!, 'Expenses', 'Logged Staff Meal Consumption', 'StaffMealConsumption', mealNo, `${cleanMealType} · ${prepared.length} items · ${countNum} staff · ${totalAmount.toFixed(2)} ETB`);
+    db.exec('COMMIT');
+
+    const created = db.prepare(`
+      SELECT c.*, b.name as branch_name, u.full_name as created_by_name, ex.expense_no
+      FROM staff_meal_consumptions c
+      JOIN branches b ON b.id = c.branch_id
+      LEFT JOIN users u ON u.id = c.created_by
+      LEFT JOIN expenses ex ON ex.id = c.expense_id
+      WHERE c.id = ?
+    `).get(consumptionId) as any;
+    const createdItems = db.prepare('SELECT * FROM staff_meal_consumption_items WHERE consumption_id = ? ORDER BY id ASC').all(consumptionId);
+    res.status(201).json({ ...created, items: createdItems });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
+adminRouter.post('/staff-meal/consumptions/:id/approve', requireAuth, requirePermission('expenses', 'approve'), (req, res) => {
+  const id = Number(req.params.id);
+  const rec = db.prepare('SELECT * FROM staff_meal_consumptions WHERE id = ?').get(id) as any;
+  if (!rec || rec.status === 'Approved') {
+    res.status(400).json({ error: 'Staff meal consumption record not found or already approved.' });
+    return;
+  }
+  db.exec('BEGIN');
+  try {
+    db.prepare("UPDATE staff_meal_consumptions SET status = 'Approved', approved_by = ? WHERE id = ?").run(req.authUser!.id, id);
+    if (rec.expense_id) {
+      const ex = db.prepare('SELECT * FROM expenses WHERE id = ?').get(rec.expense_id) as any;
+      if (ex && ex.status !== 'Approved') {
+        db.prepare("UPDATE expenses SET status = 'Approved', approved_by = ? WHERE id = ?").run(req.authUser!.id, ex.id);
+        const expAccount = resolveExpenseAccountCode('Staff Meal');
+        postJournalEntry({
+          date: ex.expense_date,
+          description: `Expense ${ex.expense_no}: ${ex.description}`,
+          sourceModule: 'Expenses',
+          sourceId: ex.expense_no,
+          branchId: ex.branch_id,
+          createdBy: req.authUser!.id,
+          lines: [
+            { accountCode: expAccount, debit: ex.amount, credit: 0, memo: 'Staff Meal' },
+            { accountCode: ex.payment_account_code || '1000', debit: 0, credit: ex.amount, memo: 'Cash/Bank Disbursement' },
+          ],
+        });
+      }
+    } else if (Number(rec.total_amount) > 0) {
+      const expAccount = resolveExpenseAccountCode('Staff Meal');
+      postJournalEntry({
+        date: rec.meal_date,
+        description: `Staff Meal Consumption ${rec.meal_no} (${rec.meal_type})`,
+        sourceModule: 'Expenses',
+        sourceId: rec.meal_no,
+        branchId: rec.branch_id,
+        createdBy: req.authUser!.id,
+        lines: [
+          { accountCode: expAccount, debit: rec.total_amount, credit: 0, memo: 'Staff Meal' },
+          { accountCode: rec.payment_account_code || '1000', debit: 0, credit: rec.total_amount, memo: 'Cash/Bank Disbursement' },
+        ],
+      });
+    }
+    logAudit(req.authUser!, 'Expenses', 'Approved Staff Meal Consumption', 'StaffMealConsumption', rec.meal_no, `${rec.total_amount} ETB`);
+    db.exec('COMMIT');
+    res.json({ ok: true });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
+adminRouter.delete('/staff-meal/consumptions/:id', requireAuth, requirePermission('expenses', 'delete'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM staff_meal_consumptions WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Staff meal consumption record not found.' });
+    return;
+  }
+  db.exec('BEGIN');
+  try {
+    if (existing.expense_id) {
+      db.prepare("DELETE FROM expenses WHERE id = ? AND status = 'Pending'").run(existing.expense_id);
+    }
+    db.prepare('DELETE FROM staff_meal_consumptions WHERE id = ?').run(id);
+    logAudit(req.authUser!, 'Expenses', 'Deleted Staff Meal Consumption', 'StaffMealConsumption', existing.meal_no, `${existing.meal_date} · ${existing.total_amount} ETB`);
+    db.exec('COMMIT');
+    res.json({ ok: true });
+  } catch (err: any) {
+    db.exec('ROLLBACK');
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // ---------------- BUSINESS INTELLIGENCE REPORTS ----------------
 adminRouter.get('/reports/:type', requireAuth, (req, res) => {
   const type = req.params.type;

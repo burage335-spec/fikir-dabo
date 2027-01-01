@@ -1121,6 +1121,171 @@ export function initDatabase() {
   }
 
   // Idempotent upgrades for existing SQLite databases
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS one_time_login_uses (
+      user_id INTEGER NOT NULL,
+      passcode_hash TEXT NOT NULL,
+      used_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, passcode_hash)
+    );
+
+    CREATE TABLE IF NOT EXISTS staff_meal_ingredients (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT NOT NULL UNIQUE,
+      name_en TEXT NOT NULL,
+      name_am TEXT NOT NULL,
+      category_group TEXT NOT NULL DEFAULT 'General',
+      default_unit TEXT NOT NULL DEFAULT 'kg',
+      default_unit_cost REAL NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS staff_meal_consumptions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      meal_no TEXT NOT NULL UNIQUE,
+      branch_id INTEGER NOT NULL REFERENCES branches(id),
+      meal_date TEXT NOT NULL,
+      meal_type TEXT NOT NULL DEFAULT 'Lunch',
+      headcount INTEGER NOT NULL DEFAULT 1,
+      total_amount REAL NOT NULL DEFAULT 0,
+      payment_account_code TEXT NOT NULL DEFAULT '1000',
+      expense_id INTEGER REFERENCES expenses(id) ON DELETE SET NULL,
+      recorded_by_name TEXT,
+      notes TEXT,
+      status TEXT NOT NULL DEFAULT 'Pending',
+      created_by INTEGER REFERENCES users(id),
+      approved_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS staff_meal_consumption_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      consumption_id INTEGER NOT NULL REFERENCES staff_meal_consumptions(id) ON DELETE CASCADE,
+      ingredient_id INTEGER REFERENCES staff_meal_ingredients(id) ON DELETE SET NULL,
+      ingredient_name_en TEXT NOT NULL,
+      ingredient_name_am TEXT NOT NULL DEFAULT '',
+      qty REAL NOT NULL,
+      unit TEXT NOT NULL DEFAULT 'kg',
+      unit_cost REAL NOT NULL DEFAULT 0,
+      line_total REAL NOT NULL DEFAULT 0,
+      notes TEXT
+    );
+  `);
+
+  const staffMealSeedDone = (
+    db.prepare("SELECT value FROM system_settings WHERE key = 'staff_meal_ingredients_v1'").get() as
+      | { value: string }
+      | undefined
+  )?.value === '1';
+  if (!staffMealSeedDone) {
+    const insMealIng = db.prepare(`
+      INSERT OR IGNORE INTO staff_meal_ingredients (code, name_en, name_am, category_group, default_unit, default_unit_cost, is_active, sort_order)
+      VALUES (?, ?, ?, ?, ?, 0, 1, ?)
+    `);
+    const staffMealSeed: Array<[string, string, string, string, string]> = [
+      ['SM-01', 'Lamb or mutton', 'የበግ ሥጋ', 'Protein & Meat', 'kg'],
+      ['SM-02', 'Beef', 'የበሬ ሥጋ', 'Protein & Meat', 'kg'],
+      ['SM-03', 'Shiro flour', 'የሽሮ ዱቄት', 'Grains, Legumes & Pasta', 'kg'],
+      ['SM-04', 'Red split lentils', 'ምስር ክክ', 'Grains, Legumes & Pasta', 'kg'],
+      ['SM-05', 'Yellow split peas', 'አተር ክክ', 'Grains, Legumes & Pasta', 'kg'],
+      ['SM-06', 'Collard greens', 'ጎመን', 'Produce & Vegetables', 'kg'],
+      ['SM-07', 'Injera', 'እንጀራ', 'Grains, Legumes & Pasta', 'pcs'],
+      ['SM-08', 'Dried macaroni', 'ማካሮኒ', 'Grains, Legumes & Pasta', 'kg'],
+      ['SM-09', 'Dried spaghetti', 'ስፓጌቲ', 'Grains, Legumes & Pasta', 'kg'],
+      ['SM-10', 'Red onions', 'ቀይ ሽንኩርት', 'Produce & Vegetables', 'kg'],
+      ['SM-11', 'Tomatoes', 'ቲማቲም', 'Produce & Vegetables', 'kg'],
+      ['SM-12', 'Tomato paste', 'የቲማቲም ድልህ', 'Produce & Vegetables', 'pack'],
+      ['SM-13', 'Garlic', 'ነጭ ሽንኩርት', 'Produce & Vegetables', 'kg'],
+      ['SM-14', 'Fresh ginger', 'ዝንጅብል', 'Produce & Vegetables', 'kg'],
+      ['SM-15', 'Green chilies', 'ቃሪያ', 'Produce & Vegetables', 'kg'],
+      ['SM-16', 'Cooking oil', 'ዘይት', 'Oils & Fats', 'L'],
+      ['SM-17', 'Niter kibbeh (spiced clarified butter)', 'ንጥር ቅቤ', 'Oils & Fats', 'kg'],
+      ['SM-18', 'Berbere', 'በርበሬ', 'Spices & Seasonings', 'kg'],
+      ['SM-19', 'Turmeric', 'እርድ', 'Spices & Seasonings', 'kg'],
+      ['SM-20', 'Salt', 'ጨው', 'Spices & Seasonings', 'kg'],
+      ['SM-21', 'Black pepper', 'ቁንዶ በርበሬ', 'Spices & Seasonings', 'kg'],
+      ['SM-22', 'Mekelesha', 'መከለሻ', 'Spices & Seasonings', 'kg'],
+      ['SM-23', 'Korerima (cardamom)', 'ኮረሪማ', 'Spices & Seasonings', 'kg'],
+      ['SM-24', 'Black tea leaves or bags', 'ሻይ ቅጠል', 'Beverages & Sweeteners', 'pack'],
+      ['SM-25', 'Coffee beans', 'ቡና', 'Beverages & Sweeteners', 'kg'],
+      ['SM-26', 'Sugar', 'ስኳር', 'Beverages & Sweeteners', 'kg'],
+      ['SM-27', 'Cinnamon sticks', 'ቀረፋ', 'Spices & Seasonings', 'kg'],
+      ['SM-28', 'Cloves', 'ቅርንፉድ', 'Spices & Seasonings', 'kg'],
+      ['SM-29', 'Water', 'ውሃ', 'Beverages & Sweeteners', 'L'],
+    ];
+    staffMealSeed.forEach(([code, nameEn, nameAm, group, unit], idx) => {
+      insMealIng.run(code, nameEn, nameAm, group, unit, idx + 1);
+    });
+    db.prepare(
+      "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('staff_meal_ingredients_v1', '1')"
+    ).run();
+  }
+
+  // Dedicated isolated session table so Owner & Developer can sign in to the B2B Client Portal
+  // using their exact same ERP username & password without altering customer foreign keys.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS client_portal_staff_sessions (
+      token TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ip_address TEXT,
+      user_agent TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  // Idempotent seed for Bonga Point of Sale (POS) branch, paired retail store, and rent card
+  const bongaSeeded = (
+    db.prepare("SELECT value FROM system_settings WHERE key = 'pos_bonga_branch_v1'").get() as
+      | { value: string }
+      | undefined
+  )?.value === '1';
+  if (!bongaSeeded) {
+    db.exec('BEGIN');
+    try {
+      let bongaBranch = db
+        .prepare("SELECT id, name FROM branches WHERE UPPER(code) = 'POS-BONGA' OR LOWER(name) = LOWER('Bonga Point of Sale (POS)') LIMIT 1")
+        .get() as { id: number; name: string } | undefined;
+      let bongaBranchId = bongaBranch?.id;
+      if (!bongaBranchId) {
+        const r = db
+          .prepare(
+            "INSERT INTO branches (code, name, address, phone, manager_name, is_main, is_active) VALUES ('POS-BONGA', 'Bonga Point of Sale (POS)', 'Bonga, Ethiopia', '', '', 0, 1)"
+          )
+          .run();
+        bongaBranchId = Number(r.lastInsertRowid);
+      }
+
+      const existingWh = db
+        .prepare("SELECT id FROM warehouses WHERE UPPER(code) = 'WH-POS-BONGA' OR (branch_id = ? AND type LIKE '%Retail%') LIMIT 1")
+        .get(bongaBranchId) as { id: number } | undefined;
+      if (!existingWh) {
+        db.prepare(
+          "INSERT INTO warehouses (branch_id, code, name, type, is_active) VALUES (?, 'WH-POS-BONGA', 'Bonga POS Store', 'Retail & Finished', 1)"
+        ).run(bongaBranchId);
+      }
+
+      const existingRent = db
+        .prepare("SELECT id FROM permanent_expenses WHERE branch_id = ? AND category = 'House / Shop Rent' LIMIT 1")
+        .get(bongaBranchId) as { id: number } | undefined;
+      if (!existingRent) {
+        db.prepare(
+          "INSERT INTO permanent_expenses (branch_id, category, title, default_amount, frequency, payment_account_code, due_day, notes, is_active) VALUES (?, 'House / Shop Rent', 'Bonga Point of Sale (POS) — House & Shop Rent', 0, 'Monthly', '1010', 1, 'Monthly rent lease for Bonga Point of Sale (POS)', 1)"
+        ).run(bongaBranchId);
+      }
+
+      db.prepare(
+        "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('pos_bonga_branch_v1', '1')"
+      ).run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
   db.prepare(`INSERT OR IGNORE INTO system_settings (key, value) VALUES
     ('company_phone', '+251 47 551 4210'),
     ('company_email', 'info@fikirbakery.com'),

@@ -11,6 +11,7 @@ import {
   Factory,
   KeyRound,
   Plus,
+  Printer,
   RefreshCw,
   Trash2,
   Truck,
@@ -20,6 +21,7 @@ import {
 import { apiFetch } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import { exportRowsToCSV, formatETB, hasModuleAccess, type AuthUser } from '../types.ts';
+import { downloadDeliveryHandoverPdf } from '../utils/deliveryHandoverPdf.ts';
 import { DeliveryReceivingPanel } from './DeliveryReceivingPanel.tsx';
 
 type TabId = 'orders' | 'production' | 'delivery_receiving' | 'clients';
@@ -315,6 +317,31 @@ export function CreditOrdersView({ user }: { user: AuthUser }) {
     if (status === 'Paid') return 'bg-[#DCFCE7] text-[#15803D] dark:bg-[#112618] dark:text-[#86EFAC]';
     if (status === 'Partial') return 'bg-[#FEF3C7] text-[#92400E] dark:bg-[#2A2110] dark:text-[#FDE68A]';
     return 'bg-[#FEE2E2] text-[#B91C1C] dark:bg-[#2B1414] dark:text-[#FCA5A5]';
+  };
+
+  const printCreditOrderSignOff = (o: any) => {
+    downloadDeliveryHandoverPdf({
+      kind: 'CREDIT_CLIENT',
+      docNumber: o.order_no || `ORD-${o.id}`,
+      date: o.delivery_date || new Date().toISOString().slice(0, 10),
+      status: o.delivery_status || 'Pending',
+      originName: o.branch_name || 'Central Bakery Dispatch',
+      destinationTitle: o.customer_name || 'B2B Client',
+      destinationCode: o.customer_code || undefined,
+      destinationSub: o.tin_number ? `TIN ${o.tin_number}` : undefined,
+      destinationContact: o.contact_person || undefined,
+      destinationPhone: o.customer_phone || undefined,
+      destinationAddress: o.customer_address || undefined,
+      notes: o.notes || undefined,
+      totalAmount: Number(o.total_amount || 0),
+      items: (o.items || []).map((it: any) => ({
+        description: it.product_name,
+        unit: it.unit || 'pcs',
+        qtyDispatched: Number(it.qty || 0),
+        unitPrice: Number(it.unit_price || 0),
+        lineTotal: Number(it.line_total || 0),
+      })),
+    });
   };
 
   return (
@@ -615,6 +642,14 @@ export function CreditOrdersView({ user }: { user: AuthUser }) {
                                 <CreditCard className="w-3 h-3" /> Submit Payment
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => printCreditOrderSignOff(o)}
+                              className="px-2 py-1.5 text-[11px] font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1 text-[#4A2C1D] dark:text-[#E5B966]"
+                              title="Download printable Delivery & Receiver Sign-Off PDF"
+                            >
+                              <Printer className="w-3 h-3" /> Sign-Off PDF
+                            </button>
                             <button
                               type="button"
                               onClick={() => setExpandedOrderId(isOpen ? null : o.id)}

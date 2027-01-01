@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Router } from 'express';
@@ -17,6 +18,17 @@ import {
 } from './productUtils.ts';
 
 export const coreRouter = Router();
+
+function matchesEnvAdminPasscode(input: string): { matched: boolean; hash: string } {
+  const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+  if (!envPasscode || !input) return { matched: false, hash: '' };
+  const envHash = crypto.createHash('sha256').update(envPasscode, 'utf8').digest();
+  const inputHash = crypto.createHash('sha256').update(String(input), 'utf8').digest();
+  return {
+    matched: crypto.timingSafeEqual(envHash, inputHash),
+    hash: envHash.toString('hex'),
+  };
+}
 
 // ---------------- AUTHENTICATION (SYSTEM USERNAME & PASSWORD ONLY) ----------------
 coreRouter.post('/auth/login', (req, res) => {
@@ -44,11 +56,7 @@ coreRouter.post('/auth/login', (req, res) => {
   `).get(loginUsername) as any;
   const ip = req.ip || '127.0.0.1';
 
-  // Allow ADMIN_PASSCODE override for owner or developer if configured in env
-  const envPasscode = process.env.ADMIN_PASSCODE?.trim();
-  const isEnvOverride = (userRow?.username === 'owner' || userRow?.username === 'developer') && envPasscode && password === envPasscode;
-
-  if (!userRow || !userRow.is_active || (!isEnvOverride && !verifyPassword(String(password), userRow.password_hash))) {
+  if (!userRow || !userRow.is_active) {
     db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 0, ?, ?)').run(
       loginUsername, userRow?.id ?? null, ip, 'Invalid username or password, or inactive account'
     );
@@ -56,11 +64,62 @@ coreRouter.post('/auth/login', (req, res) => {
     return;
   }
 
+  const passwordMatchesHash = verifyPassword(String(password), userRow.password_hash);
+  let usedOneTimePasscode = false;
+
+  if (!passwordMatchesHash) {
+    const envCheck = matchesEnvAdminPasscode(String(password));
+    if (!envCheck.matched) {
+      db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 0, ?, ?)').run(
+        loginUsername, userRow.id, ip, 'Invalid username or password, or inactive account'
+      );
+      res.status(401).json({ error: 'Invalid username or password.' });
+      return;
+    }
+
+    const isAnchorAdmin = userRow.username === 'owner' || userRow.username === 'developer';
+    if (!isAnchorAdmin) {
+      const alreadyUsed = db.prepare(
+        'SELECT 1 FROM one_time_login_uses WHERE user_id = ? AND passcode_hash = ? LIMIT 1'
+      ).get(userRow.id, envCheck.hash);
+      if (alreadyUsed) {
+        db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 0, ?, ?)').run(
+          userRow.username, userRow.id, ip, 'One-time shared passcode already used'
+        );
+        res.status(401).json({
+          error: 'Your one-time shared password has already been used. Sign in with your personal password or ask an admin to reset it.',
+        });
+        return;
+      }
+      db.prepare(
+        'INSERT INTO one_time_login_uses (user_id, passcode_hash) VALUES (?, ?)'
+      ).run(userRow.id, envCheck.hash);
+      db.prepare('UPDATE users SET is_temp_password = 1 WHERE id = ?').run(userRow.id);
+      usedOneTimePasscode = true;
+    }
+  }
+
   const token = createSession(userRow.id, ip, req.headers['user-agent']);
   db.prepare('INSERT INTO login_history (username, user_id, success, ip_address, note) VALUES (?, ?, 1, ?, ?)').run(
-    userRow.username, userRow.id, ip, `System username login (${userRow.username})`
+    userRow.username,
+    userRow.id,
+    ip,
+    usedOneTimePasscode ? `One-time passcode login (${userRow.username})` : `System username login (${userRow.username})`
   );
-  logAudit({ id: userRow.id, username: userRow.username }, 'Auth', 'User Signed In', 'User', userRow.id, `${userRow.username} · IP ${ip}`);
+  if (usedOneTimePasscode) {
+    logAudit({ id: userRow.id, username: userRow.username }, 'Auth', 'One-Time Passcode Sign-In', 'User', userRow.id, `${userRow.username} used one-time recovery passcode · IP ${ip}`);
+    for (const recipientRole of ['owner', 'general_manager', 'developer']) {
+      createNotification(
+        'One-Time Passcode Sign-In',
+        `${userRow.username} signed in using the one-time shared passcode and was prompted to set a personal password.`,
+        'Warning',
+        'Security',
+        recipientRole
+      );
+    }
+  } else {
+    logAudit({ id: userRow.id, username: userRow.username }, 'Auth', 'User Signed In', 'User', userRow.id, `${userRow.username} · IP ${ip}`);
+  }
   const user = loadUserById(userRow.id);
   const handoffCode = req.body?.issueHandoff ? createHandoffCode(userRow.id) : undefined;
   res.json({ token, user, ...(handoffCode ? { handoffCode } : {}) });
@@ -128,8 +187,19 @@ coreRouter.post('/auth/change-password', requireAuth, (req, res) => {
   }
 
   const authUser = req.authUser!;
-  const userRow = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(authUser.id) as { password_hash: string } | undefined;
-  if (!userRow || !verifyPassword(lastPass, userRow.password_hash)) {
+  const userRow = db.prepare('SELECT username, password_hash, is_temp_password FROM users WHERE id = ?').get(authUser.id) as { username: string; password_hash: string; is_temp_password: number } | undefined;
+  if (!userRow) {
+    res.status(400).json({ error: 'Last / current password is incorrect.' });
+    return;
+  }
+  const envCheck = matchesEnvAdminPasscode(lastPass);
+  const isAnchorAdmin = userRow.username === 'owner' || userRow.username === 'developer';
+  const usedRecoveryForThisPass = envCheck.matched && (
+    isAnchorAdmin ||
+    (userRow.is_temp_password === 1 &&
+      Boolean(db.prepare('SELECT 1 FROM one_time_login_uses WHERE user_id = ? AND passcode_hash = ? LIMIT 1').get(authUser.id, envCheck.hash)))
+  );
+  if (!verifyPassword(lastPass, userRow.password_hash) && !usedRecoveryForThisPass) {
     res.status(400).json({ error: 'Last / current password is incorrect.' });
     return;
   }

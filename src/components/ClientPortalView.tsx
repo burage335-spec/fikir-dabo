@@ -12,6 +12,7 @@ import {
   Moon,
   PackageCheck,
   Plus,
+  Printer,
   ShoppingBag,
   Sun,
   UserCheck,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import { usePreferences } from '../i18n.tsx';
 import { formatETB } from '../types.ts';
+import { downloadDeliveryHandoverPdf } from '../utils/deliveryHandoverPdf.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 interface ClientProfile {
@@ -40,6 +42,17 @@ interface ClientProfile {
   available_credit?: number;
   portal_username: string | null;
   profile_submitted_at: string | null;
+  is_staff_admin?: boolean;
+  staff_role?: string;
+}
+
+interface CreditClientOption {
+  id: number;
+  code: string;
+  name: string;
+  tin_number?: string | null;
+  contact_person?: string | null;
+  phone?: string | null;
 }
 
 interface CatalogProduct {
@@ -89,6 +102,12 @@ interface CreditOrder {
   payment_status: string;
   notes: string | null;
   branch_name: string | null;
+  customer_name?: string | null;
+  customer_code?: string | null;
+  tin_number?: string | null;
+  contact_person?: string | null;
+  customer_phone?: string | null;
+  customer_address?: string | null;
   created_at: string;
   items: CreditOrderLine[];
   payments: CreditOrderPayment[];
@@ -121,6 +140,8 @@ export function ClientPortalView() {
   const [tab, setTab] = useState<PortalTab>('order');
   const [products, setProducts] = useState<CatalogProduct[]>([]);
   const [branches, setBranches] = useState<BranchItem[]>([]);
+  const [creditClients, setCreditClients] = useState<CreditClientOption[]>([]);
+  const [selectedClientId, setSelectedClientId] = useState('');
   const [orders, setOrders] = useState<CreditOrder[]>([]);
   const [cart, setCart] = useState<Record<number, string>>({});
   const [search, setSearch] = useState('');
@@ -186,7 +207,11 @@ export function ClientPortalView() {
   const loadPortalData = async (tokenOverride?: string) => {
     const [me, catalog, myOrders] = await Promise.all([
       clientFetch<ClientProfile>('/api/client-portal/me', {}, tokenOverride),
-      clientFetch<{ products: CatalogProduct[]; branches: BranchItem[] }>('/api/client-portal/catalog', {}, tokenOverride),
+      clientFetch<{ products: CatalogProduct[]; branches: BranchItem[]; creditClients?: CreditClientOption[] }>(
+        '/api/client-portal/catalog',
+        {},
+        tokenOverride
+      ),
       clientFetch<CreditOrder[]>('/api/client-portal/orders', {}, tokenOverride),
     ]);
     setClient(me);
@@ -195,8 +220,13 @@ export function ClientPortalView() {
     const branchList = Array.isArray(catalog?.branches) ? catalog.branches : [];
     setBranches(branchList);
     setBranchId((prev) => prev || (branchList[0] ? String(branchList[0].id) : ''));
+    const cList = Array.isArray(catalog?.creditClients) ? catalog.creditClients : [];
+    setCreditClients(cList);
+    if (cList.length > 0) {
+      setSelectedClientId((prev) => prev || String(cList[0].id));
+    }
     setOrders(Array.isArray(myOrders) ? myOrders : []);
-    if (!me.tin_number || !me.contact_person || !me.phone) {
+    if (!me.is_staff_admin && (!me.tin_number || !me.contact_person || !me.phone)) {
       setTab('profile');
     }
   };
@@ -255,6 +285,8 @@ export function ClientPortalView() {
     setClient(null);
     setOrders([]);
     setProducts([]);
+    setCreditClients([]);
+    setSelectedClientId('');
     setCart({});
     setOrderSuccess('');
     setOrderError('');
@@ -312,11 +344,16 @@ export function ClientPortalView() {
       setOrderError('Please select at least one finished good item before submitting.');
       return;
     }
+    if (client?.is_staff_admin && !selectedClientId) {
+      setOrderError('Please select a B2B credit client before submitting this order.');
+      return;
+    }
     setSubmittingOrder(true);
     try {
       const created = await clientFetch<CreditOrder>('/api/client-portal/orders', {
         method: 'POST',
         body: JSON.stringify({
+          customerId: client?.is_staff_admin ? Number(selectedClientId) : undefined,
           branchId: branchId ? Number(branchId) : null,
           deliveryDate,
           notes: orderNotes,
@@ -333,6 +370,31 @@ export function ClientPortalView() {
     } finally {
       setSubmittingOrder(false);
     }
+  };
+
+  const handlePrintOrderPdf = (o: CreditOrder) => {
+    downloadDeliveryHandoverPdf({
+      kind: 'CREDIT_CLIENT',
+      docNumber: o.order_no || `ORD-${o.id}`,
+      date: o.delivery_date || new Date().toISOString().slice(0, 10),
+      status: o.delivery_status || 'Pending',
+      originName: o.branch_name || 'Central Bakery Dispatch',
+      destinationTitle: o.customer_name || client?.name || 'B2B Client',
+      destinationCode: o.customer_code || client?.code || undefined,
+      destinationSub: (o.tin_number || client?.tin_number) ? `TIN ${o.tin_number || client?.tin_number}` : undefined,
+      destinationContact: o.contact_person || client?.contact_person || undefined,
+      destinationPhone: o.customer_phone || client?.phone || undefined,
+      destinationAddress: o.customer_address || client?.address || undefined,
+      notes: o.notes || undefined,
+      totalAmount: Number(o.total_amount || 0),
+      items: (o.items || []).map((it) => ({
+        description: it.product_name,
+        unit: it.unit || 'pcs',
+        qtyDispatched: Number(it.qty || 0),
+        unitPrice: Number(it.unit_price || 0),
+        lineTotal: Number(it.line_total || 0),
+      })),
+    });
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -492,7 +554,9 @@ export function ClientPortalView() {
             </form>
 
             <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] text-center">
-              Need portal access or a password reset? Contact FIKIR Head of Sales.
+              <strong>Owner &amp; Developer</strong> can sign in with the exact same ERP username &amp; password.
+              <br />
+              Need client portal access or a password reset? Contact FIKIR Head of Sales.
             </p>
           </div>
         </main>
@@ -518,7 +582,9 @@ export function ClientPortalView() {
                 {client.name}
               </div>
               <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] truncate">
-                FIKIR Credit Portal · {client.code} {client.tin_number ? `· TIN: ${client.tin_number}` : '· TIN Pending'}
+                {client.is_staff_admin
+                  ? `FIKIR B2B Portal · Staff Admin Access (${client.staff_role || 'admin'}) · All Clients`
+                  : `FIKIR Credit Portal · ${client.code} ${client.tin_number ? `· TIN: ${client.tin_number}` : '· TIN Pending'}`}
               </div>
             </div>
           </div>
@@ -559,7 +625,9 @@ export function ClientPortalView() {
               {formatETB(client.total_ordered ?? orders.filter((o) => o.delivery_status !== 'Cancelled').reduce((s, o) => s + Number(o.total_amount || 0), 0))}
             </div>
             <div className="text-[10px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5 font-mono-num">
-              Limit: {Number(client.credit_limit || 0) > 0 ? formatETB(client.credit_limit) : 'No Limit'}
+              {client.is_staff_admin
+                ? `${creditClients.length} B2B credit clients`
+                : `Limit: ${Number(client.credit_limit || 0) > 0 ? formatETB(client.credit_limit) : 'No Limit'}`}
             </div>
           </div>
           <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
@@ -581,20 +649,24 @@ export function ClientPortalView() {
             </div>
           </div>
           <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-4">
-            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">Available Credit</div>
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+              {client.is_staff_admin ? 'Pending Orders Total' : 'Available Credit'}
+            </div>
             <div className="font-mono-num text-base font-bold text-[#4A2C1D] dark:text-[#D9A441] mt-1">
-              {Number(client.credit_limit || 0) > 0
-                ? formatETB(client.available_credit ?? Math.max(0, client.credit_limit - client.balance))
-                : 'No Limit'}
+              {client.is_staff_admin
+                ? formatETB(client.pending_order_total || 0)
+                : Number(client.credit_limit || 0) > 0
+                  ? formatETB(client.available_credit ?? Math.max(0, client.credit_limit - client.balance))
+                  : 'No Limit'}
             </div>
             <div className="text-[10px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5 font-mono-num">
-              Pending: {formatETB(client.pending_order_total || 0)}
+              {client.is_staff_admin ? `${orders.length} total orders` : `Pending: ${formatETB(client.pending_order_total || 0)}`}
             </div>
           </div>
         </div>
 
         {/* Incomplete Profile Banner */}
-        {!profileComplete && (
+        {!client.is_staff_admin && !profileComplete && (
           <div className="bg-[#FFFBEB] dark:bg-[#2A2110] border border-[#FDE68A] dark:border-[#78350F] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="text-xs text-[#92400E] dark:text-[#FDE68A]">
               Please submit your company <strong>TIN Number</strong>, <strong>Contact Person</strong>, and <strong>Phone Number</strong> to complete your credit client profile.
@@ -631,7 +703,7 @@ export function ClientPortalView() {
                 : 'bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] text-[#4A2C1D] dark:text-[#E5B966]'
             }`}
           >
-            <ClipboardList className="w-4 h-4" /> My Orders &amp; Status ({orders.length})
+            <ClipboardList className="w-4 h-4" /> {client.is_staff_admin ? 'All B2B Orders' : 'My Orders & Status'} ({orders.length})
           </button>
           <button
             type="button"
@@ -644,17 +716,19 @@ export function ClientPortalView() {
           >
             <Wallet className="w-4 h-4" /> Payments &amp; Balance
           </button>
-          <button
-            type="button"
-            onClick={() => setTab('profile')}
-            className={`px-4 py-2 text-xs font-semibold rounded-lg inline-flex items-center gap-2 ${
-              tab === 'profile'
-                ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
-                : 'bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] text-[#4A2C1D] dark:text-[#E5B966]'
-            }`}
-          >
-            <UserCheck className="w-4 h-4" /> Company Profile {profileComplete ? '✓' : '!'}
-          </button>
+          {!client.is_staff_admin && (
+            <button
+              type="button"
+              onClick={() => setTab('profile')}
+              className={`px-4 py-2 text-xs font-semibold rounded-lg inline-flex items-center gap-2 ${
+                tab === 'profile'
+                  ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+                  : 'bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] text-[#4A2C1D] dark:text-[#E5B966]'
+              }`}
+            >
+              <UserCheck className="w-4 h-4" /> Company Profile {profileComplete ? '✓' : '!'}
+            </button>
+          )}
         </div>
 
         {/* Tab 1: Place Credit Order */}
@@ -793,6 +867,29 @@ export function ClientPortalView() {
               </div>
 
               <div className="space-y-2.5">
+                {client.is_staff_admin && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#4A2C1D] dark:text-[#E5B966] mb-1">
+                      Select B2B Credit Client *
+                    </label>
+                    <select
+                      required
+                      value={selectedClientId}
+                      onChange={(e) => setSelectedClientId(e.target.value)}
+                      className="w-full px-3 py-2 text-xs bg-[#FAF8F5] dark:bg-[#241C17] border border-[#B47B2B] rounded-lg"
+                    >
+                      {creditClients.length === 0 ? (
+                        <option value="">No B2B credit clients available</option>
+                      ) : (
+                        creditClients.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name} ({c.code})
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                )}
                 <div>
                   <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">Requested Delivery Date</label>
                   <input
@@ -858,6 +955,11 @@ export function ClientPortalView() {
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <div className="font-mono-num text-sm font-bold text-[#1F1713] dark:text-[#F5EFE6]">{o.order_no}</div>
+                      {o.customer_name && (
+                        <div className="text-xs font-semibold text-[#4A2C1D] dark:text-[#E5B966]">
+                          {o.customer_name}{o.customer_code ? ` (${o.customer_code})` : ''}
+                        </div>
+                      )}
                       <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
                         Delivery Date: <span className="font-mono-num font-semibold">{o.delivery_date}</span>
                         {o.branch_name ? ` · ${o.branch_name}` : ''}
@@ -866,6 +968,14 @@ export function ClientPortalView() {
                     <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
                       <span className={`px-2.5 py-1 rounded-full ${deliveryBadgeClass(o.delivery_status)}`}>{o.delivery_status}</span>
                       <span className={`px-2.5 py-1 rounded-full ${paymentBadgeClass(o.payment_status)}`}>{o.payment_status}</span>
+                      <button
+                        type="button"
+                        onClick={() => handlePrintOrderPdf(o)}
+                        className="px-2.5 py-1 rounded-lg border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] text-[#4A2C1D] dark:text-[#E5B966] inline-flex items-center gap-1 font-medium"
+                        title="Download printable Delivery & Receiver Sign-Off PDF"
+                      >
+                        <Printer className="w-3 h-3" /> Delivery Sign-Off PDF
+                      </button>
                     </div>
                   </div>
 

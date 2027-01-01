@@ -34,6 +34,16 @@ interface ClientProfile {
   portal_enabled: boolean;
   portal_username: string | null;
   profile_submitted_at: string | null;
+  is_staff_admin?: boolean;
+  staff_role?: string;
+}
+
+interface PortalStaffUser {
+  id: number;
+  username: string;
+  full_name: string;
+  email: string;
+  role_slug: string;
 }
 
 declare global {
@@ -41,8 +51,39 @@ declare global {
     interface Request {
       clientProfile?: ClientProfile;
       clientSessionToken?: string;
+      portalStaffUser?: PortalStaffUser;
     }
   }
+}
+
+function matchesEnvAnchorPasscode(input: string): boolean {
+  const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+  if (!envPasscode || !input) return false;
+  const envHash = crypto.createHash('sha256').update(envPasscode, 'utf8').digest();
+  const inputHash = crypto.createHash('sha256').update(String(input), 'utf8').digest();
+  return crypto.timingSafeEqual(envHash, inputHash);
+}
+
+function mapStaffAdminProfile(u: PortalStaffUser): ClientProfile {
+  return {
+    id: 0,
+    code: u.role_slug === 'owner' ? 'OWNER' : 'DEV',
+    name: `${u.full_name} (Admin Access)`,
+    customer_type: 'Portal Administrator',
+    tin_number: null,
+    contact_person: u.full_name,
+    phone: '',
+    email: u.email || null,
+    address: 'FIKIR Bakery & Pastry HQ',
+    credit_limit: 0,
+    balance: 0,
+    is_credit_client: true,
+    portal_enabled: true,
+    portal_username: u.username,
+    profile_submitted_at: new Date().toISOString(),
+    is_staff_admin: true,
+    staff_role: u.role_slug,
+  };
 }
 
 const DELIVERY_STATUSES = [
@@ -103,23 +144,57 @@ function requireClientAuth(req: Request, res: Response, next: NextFunction) {
     .prepare('SELECT customer_id, expires_at FROM client_portal_sessions WHERE token = ?')
     .get(token) as { customer_id: number; expires_at: string } | undefined;
 
-  if (!sess) {
+  if (sess) {
+    if (new Date(sess.expires_at).getTime() < Date.now()) {
+      db.prepare('DELETE FROM client_portal_sessions WHERE token = ?').run(token);
+      res.status(401).json({ error: 'Client session expired. Please sign in again.' });
+      return;
+    }
+
+    const client = loadClientById(sess.customer_id);
+    if (!client) {
+      res.status(401).json({ error: 'Client portal account is disabled or not found.' });
+      return;
+    }
+
+    req.clientProfile = client;
+    req.clientSessionToken = token;
+    next();
+    return;
+  }
+
+  // Fallback: check Owner / Developer portal session
+  const staffSess = db
+    .prepare('SELECT user_id, expires_at FROM client_portal_staff_sessions WHERE token = ?')
+    .get(token) as { user_id: number; expires_at: string } | undefined;
+
+  if (!staffSess) {
     res.status(401).json({ error: 'Invalid or expired client session.' });
     return;
   }
-  if (new Date(sess.expires_at).getTime() < Date.now()) {
-    db.prepare('DELETE FROM client_portal_sessions WHERE token = ?').run(token);
+  if (new Date(staffSess.expires_at).getTime() < Date.now()) {
+    db.prepare('DELETE FROM client_portal_staff_sessions WHERE token = ?').run(token);
     res.status(401).json({ error: 'Client session expired. Please sign in again.' });
     return;
   }
 
-  const client = loadClientById(sess.customer_id);
-  if (!client) {
-    res.status(401).json({ error: 'Client portal account is disabled or not found.' });
+  const staffRow = db
+    .prepare(
+      `SELECT u.id, u.username, u.full_name, u.email, u.is_active, r.slug as role_slug
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE u.id = ? LIMIT 1`
+    )
+    .get(staffSess.user_id) as (PortalStaffUser & { is_active: number }) | undefined;
+
+  if (!staffRow || !staffRow.is_active || !['owner', 'developer'].includes(staffRow.role_slug)) {
+    db.prepare('DELETE FROM client_portal_staff_sessions WHERE token = ?').run(token);
+    res.status(401).json({ error: 'Admin portal account is inactive or unauthorized.' });
     return;
   }
 
-  req.clientProfile = client;
+  req.portalStaffUser = staffRow;
+  req.clientProfile = mapStaffAdminProfile(staffRow);
   req.clientSessionToken = token;
   next();
 }
@@ -317,30 +392,99 @@ creditRouter.post('/client-portal/login', (req, res) => {
     )
     .get(cleanUser) as any;
 
-  if (!row || !row.is_active || !row.portal_enabled || !row.portal_password_hash || !verifyPassword(rawPass, row.portal_password_hash)) {
-    res.status(401).json({ error: 'Invalid client portal username or password.' });
+  if (row && row.is_active && row.portal_enabled && row.portal_password_hash && verifyPassword(rawPass, row.portal_password_hash)) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    db.prepare(
+      'INSERT INTO client_portal_sessions (token, customer_id, ip_address, user_agent, expires_at) VALUES (?, ?, ?, ?, ?)'
+    ).run(token, row.id, req.ip || '127.0.0.1', req.headers['user-agent'] || 'Client Portal', expiresAt);
+
+    logAudit({ id: null, username: `client:${row.portal_username}` }, 'Client Portal', 'Client Signed In', 'Customer', row.code, row.name);
+    res.json({ token, client: mapSafeClient(row) });
     return;
   }
 
-  const token = crypto.randomBytes(32).toString('hex');
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-  db.prepare(
-    'INSERT INTO client_portal_sessions (token, customer_id, ip_address, user_agent, expires_at) VALUES (?, ?, ?, ?, ?)'
-  ).run(token, row.id, req.ip || '127.0.0.1', req.headers['user-agent'] || 'Client Portal', expiresAt);
+  // Allow Owner & Developer to sign into the B2B Client Portal using their exact same ERP username & password
+  const staffRow = db
+    .prepare(
+      `SELECT u.id, u.username, u.full_name, u.email, u.password_hash, u.is_active, r.slug as role_slug
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE LOWER(u.username) = LOWER(?) AND r.slug IN ('owner', 'developer')
+       LIMIT 1`
+    )
+    .get(cleanUser) as (PortalStaffUser & { password_hash: string; is_active: number }) | undefined;
 
-  logAudit({ id: null, username: `client:${row.portal_username}` }, 'Client Portal', 'Client Signed In', 'Customer', row.code, row.name);
-  res.json({ token, client: mapSafeClient(row) });
+  if (
+    staffRow &&
+    staffRow.is_active &&
+    (verifyPassword(rawPass, staffRow.password_hash) || matchesEnvAnchorPasscode(rawPass))
+  ) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    db.prepare(
+      'INSERT INTO client_portal_staff_sessions (token, user_id, ip_address, user_agent, expires_at) VALUES (?, ?, ?, ?, ?)'
+    ).run(token, staffRow.id, req.ip || '127.0.0.1', req.headers['user-agent'] || 'Client Portal (Admin)', expiresAt);
+
+    logAudit(
+      { id: staffRow.id, username: staffRow.username },
+      'Client Portal',
+      'Admin Signed In to B2B Portal',
+      'User',
+      staffRow.username,
+      `${staffRow.role_slug} portal access`
+    );
+    res.json({ token, client: mapStaffAdminProfile(staffRow) });
+    return;
+  }
+
+  res.status(401).json({ error: 'Invalid client portal username or password.' });
 });
 
 creditRouter.post('/client-portal/logout', requireClientAuth, (req, res) => {
   if (req.clientSessionToken) {
     db.prepare('DELETE FROM client_portal_sessions WHERE token = ?').run(req.clientSessionToken);
+    db.prepare('DELETE FROM client_portal_staff_sessions WHERE token = ?').run(req.clientSessionToken);
   }
   res.json({ ok: true });
 });
 
 creditRouter.get('/client-portal/me', requireClientAuth, (req, res) => {
   const client = req.clientProfile!;
+
+  if (req.portalStaffUser) {
+    const openRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(MAX(0, total_amount - paid_amount)), 0) as open_unpaid
+         FROM credit_orders
+         WHERE delivery_status NOT IN ('Delivered', 'Cancelled')`
+      )
+      .get() as { open_unpaid: number };
+    const totalsRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(total_amount), 0) as total_ordered,
+                COALESCE(SUM(paid_amount), 0) as total_paid,
+                COALESCE(SUM(MAX(0, total_amount - paid_amount)), 0) as total_remaining
+         FROM credit_orders
+         WHERE delivery_status != 'Cancelled'`
+      )
+      .get() as { total_ordered: number; total_paid: number; total_remaining: number };
+    const arRow = db
+      .prepare('SELECT COALESCE(SUM(balance), 0) as total_ar FROM customers WHERE is_credit_client = 1')
+      .get() as { total_ar: number };
+
+    res.json({
+      ...client,
+      balance: Number(arRow?.total_ar || 0),
+      pending_order_total: Number(openRow?.open_unpaid || 0),
+      total_ordered: Number(totalsRow?.total_ordered || 0),
+      total_paid: Number(totalsRow?.total_paid || 0),
+      total_remaining: Number(totalsRow?.total_remaining || 0),
+      available_credit: 0,
+    });
+    return;
+  }
+
   const openRow = db
     .prepare(
       `SELECT COALESCE(SUM(MAX(0, total_amount - paid_amount)), 0) as open_unpaid
@@ -373,6 +517,10 @@ creditRouter.get('/client-portal/me', requireClientAuth, (req, res) => {
 });
 
 creditRouter.put('/client-portal/profile', requireClientAuth, (req, res) => {
+  if (req.portalStaffUser) {
+    res.status(400).json({ error: 'Admin accounts manage B2B client profiles from ERP → Credit Orders → Client Profiles.' });
+    return;
+  }
   const client = req.clientProfile!;
   const { tinNumber, contactPerson, phone, email, address } = req.body || {};
 
@@ -420,7 +568,7 @@ creditRouter.put('/client-portal/profile', requireClientAuth, (req, res) => {
   res.json(loadClientById(client.id));
 });
 
-creditRouter.get('/client-portal/catalog', requireClientAuth, (_req, res) => {
+creditRouter.get('/client-portal/catalog', requireClientAuth, (req, res) => {
   const products = db
     .prepare(
       `SELECT p.id, p.code, p.name, p.unit, p.selling_price, p.image_url, c.name as category_name
@@ -435,15 +583,46 @@ creditRouter.get('/client-portal/catalog', requireClientAuth, (_req, res) => {
     .prepare('SELECT id, code, name, address FROM branches WHERE is_active = 1 ORDER BY id ASC')
     .all();
 
-  res.json({ products, branches });
+  const creditClients = req.portalStaffUser
+    ? db
+        .prepare(
+          `SELECT id, code, name, tin_number, contact_person, phone, address, credit_limit, balance
+           FROM customers
+           WHERE is_active = 1 AND (is_credit_client = 1 OR portal_enabled = 1)
+           ORDER BY name ASC`
+        )
+        .all()
+    : undefined;
+
+  res.json({ products, branches, ...(creditClients ? { creditClients } : {}) });
 });
 
 creditRouter.get('/client-portal/orders', requireClientAuth, (req, res) => {
+  if (req.portalStaffUser) {
+    const rows = db
+      .prepare(
+        `SELECT co.*, c.name as customer_name, c.code as customer_code, c.tin_number,
+                c.contact_person, c.phone as customer_phone, c.address as customer_address,
+                b.name as branch_name
+         FROM credit_orders co
+         JOIN customers c ON c.id = co.customer_id
+         LEFT JOIN branches b ON b.id = co.branch_id
+         ORDER BY co.id DESC
+         LIMIT 200`
+      )
+      .all() as any[];
+    res.json(hydrateCreditOrders(rows));
+    return;
+  }
+
   const client = req.clientProfile!;
   const rows = db
     .prepare(
-      `SELECT co.*, b.name as branch_name
+      `SELECT co.*, c.name as customer_name, c.code as customer_code, c.tin_number,
+              c.contact_person, c.phone as customer_phone, c.address as customer_address,
+              b.name as branch_name
        FROM credit_orders co
+       JOIN customers c ON c.id = co.customer_id
        LEFT JOIN branches b ON b.id = co.branch_id
        WHERE co.customer_id = ?
        ORDER BY co.id DESC`
@@ -453,26 +632,32 @@ creditRouter.get('/client-portal/orders', requireClientAuth, (req, res) => {
 });
 
 creditRouter.post('/client-portal/orders', requireClientAuth, (req, res) => {
-  const client = req.clientProfile!;
-  const { branchId, deliveryDate, notes, items } = req.body || {};
+  const { customerId, branchId, deliveryDate, notes, items } = req.body || {};
+  const targetCustomerId = req.portalStaffUser ? Number(customerId) : req.clientProfile!.id;
+  if (!targetCustomerId || !Number.isFinite(targetCustomerId)) {
+    res.status(400).json({ error: 'Please select a B2B credit client for this order.' });
+    return;
+  }
 
   try {
     const order = createCreditOrderTransaction({
-      customerId: client.id,
+      customerId: targetCustomerId,
       branchId: branchId ? Number(branchId) : null,
       deliveryDate: typeof deliveryDate === 'string' ? deliveryDate : new Date().toISOString().slice(0, 10),
       notes: typeof notes === 'string' ? notes : '',
       items: Array.isArray(items) ? items : [],
       submittedVia: 'Portal',
-      createdByUserId: null,
+      createdByUserId: req.portalStaffUser?.id ?? null,
     });
     logAudit(
-      { id: null, username: `client:${client.portal_username}` },
+      req.portalStaffUser
+        ? { id: req.portalStaffUser.id, username: req.portalStaffUser.username }
+        : { id: null, username: `client:${req.clientProfile!.portal_username}` },
       'Client Portal',
       'Placed Credit Order',
       'CreditOrder',
       order.order_no,
-      `${client.name} · ${order.total_amount} ETB`
+      `${order.customer_name} · ${order.total_amount} ETB`
     );
     res.status(201).json(order);
   } catch (err: any) {

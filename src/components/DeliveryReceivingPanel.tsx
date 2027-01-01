@@ -7,6 +7,7 @@ import {
   History,
   PackageCheck,
   Plus,
+  Printer,
   RefreshCw,
   Search,
   Store,
@@ -16,6 +17,7 @@ import {
 import { apiFetch } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import { formatETB, type AuthUser } from '../types.ts';
+import { downloadDeliveryHandoverPdf } from '../utils/deliveryHandoverPdf.ts';
 
 interface DeliveryReceivingPanelProps {
   user: AuthUser;
@@ -196,6 +198,97 @@ export function DeliveryReceivingPanel({
     } catch (e: any) {
       setError(e?.message || 'Failed to load audit log.');
     }
+  };
+
+  const printDispatchPdf = (r: any) => {
+    const isPos = r.target_type === 'POS';
+    downloadDeliveryHandoverPdf({
+      kind: isPos ? 'POS' : 'CREDIT_CLIENT',
+      docNumber: r.dispatch_no || (isPos ? 'POS-DSP' : 'B2B-DSP'),
+      date: r.dispatch_date || new Date().toISOString().slice(0, 10),
+      status: r.status || 'Pending',
+      destinationTitle: isPos ? r.branch_name || 'POS Branch' : r.customer_name || 'B2B Client',
+      destinationCode: isPos ? r.branch_code : r.customer_code,
+      destinationSub: !isPos && r.tin_number ? `TIN ${r.tin_number}` : undefined,
+      destinationContact: r.contact_person || undefined,
+      destinationPhone: r.customer_phone || r.branch_phone || undefined,
+      destinationAddress: r.customer_address || r.branch_address || undefined,
+      driverName: r.driver_name || undefined,
+      vehicleNo: r.vehicle_no || undefined,
+      dispatchedByName: r.dispatched_by_name || undefined,
+      dispatchedAt: r.dispatched_at || undefined,
+      receivedByName: r.received_by_name || undefined,
+      receivedAt: r.received_at || undefined,
+      notes: r.notes || undefined,
+      totalQty: Number(r.total_qty || 0) || undefined,
+      totalAmount: Number(r.total_amount || 0) || undefined,
+      items: r.item_summary
+        ? [
+            {
+              description: r.item_summary,
+              unit: 'lot',
+              qtyDispatched: Number(r.total_qty || 0) || '',
+              qtyReceived: r.status === 'Received' ? Number(r.total_qty || 0) : '',
+              lineTotal: Number(r.total_amount || 0) || undefined,
+            },
+          ]
+        : [],
+    });
+  };
+
+  const printBlankStationPdf = (st: any) => {
+    if (st.latest) {
+      printDispatchPdf({
+        ...st.latest,
+        target_type: 'POS',
+        branch_name: st.name,
+        branch_code: st.code,
+        branch_phone: st.phone,
+        branch_address: st.address,
+      });
+      return;
+    }
+    downloadDeliveryHandoverPdf({
+      kind: 'POS',
+      docNumber: `DSP-${st.code}`,
+      date: new Date().toISOString().slice(0, 10),
+      status: 'Blank Sign-Off Sheet',
+      destinationTitle: st.name,
+      destinationCode: st.code,
+      destinationContact: st.manager_name || undefined,
+      destinationPhone: st.phone || undefined,
+      destinationAddress: st.address || undefined,
+      items: [],
+    });
+  };
+
+  const printBlankClientPdf = (cl: any) => {
+    if (cl.latest) {
+      printDispatchPdf({
+        ...cl.latest,
+        target_type: 'CREDIT_CLIENT',
+        customer_name: cl.name,
+        customer_code: cl.code,
+        tin_number: cl.tin_number,
+        contact_person: cl.contact_person,
+        customer_phone: cl.phone,
+        customer_address: cl.address,
+      });
+      return;
+    }
+    downloadDeliveryHandoverPdf({
+      kind: 'CREDIT_CLIENT',
+      docNumber: `B2B-${cl.code}`,
+      date: new Date().toISOString().slice(0, 10),
+      status: 'Blank Sign-Off Sheet',
+      destinationTitle: cl.name,
+      destinationCode: cl.code,
+      destinationSub: cl.tin_number ? `TIN ${cl.tin_number}` : undefined,
+      destinationContact: cl.contact_person || undefined,
+      destinationPhone: cl.phone || undefined,
+      destinationAddress: cl.address || undefined,
+      items: [],
+    });
   };
 
   const visibleStations = useMemo(() => {
@@ -443,6 +536,14 @@ export function DeliveryReceivingPanel({
                       {t('Confirm Received')}
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => printBlankStationPdf(st)}
+                    className="px-2.5 py-1.5 text-[11px] font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1 text-[#4A2C1D] dark:text-[#E5B966]"
+                    title={t('Download printable Delivery & Receiver Sign-Off PDF')}
+                  >
+                    <Printer className="w-3 h-3" /> {t('Sign-Off PDF')}
+                  </button>
                   {latest && (
                     <button
                       type="button"
@@ -559,6 +660,14 @@ export function DeliveryReceivingPanel({
                       {t('Confirm Received')}
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => printBlankClientPdf(cl)}
+                    className="px-2.5 py-1.5 text-[11px] font-medium border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1 text-[#4A2C1D] dark:text-[#E5B966]"
+                    title={t('Download printable Delivery & Receiver Sign-Off PDF')}
+                  >
+                    <Printer className="w-3 h-3" /> {t('Sign-Off PDF')}
+                  </button>
                   {latest && (
                     <button
                       type="button"
@@ -654,6 +763,14 @@ export function DeliveryReceivingPanel({
                             Flag
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => printDispatchPdf(r)}
+                          className="p-1 border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded text-[#4A2C1D] dark:text-[#E5B966]"
+                          title={t('Print Delivery & Receiver Sign-Off PDF')}
+                        >
+                          <Printer className="w-3 h-3" />
+                        </button>
                         <button type="button" onClick={() => openAuditHistory(r)} className="p-1 border border-[#E8E2D9] dark:border-[#332720] rounded" title="Audit trail">
                           <History className="w-3 h-3" />
                         </button>

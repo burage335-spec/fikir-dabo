@@ -7,6 +7,7 @@ import { extractShopInfo, type ShopHeaderInfo } from '../utils/orderPdf.ts';
 import type { PrintableReportConfig } from '../utils/reportPdf.ts';
 import { ReportPrintModal } from './ReportPrintModal.tsx';
 import { MaintenanceAndInsuranceSection } from './MaintenanceAndInsuranceSection.tsx';
+import { StaffMealSection } from './StaffMealSection.tsx';
 
 const PERMANENT_EXPENSE_CATEGORIES = [
   'Staff Meal',
@@ -48,7 +49,7 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
   const [printReport, setPrintReport] = useState<PrintableReportConfig | null>(null);
   const [error, setError] = useState('');
   const [okMsg, setOkMsg] = useState('');
-  const [expenseTab, setExpenseTab] = useState<'operating' | 'maintenance' | 'insurance'>('operating');
+  const [expenseTab, setExpenseTab] = useState<'operating' | 'staff_meal' | 'maintenance' | 'insurance'>('operating');
   const [accountingTab, setAccountingTab] = useState<'coa' | 'journal' | 'manual_je' | 'trial_balance' | 'pl' | 'bs' | 'cf' | 'payroll_exp'>('coa');
   const [statementTab, setStatementTab] = useState<'pl' | 'bs' | 'cf' | 'trial_balance' | 'payroll_exp'>('pl');
 
@@ -61,7 +62,7 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
     paymentAccountCode: '1000',
     expenseDate: new Date().toISOString().slice(0, 10),
   });
-  const [expTypeFilter, setExpTypeFilter] = useState<'All' | 'Permanent' | 'One-Off' | 'Maintenance' | 'Insurance'>('All');
+  const [expTypeFilter, setExpTypeFilter] = useState<'All' | 'Permanent' | 'One-Off' | 'Staff Meal' | 'Maintenance' | 'Insurance'>('All');
   const [permTableFilter, setPermTableFilter] = useState<'utilities' | 'all'>('utilities');
   const [postAmounts, setPostAmounts] = useState<Record<number, string>>({});
   const [rentDrafts, setRentDrafts] = useState<Record<number, { amount: string; paymentAccountCode: string }>>({});
@@ -1053,11 +1054,12 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
 
       {mode === 'expenses' && (
         <div className="space-y-5">
-          {/* 3-Tab Switcher for Operating/Permanent, Maintenance Log & Insurance Records */}
+          {/* 4-Tab Switcher for Operating/Permanent, Staff Meal Consumption, Maintenance Log & Insurance Records */}
           <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-2 no-print">
             {(
               [
                 { id: 'operating', label: 'Operating & Permanent Expenses' },
+                { id: 'staff_meal', label: 'Staff Meal Consumption' },
                 { id: 'maintenance', label: 'Maintenance Expense Log' },
                 { id: 'insurance', label: 'Insurance Expense Records' },
               ] as const
@@ -1077,7 +1079,14 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
             ))}
           </div>
 
-          {expenseTab === 'maintenance' ? (
+          {expenseTab === 'staff_meal' ? (
+            <StaffMealSection
+              user={user}
+              branches={branches}
+              onOpenPrintReport={setPrintReport}
+              onDataChanged={() => load().catch(() => {})}
+            />
+          ) : expenseTab === 'maintenance' ? (
             <MaintenanceAndInsuranceSection
               section="maintenance"
               user={user}
@@ -1454,7 +1463,7 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#E8E2D9] dark:border-[#332720] bg-[#FAF8F5] dark:bg-[#241C17]">
               <h3 className="text-xs font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Expense Ledger')} ({filteredExpenses.length})</h3>
               <div className="flex flex-wrap items-center gap-1.5">
-                {(['All', 'Permanent', 'One-Off', 'Maintenance', 'Insurance'] as const).map((typeOpt) => (
+                {(['All', 'Permanent', 'One-Off', 'Staff Meal', 'Maintenance', 'Insurance'] as const).map((typeOpt) => (
                   <button
                     key={typeOpt}
                     type="button"
@@ -1493,6 +1502,8 @@ export function AccountingAndReportsView({ mode, user }: { mode: 'accounting' | 
                           className={`px-2 py-0.5 text-[10px] font-medium rounded border ${
                             (ex.expense_type || 'One-Off') === 'Permanent'
                               ? 'bg-[#FEF3C7] dark:bg-[#3A280A] text-[#92400E] dark:text-[#FCD34D] border-[#FDE68A] dark:border-[#92400E]'
+                              : ex.expense_type === 'Staff Meal'
+                              ? 'bg-[#F5F3FF] dark:bg-[#251A38] text-[#6D28D9] dark:text-[#C4B5FD] border-[#DDD6FE] dark:border-[#5B21B6]'
                               : ex.expense_type === 'Maintenance'
                               ? 'bg-[#FFF7ED] dark:bg-[#341D0E] text-[#C2410C] dark:text-[#FDBA74] border-[#FED7AA] dark:border-[#9A3412]'
                               : ex.expense_type === 'Insurance'
