@@ -1286,6 +1286,56 @@ export function initDatabase() {
     }
   }
 
+  // Idempotent seed for Bonga Sells Point POS branch, paired retail store, and rent card
+  const bongaSpSeeded = (
+    db.prepare("SELECT value FROM system_settings WHERE key = 'pos_bonga_sells_point_v1'").get() as
+      | { value: string }
+      | undefined
+  )?.value === '1';
+  if (!bongaSpSeeded) {
+    db.exec('BEGIN');
+    try {
+      let spBranch = db
+        .prepare("SELECT id, name FROM branches WHERE UPPER(code) = 'POS-BONGA-SP' OR LOWER(name) = LOWER('Bonga Sells Point') LIMIT 1")
+        .get() as { id: number; name: string } | undefined;
+      let spBranchId = spBranch?.id;
+      if (!spBranchId) {
+        const r = db
+          .prepare(
+            "INSERT INTO branches (code, name, address, phone, manager_name, is_main, is_active) VALUES ('POS-BONGA-SP', 'Bonga Sells Point', 'Bonga, Ethiopia', '', '', 0, 1)"
+          )
+          .run();
+        spBranchId = Number(r.lastInsertRowid);
+      }
+
+      const existingSpWh = db
+        .prepare("SELECT id FROM warehouses WHERE UPPER(code) = 'WH-POS-BONGA-SP' OR (branch_id = ? AND type LIKE '%Retail%') LIMIT 1")
+        .get(spBranchId) as { id: number } | undefined;
+      if (!existingSpWh) {
+        db.prepare(
+          "INSERT INTO warehouses (branch_id, code, name, type, is_active) VALUES (?, 'WH-POS-BONGA-SP', 'Bonga Sells Point Store', 'Retail & Finished', 1)"
+        ).run(spBranchId);
+      }
+
+      const existingSpRent = db
+        .prepare("SELECT id FROM permanent_expenses WHERE branch_id = ? AND category = 'House / Shop Rent' LIMIT 1")
+        .get(spBranchId) as { id: number } | undefined;
+      if (!existingSpRent) {
+        db.prepare(
+          "INSERT INTO permanent_expenses (branch_id, category, title, default_amount, frequency, payment_account_code, due_day, notes, is_active) VALUES (?, 'House / Shop Rent', 'Bonga Sells Point — House & Shop Rent', 0, 'Monthly', '1010', 1, 'Monthly rent lease for Bonga Sells Point', 1)"
+        ).run(spBranchId);
+      }
+
+      db.prepare(
+        "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('pos_bonga_sells_point_v1', '1')"
+      ).run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
   db.prepare(`INSERT OR IGNORE INTO system_settings (key, value) VALUES
     ('company_phone', '+251 47 551 4210'),
     ('company_email', 'info@fikirbakery.com'),
@@ -2310,6 +2360,115 @@ export function initDatabase() {
     }
   }
 
+  // Idempotent migration: create Chef role for tarekegn.getachew (POS, Products, Inventory, Recipes & related ops)
+  // and grant full Owner access to abebe.asrade and wondimu.befkadu (without overwriting existing passwords).
+  const roleAccessUpdatesDone = db.prepare("SELECT value FROM system_settings WHERE key = 'role_access_updates_v1'").get() as { value: string } | undefined;
+  if (roleAccessUpdatesDone?.value !== '1') {
+    db.exec('BEGIN');
+    try {
+      const ownerRole = db.prepare("SELECT id FROM roles WHERE slug = 'owner' LIMIT 1").get() as { id: number } | undefined;
+
+      // Ensure dedicated Chef role exists
+      let chefRole = db.prepare("SELECT id FROM roles WHERE slug = 'chef' LIMIT 1").get() as { id: number } | undefined;
+      if (!chefRole) {
+        const res = db.prepare(`
+          INSERT INTO roles (slug, name, description, is_system)
+          VALUES (
+            'chef',
+            'Chef (Production, Inventory & POS)',
+            'Full access to POS, products, categories, images, barcodes, inventory, stock operations, recipes, production, planning, and related operational reports',
+            1
+          )
+        `).run();
+        chefRole = { id: Number(res.lastInsertRowid) };
+      }
+
+      // Grant POS, Products, Inventory, Recipes, Production, and related operational permissions to Chef role
+      const chefModules: Array<[string, number, number, number, number, number, number]> = [
+        ['dashboard', 1, 0, 0, 0, 0, 1],
+        ['pos', 1, 1, 1, 0, 0, 1],
+        ['sales', 1, 0, 0, 0, 0, 1],
+        ['credit_orders', 1, 0, 0, 0, 0, 1],
+        ['products', 1, 1, 1, 0, 0, 1],
+        ['categories', 1, 1, 1, 0, 0, 1],
+        ['product_images', 1, 1, 1, 0, 0, 1],
+        ['barcodes', 1, 1, 1, 0, 0, 1],
+        ['inventory', 1, 1, 1, 1, 0, 1],
+        ['warehouses', 1, 0, 0, 0, 0, 1],
+        ['stock_receiving', 1, 1, 1, 0, 0, 1],
+        ['stock_issuing', 1, 1, 1, 1, 0, 1],
+        ['stock_transfers', 1, 1, 1, 1, 0, 1],
+        ['stock_adjustments', 1, 1, 1, 0, 0, 1],
+        ['production', 1, 1, 1, 1, 0, 1],
+        ['recipes', 1, 1, 1, 1, 0, 1],
+        ['production_planning', 1, 1, 1, 1, 0, 1],
+        ['notifications', 1, 1, 1, 0, 0, 1],
+        ['business_reports', 1, 0, 0, 0, 0, 1],
+      ];
+      const chkChefPerm = db.prepare('SELECT id FROM role_permissions WHERE role_id = ? AND module = ?');
+      const insChefPerm = db.prepare(`
+        INSERT INTO role_permissions (role_id, module, can_view, can_create, can_edit, can_approve, can_delete, can_export)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const updChefPerm = db.prepare(`
+        UPDATE role_permissions
+        SET can_view = ?, can_create = ?, can_edit = ?, can_approve = ?, can_delete = ?, can_export = ?
+        WHERE id = ?
+      `);
+      for (const [mod, v, c, e, a, d, ex] of chefModules) {
+        const existing = chkChefPerm.get(chefRole.id, mod) as { id: number } | undefined;
+        if (existing) {
+          updChefPerm.run(v, c, e, a, d, ex, existing.id);
+        } else {
+          insChefPerm.run(chefRole.id, mod, v, c, e, a, d, ex);
+        }
+      }
+
+      // Assign or create tarekegn.getachew on the Chef role (never overwrite an existing user's password)
+      const existingTarekegn = db
+        .prepare("SELECT id FROM users WHERE LOWER(username) = 'tarekegn.getachew' OR LOWER(email) = 'tarekegn.getachew@fikirbakery.et' LIMIT 1")
+        .get() as { id: number } | undefined;
+      if (existingTarekegn) {
+        db.prepare('UPDATE users SET role_id = ?, is_active = 1 WHERE id = ?').run(chefRole.id, existingTarekegn.id);
+      } else {
+        const defaultBranch = (db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id || 1;
+        const defaultDept = (db.prepare("SELECT id FROM departments WHERE code = 'DEPT-BFM' LIMIT 1").get() as { id: number } | undefined)?.id
+          || (db.prepare('SELECT id FROM departments ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined)?.id
+          || 1;
+        const existingChefEmp = db
+          .prepare("SELECT id, branch_id, department_id FROM employees WHERE LOWER(full_name) = 'tarekegn getachew' OR emp_code = 'EMP-079' LIMIT 1")
+          .get() as { id: number; branch_id: number; department_id: number } | undefined;
+        const chefBranchId = existingChefEmp?.branch_id || defaultBranch;
+        const chefDeptId = existingChefEmp?.department_id || defaultDept;
+        if (!existingChefEmp) {
+          db.prepare(`
+            INSERT INTO employees (
+              emp_code, full_name, phone, email, department_id, branch_id,
+              position, hire_date, contract_type, basic_salary, leave_balance, status
+            ) VALUES ('EMP-079', 'Tarekegn Getachew', '', 'tarekegn.getachew@fikirbakery.et', ?, ?, 'Head Chef', ?, 'Permanent', 0, 18, 'Active')
+          `).run(chefDeptId, chefBranchId, new Date().toISOString().slice(0, 10));
+        }
+        const tempPassword = process.env['DEFAULT_MANAGER_PASSWORD']?.trim() || 'Fikir@2026';
+        db.prepare(`
+          INSERT INTO users (username, full_name, email, password_hash, credential_cipher, is_temp_password, role_id, branch_id, department_id, is_active)
+          VALUES ('tarekegn.getachew', 'Tarekegn Getachew', 'tarekegn.getachew@fikirbakery.et', ?, ?, 1, ?, ?, ?, 1)
+        `).run(hashPassword(tempPassword), encryptCredential(tempPassword), chefRole.id, chefBranchId, chefDeptId);
+      }
+
+      // Grant full Owner access to abebe.asrade and wondimu.befkadu (preserving their existing passwords)
+      if (ownerRole) {
+        db.prepare("UPDATE users SET role_id = ?, is_active = 1 WHERE LOWER(username) = 'abebe.asrade'").run(ownerRole.id);
+        db.prepare("UPDATE users SET role_id = ?, is_active = 1 WHERE LOWER(username) = 'wondimu.befkadu'").run(ownerRole.id);
+      }
+
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('role_access_updates_v1', '1')").run();
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
   // Idempotent migration: add 17 finished bread handover items (VAT-inclusive POS prices)
   const breadHandoverSeeded = db.prepare("SELECT value FROM system_settings WHERE key = 'bread_handover_pos_items_v1'").get() as { value: string } | undefined;
   if (breadHandoverSeeded?.value !== '1') {
@@ -2887,6 +3046,11 @@ export function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_dispatch_customer ON dispatch_records(customer_id);
   `);
 
+  const dispatchCols = (db.prepare('PRAGMA table_info(dispatch_records)').all() as Array<{ name: string }>).map((c) => c.name);
+  if (!dispatchCols.includes('items_json')) {
+    db.exec("ALTER TABLE dispatch_records ADD COLUMN items_json TEXT NOT NULL DEFAULT '[]'");
+  }
+
   const creditOrderCols = (db.prepare('PRAGMA table_info(credit_orders)').all() as Array<{ name: string }>).map((c) => c.name);
   if (!creditOrderCols.includes('dispatched_by_name')) {
     db.exec("ALTER TABLE credit_orders ADD COLUMN dispatched_by_name TEXT DEFAULT ''");
@@ -2899,6 +3063,135 @@ export function initDatabase() {
   }
   if (!creditOrderCols.includes('received_at')) {
     db.exec('ALTER TABLE credit_orders ADD COLUMN received_at TEXT');
+  }
+
+  // Generated PDF & Printable Document Archive (auto-saved history for reprint & search)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS generated_documents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      doc_no TEXT UNIQUE NOT NULL,
+      doc_type TEXT NOT NULL DEFAULT 'Report',
+      module TEXT NOT NULL DEFAULT 'Reports',
+      title TEXT NOT NULL,
+      ref_no TEXT DEFAULT '',
+      doc_date TEXT NOT NULL,
+      department TEXT DEFAULT 'All Departments',
+      status TEXT NOT NULL DEFAULT 'Generated',
+      generated_by_id INTEGER REFERENCES users(id),
+      generated_by_name TEXT DEFAULT '',
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_gen_docs_date ON generated_documents(doc_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_gen_docs_type ON generated_documents(doc_type, module);
+  `);
+
+  // Manageable bilingual Dropdown Options connected to the database
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS dropdown_options (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      list_key TEXT NOT NULL,
+      value TEXT NOT NULL,
+      label_en TEXT NOT NULL,
+      label_am TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT DEFAULT (datetime('now')),
+      UNIQUE(list_key, value)
+    );
+    CREATE INDEX IF NOT EXISTS idx_dropdown_list_key ON dropdown_options(list_key, is_active, sort_order);
+  `);
+
+  const dropdownSeeded = db.prepare("SELECT value FROM system_settings WHERE key = 'dropdown_options_v1_seeded'").get() as { value: string } | undefined;
+  if (dropdownSeeded?.value !== '1') {
+    const insOpt = db.prepare(`
+      INSERT OR IGNORE INTO dropdown_options (list_key, value, label_en, label_am, sort_order, is_active)
+      VALUES (?, ?, ?, ?, ?, 1)
+    `);
+    const defaultOptions: Array<[string, string, string, string, number]> = [
+      // Departments
+      ['department', 'Production & Bakery', 'Production & Bakery', 'ምርትና ዳቦ ቤት', 1],
+      ['department', 'Pastry & Cake', 'Pastry & Cake', 'ኬክና ፓስትሪ', 2],
+      ['department', 'Store & Inventory', 'Store & Inventory', 'መጋዘንና ክምችት', 3],
+      ['department', 'Purchasing', 'Purchasing', 'ግዢ', 4],
+      ['department', 'Sales & POS', 'Sales & POS', 'ሽያጭና ፒኦኤስ', 5],
+      ['department', 'B2B & Dispatch', 'B2B & Dispatch', 'ቢቱቢ እና ስርጭት', 6],
+      ['department', 'Finance & Accounting', 'Finance & Accounting', 'ፋይናንስና ሂሳብ', 7],
+      ['department', 'HR & Administration', 'HR & Administration', 'የሰው ኃይልና አስተዳደር', 8],
+      // Kitchen sections
+      ['kitchen_section', 'Bread & Viennoiserie Kitchen', 'Bread & Viennoiserie Kitchen', 'የዳቦ እና ቪየኑዋዝሪ ክፍል', 1],
+      ['kitchen_section', 'Patisserie & Cake Station', 'Patisserie & Cake Station', 'የፓስትሪና ኬክ ክፍል', 2],
+      ['kitchen_section', 'Injera & Traditional Kitchen', 'Injera & Traditional Kitchen', 'የእንጀራ እና ባህላዊ ምግብ ክፍል', 3],
+      ['kitchen_section', 'Hot Beverage & Tea Station', 'Hot Beverage & Tea Station', 'የቡና እና ሻይ ክፍል', 4],
+      ['kitchen_section', 'Staff Meal Kitchen', 'Staff Meal Kitchen', 'የሠራተኞች ምግብ ቤት', 5],
+      // Payment methods
+      ['payment_method', 'Cash', 'Cash', 'በጥሬ ገንዘብ', 1],
+      ['payment_method', 'Telebirr', 'Telebirr', 'ቴሌብር', 2],
+      ['payment_method', 'CBE Birr / Bank Transfer', 'CBE Birr / Bank Transfer', 'ሲቢኢ ብር / የባንክ ዝውውር', 3],
+      ['payment_method', 'Dashen / Amole', 'Dashen / Amole', 'ዳሽን / አሞሌ', 4],
+      ['payment_method', 'Credit', 'Credit (Receivable)', 'ዱቤ (ተቀባይ ሂሳብ)', 5],
+      ['payment_method', 'Check', 'Check', 'ቼክ', 6],
+      // Stock adjustment reasons
+      ['adjustment_reason', 'Physical Count Variance', 'Physical Count Variance', 'የቆጠራ ልዩነት', 1],
+      ['adjustment_reason', 'Damaged / Broken', 'Damaged / Broken', 'የተበላሸ / የተሰበረ', 2],
+      ['adjustment_reason', 'Expired / Spoiled', 'Expired / Spoiled', 'ጊዜው ያለፈበት / የበከተ', 3],
+      ['adjustment_reason', 'Internal Sample / Tasting', 'Internal Sample / Tasting', 'የውስጥ ናሙና / ቅምሻ', 4],
+      ['adjustment_reason', 'Opening Balance Correction', 'Opening Balance Correction', 'የመነሻ ቀሪ ማስተካከያ', 5],
+      // Request priorities
+      ['request_priority', 'Low', 'Low', 'ዝቅተኛ', 1],
+      ['request_priority', 'Normal', 'Normal', 'መደበኛ', 2],
+      ['request_priority', 'Urgent', 'Urgent', 'አስቸኳይ', 3],
+      ['request_priority', 'Critical', 'Critical', 'እጅግ አስቸኳይ', 4],
+      // Expense categories
+      ['expense_category', 'Staff Meal', 'Staff Meal', 'የሠራተኞች ምግብ', 1],
+      ['expense_category', 'Fuel', 'Fuel', 'ነዳጅ', 2],
+      ['expense_category', 'Electricity', 'Electricity', 'ኤሌክትሪክ', 3],
+      ['expense_category', 'Water', 'Water', 'ውሃ', 4],
+      ['expense_category', 'Telecom & Internet', 'Telecom & Internet', 'ቴሌኮምና ኢንተርኔት', 5],
+      ['expense_category', 'Firewood', 'Firewood', 'የማገዶ እንጨት', 6],
+      ['expense_category', 'Charcoal', 'Charcoal', 'ከሰል', 7],
+      ['expense_category', 'House / Shop Rent', 'House / Shop Rent', 'የቤት / የሱቅ ኪራይ', 8],
+      ['expense_category', 'Equipment Maintenance', 'Equipment Maintenance', 'የማሽን ጥገና', 9],
+      ['expense_category', 'Packaging & Supplies', 'Packaging & Supplies', 'ማሸጊያና ዕቃዎች', 10],
+      // Dispatch statuses
+      ['dispatch_status', 'Pending', 'Pending', 'በመጠባበቅ ላይ', 1],
+      ['dispatch_status', 'Dispatched', 'Dispatched', 'ተልኳል', 2],
+      ['dispatch_status', 'Delivered', 'Delivered', 'ደርሷል', 3],
+      ['dispatch_status', 'Received', 'Received', 'ተቀብሏል', 4],
+      ['dispatch_status', 'Discrepancy', 'Discrepancy', 'ልዩነት አለ', 5],
+      ['dispatch_status', 'Cancelled', 'Cancelled', 'ተሰርዟል', 6],
+      // Document types
+      ['document_type', 'Report', 'Operational Report', 'የሥራ ሪፖርት', 1],
+      ['document_type', 'Delivery Handover', 'Delivery & Receiving Sign-Off', 'የርክክብና መቀበያ ሰነድ', 2],
+      ['document_type', 'Store Request', 'Material / Store Request', 'የመጋዘንና ዕቃ መጠየቂያ', 3],
+      ['document_type', 'Purchase Order', 'Purchase Order', 'የግዢ ትዕዛዝ', 4],
+      ['document_type', 'Goods Received Note', 'Goods Received Note (GRN)', 'የዕቃ መቀበያ ሰነድ', 5],
+      ['document_type', 'Inventory Sheet', 'Inventory Count Sheet', 'የክምችት ቆጠራ ሉክ', 6],
+      ['document_type', 'Production Record', 'Production Record', 'የምርት መዝገብ', 7],
+      ['document_type', 'Receivable / Payment', 'Receivable & Payment Receipt', 'የዱቤ እና ክፍያ ደረሰኝ', 8],
+      ['document_type', 'Payroll', 'Payroll Statement', 'የደመወዝ መዝገብ', 9],
+      ['document_type', 'Approval', 'Approval & Authorization', 'ማጽደቂያና ፈቃድ ሰነድ', 10],
+      // Units of measure
+      ['unit_of_measure', 'pcs', 'Pieces (pcs)', 'ፍሬ', 1],
+      ['unit_of_measure', 'kg', 'Kilogram (kg)', 'ኪሎ ግራም', 2],
+      ['unit_of_measure', 'g', 'Gram (g)', 'ግራም', 3],
+      ['unit_of_measure', 'liter', 'Liter (L)', 'ሊትር', 4],
+      ['unit_of_measure', 'ml', 'Milliliter (ml)', 'ሚሊ ሊትር', 5],
+      ['unit_of_measure', 'pack', 'Pack / Tray', 'ጥቅል / ትሪ', 6],
+      ['unit_of_measure', 'bag', 'Bag / Sack', 'ጆንያ / ከረጢት', 7],
+      ['unit_of_measure', 'box', 'Box / Carton', 'ካርቶን', 8],
+      // Generic statuses
+      ['request_status', 'Pending', 'Pending', 'በመጠባበቅ ላይ', 1],
+      ['request_status', 'Approved', 'Approved', 'ጸድቋል', 2],
+      ['request_status', 'Rejected', 'Rejected', 'ተቀባይነት አላገኘም', 3],
+      ['request_status', 'Issued', 'Issued', 'ተሰጥቷል', 4],
+      ['request_status', 'Completed', 'Completed', 'ተጠናቅቋል', 5],
+      ['request_status', 'Cancelled', 'Cancelled', 'ተሰርዟል', 6],
+    ];
+    for (const [k, v, en, am, ord] of defaultOptions) {
+      insOpt.run(k, v, en, am, ord);
+    }
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('dropdown_options_v1_seeded', '1')").run();
   }
 
   // Scoped Trial Data Reset: zero out ONLY yesterday's (2026-12-31) production kitchen consumption records.
@@ -2996,6 +3289,529 @@ export function initDatabase() {
       );
       db.prepare(
         "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('rotate_all_credentials_v1', '1')"
+      ).run();
+      if (ownTx) db.exec('COMMIT');
+    } catch (err) {
+      if (ownTx) db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Clear all placeholder and pre-2027-01-01 transactional data across:
+  // - Finished goods / production / stock issues / transfers / adjustments
+  // - Purchase orders / GRNs / supplier invoices
+  // - Kitchen consumption (including KTC-2026-100 / KTC-2026-101 placeholders)
+  // - B2B client orders, payments, dispatches, and stale placeholder balances (client profiles & logins preserved)
+  // - POS branch transactions, shifts, and Z-reports (branches preserved)
+  // STRICTLY PRESERVES: recipes, products, categories, warehouses, inventory, stock_movements, branches,
+  // customers (profiles/credentials), suppliers, users, roles, employees, and staff_meal_ingredients.
+  const clearCutoffDate = '2027-01-01';
+  const clearPlaceholderDone = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'clear_placeholder_txns_20270101_v1'")
+    .get() as { value: string } | undefined;
+  if (clearPlaceholderDone?.value !== '1') {
+    const ownTx = !(_db as any).isTransaction;
+    if (ownTx) db.exec('BEGIN');
+    try {
+      // 1. Kitchen consumption (pre-today + seeded KTC-2026-* placeholders)
+      db.prepare(
+        `DELETE FROM kitchen_consumption_items
+         WHERE consumption_id IN (
+           SELECT id FROM kitchen_consumptions
+           WHERE substr(COALESCE(consumption_date, created_at), 1, 10) < ?
+              OR consumption_no LIKE 'KTC-2026-%'
+         )`
+      ).run(clearCutoffDate);
+      const delKc = db
+        .prepare(
+          `DELETE FROM kitchen_consumptions
+           WHERE substr(COALESCE(consumption_date, created_at), 1, 10) < ?
+              OR consumption_no LIKE 'KTC-2026-%'`
+        )
+        .run(clearCutoffDate).changes;
+
+      // 2. Finished goods / production / stock issues / requests / transfers / adjustments
+      db.prepare(
+        `DELETE FROM stock_issue_items
+         WHERE issue_id IN (
+           SELECT id FROM stock_issue_orders
+           WHERE substr(COALESCE(issue_date, created_at), 1, 10) < ?
+              OR issue_number LIKE 'ISS-2026-%'
+         )`
+      ).run(clearCutoffDate);
+      const delIssues = db
+        .prepare(
+          `DELETE FROM stock_issue_orders
+           WHERE substr(COALESCE(issue_date, created_at), 1, 10) < ?
+              OR issue_number LIKE 'ISS-2026-%'`
+        )
+        .run(clearCutoffDate).changes;
+
+      const delDailyProd = db
+        .prepare("DELETE FROM daily_production_records WHERE substr(COALESCE(production_date, created_at), 1, 10) < ?")
+        .run(clearCutoffDate).changes;
+      const delProdOrders = db
+        .prepare("DELETE FROM production_orders WHERE substr(COALESCE(scheduled_date, created_at), 1, 10) < ?")
+        .run(clearCutoffDate).changes;
+      db.prepare(
+        "DELETE FROM store_request_items WHERE request_id IN (SELECT id FROM store_requests WHERE substr(COALESCE(request_date, created_at), 1, 10) < ?)"
+      ).run(clearCutoffDate);
+      db.prepare("DELETE FROM store_requests WHERE substr(COALESCE(request_date, created_at), 1, 10) < ?").run(clearCutoffDate);
+      db.prepare("DELETE FROM stock_transfers WHERE substr(created_at, 1, 10) < ?").run(clearCutoffDate);
+      db.prepare("DELETE FROM stock_adjustments WHERE substr(created_at, 1, 10) < ?").run(clearCutoffDate);
+
+      // 3. Purchase orders, GRNs, and supplier invoices
+      const delSuppInv = db
+        .prepare("DELETE FROM supplier_invoices WHERE substr(COALESCE(invoice_date, ''), 1, 10) < ?")
+        .run(clearCutoffDate).changes;
+      const delGrn = db
+        .prepare("DELETE FROM goods_received_notes WHERE substr(COALESCE(received_date, created_at), 1, 10) < ?")
+        .run(clearCutoffDate).changes;
+      db.prepare(
+        `DELETE FROM purchase_order_items
+         WHERE po_id IN (
+           SELECT id FROM purchase_orders
+           WHERE substr(COALESCE(order_date, created_at), 1, 10) < ?
+              OR po_number LIKE 'PO-2026-%'
+         )
+         AND product_id NOT IN (
+           SELECT id FROM products
+           WHERE LOWER(name) LIKE '%egg%' OR LOWER(name) LIKE '%እንቁላል%'
+         )`
+      ).run(clearCutoffDate);
+      const delPo = db
+        .prepare(
+          `DELETE FROM purchase_orders
+           WHERE (substr(COALESCE(order_date, created_at), 1, 10) < ?
+                  OR po_number LIKE 'PO-2026-%')
+             AND NOT EXISTS (
+               SELECT 1 FROM purchase_order_items WHERE purchase_order_items.po_id = purchase_orders.id
+             )`
+        )
+        .run(clearCutoffDate).changes;
+
+      // 4. B2B client dispatches, orders, payments & placeholder balances (keep all client profiles/logins)
+      const delDisp = db
+        .prepare(
+          `DELETE FROM dispatch_records
+           WHERE substr(COALESCE(dispatch_date, created_at), 1, 10) < ?
+              OR credit_order_id IN (
+                SELECT id FROM credit_orders
+                WHERE substr(COALESCE(delivery_date, created_at), 1, 10) < ?
+              )`
+        )
+        .run(clearCutoffDate, clearCutoffDate).changes;
+      db.prepare(
+        `DELETE FROM credit_order_payments
+         WHERE substr(created_at, 1, 10) < ?
+            OR order_id IN (
+              SELECT id FROM credit_orders
+              WHERE substr(COALESCE(delivery_date, created_at), 1, 10) < ?
+            )`
+      ).run(clearCutoffDate, clearCutoffDate);
+      db.prepare(
+        `DELETE FROM credit_order_items
+         WHERE order_id IN (
+           SELECT id FROM credit_orders
+           WHERE substr(COALESCE(delivery_date, created_at), 1, 10) < ?
+         )`
+      ).run(clearCutoffDate);
+      const delCreditOrd = db
+        .prepare("DELETE FROM credit_orders WHERE substr(COALESCE(delivery_date, created_at), 1, 10) < ?")
+        .run(clearCutoffDate).changes;
+      // Recompute customer balances strictly from remaining delivered credit orders (zeroes placeholder balances)
+      db.exec(`
+        UPDATE customers
+        SET balance = COALESCE((
+          SELECT ROUND(SUM(MAX(0, total_amount - paid_amount)), 2)
+          FROM credit_orders
+          WHERE credit_orders.customer_id = customers.id
+            AND delivery_status = 'Delivered'
+        ), 0)
+      `);
+
+      // 5. POS branch transactions, Z-reports, and shifts (keep all branches)
+      db.prepare(
+        `DELETE FROM pos_z_reports
+         WHERE substr(COALESCE(report_date, created_at), 1, 10) < ?
+            OR shift_id IN (
+              SELECT id FROM pos_shifts
+              WHERE substr(COALESCE(opened_at, ''), 1, 10) < ?
+                 OR shift_no = 'FBP-GONDER-1210'
+            )`
+      ).run(clearCutoffDate, clearCutoffDate);
+      db.prepare(
+        `DELETE FROM pos_transaction_items
+         WHERE transaction_id IN (
+           SELECT id FROM pos_transactions
+           WHERE substr(created_at, 1, 10) < ?
+              OR shift_id IN (
+                SELECT id FROM pos_shifts
+                WHERE substr(COALESCE(opened_at, ''), 1, 10) < ?
+                   OR shift_no = 'FBP-GONDER-1210'
+              )
+         )`
+      ).run(clearCutoffDate, clearCutoffDate);
+      const delPosTx = db
+        .prepare(
+          `DELETE FROM pos_transactions
+           WHERE substr(created_at, 1, 10) < ?
+              OR shift_id IN (
+                SELECT id FROM pos_shifts
+                WHERE substr(COALESCE(opened_at, ''), 1, 10) < ?
+                   OR shift_no = 'FBP-GONDER-1210'
+              )`
+        )
+        .run(clearCutoffDate, clearCutoffDate).changes;
+      const delPosShifts = db
+        .prepare(
+          `DELETE FROM pos_shifts
+           WHERE substr(COALESCE(opened_at, ''), 1, 10) < ?
+              OR shift_no = 'FBP-GONDER-1210'`
+        )
+        .run(clearCutoffDate).changes;
+
+      // Clear stale placeholder notifications linked to removed POs/shifts
+      db.prepare(
+        "DELETE FROM notifications WHERE message LIKE '%PO-2026-201%' OR message LIKE '%PO-2026-202%' OR message LIKE '%FBP-GONDER-1210%'"
+      ).run();
+
+      db.prepare(
+        `INSERT INTO audit_logs (user_id, username, module, action, entity_type, entity_id, details)
+         VALUES (1, 'system', 'System', 'Cleared Placeholder & Pre-Today Data', 'TransactionalData', ?, ?)`
+      ).run(
+        clearCutoffDate,
+        `Cleared before ${clearCutoffDate}: kitchen_consumptions=${delKc}, stock_issue_orders=${delIssues}, daily_prod=${delDailyProd}, prod_orders=${delProdOrders}, po=${delPo}, grn=${delGrn}, supplier_invoices=${delSuppInv}, dispatches=${delDisp}, credit_orders=${delCreditOrd}, pos_tx=${delPosTx}, pos_shifts=${delPosShifts}. Preserved recipes, products (including egg), inventory, branches, and B2B client profiles.`
+      );
+
+      db.prepare(
+        "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('clear_placeholder_txns_20270101_v1', '1')"
+      ).run();
+      db.prepare(
+        "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('trial_zero_reset_v1', '1')"
+      ).run();
+      if (ownTx) db.exec('COMMIT');
+    } catch (err) {
+      if (ownTx) db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Idempotent follow-up cleanup requested by user:
+  // Include B2B records (credit orders, payments, dispatches) inserted by the `developer` user
+  // in the cleanup, while strictly keeping the new `egg` product (and all products/inventory/recipes).
+  const clearDevB2bDone = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'clear_dev_b2b_keep_egg_v2'")
+    .get() as { value: string } | undefined;
+  if (clearDevB2bDone?.value !== '1') {
+    const ownTx = !(_db as any).isTransaction;
+    if (ownTx) db.exec('BEGIN');
+    try {
+      const devUsers = db
+        .prepare("SELECT id FROM users WHERE LOWER(username) = 'developer'")
+        .all() as Array<{ id: number }>;
+      const devIds = devUsers.map((u) => Number(u.id)).filter((n) => Number.isFinite(n) && n > 0);
+
+      let delDevDispatches = 0;
+      let delDevPayments = 0;
+      let delDevCreditOrders = 0;
+
+      if (devIds.length > 0) {
+        const placeholders = devIds.map(() => '?').join(', ');
+
+        // Remove B2B credit dispatches created/dispatched by developer or tied to developer credit orders
+        delDevDispatches = Number(
+          db
+            .prepare(
+              `DELETE FROM dispatch_records
+               WHERE target_type = 'CREDIT_CLIENT'
+                 AND (
+                   created_by IN (${placeholders})
+                   OR dispatched_by_id IN (${placeholders})
+                   OR credit_order_id IN (
+                     SELECT id FROM credit_orders
+                     WHERE created_by_user_id IN (${placeholders})
+                        OR LOWER(COALESCE(submitted_via, '')) LIKE '%developer%'
+                   )
+                 )`
+            )
+            .run(...devIds, ...devIds, ...devIds).changes
+        );
+
+        // Remove payments recorded by developer or belonging to developer-inserted B2B credit orders
+        delDevPayments = Number(
+          db
+            .prepare(
+              `DELETE FROM credit_order_payments
+               WHERE recorded_by_user_id IN (${placeholders})
+                  OR order_id IN (
+                    SELECT id FROM credit_orders
+                    WHERE created_by_user_id IN (${placeholders})
+                       OR LOWER(COALESCE(submitted_via, '')) LIKE '%developer%'
+                  )`
+            )
+            .run(...devIds, ...devIds).changes
+        );
+
+        // Remove items and headers for developer-inserted B2B credit orders
+        db.prepare(
+          `DELETE FROM credit_order_items
+           WHERE order_id IN (
+             SELECT id FROM credit_orders
+             WHERE created_by_user_id IN (${placeholders})
+                OR LOWER(COALESCE(submitted_via, '')) LIKE '%developer%'
+           )`
+        ).run(...devIds);
+
+        delDevCreditOrders = Number(
+          db
+            .prepare(
+              `DELETE FROM credit_orders
+               WHERE created_by_user_id IN (${placeholders})
+                  OR LOWER(COALESCE(submitted_via, '')) LIKE '%developer%'`
+            )
+            .run(...devIds).changes
+        );
+      }
+
+      // Recompute customer balances from remaining delivered credit orders
+      db.exec(`
+        UPDATE customers
+        SET balance = COALESCE((
+          SELECT ROUND(SUM(MAX(0, total_amount - paid_amount)), 2)
+          FROM credit_orders
+          WHERE credit_orders.customer_id = customers.id
+            AND delivery_status = 'Delivered'
+        ), 0)
+      `);
+
+      db.prepare(
+        `INSERT INTO audit_logs (user_id, username, module, action, entity_type, entity_id, details)
+         VALUES (1, 'system', 'System', 'Cleared Developer B2B Test Records (Egg Kept)', 'B2BData', 'developer', ?)`
+      ).run(
+        `Removed developer B2B records: credit_orders=${delDevCreditOrders}, payments=${delDevPayments}, dispatches=${delDevDispatches}. Strictly preserved new product 'egg', all products, inventory, recipes, branches, and B2B client profiles.`
+      );
+
+      db.prepare(
+        "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('clear_dev_b2b_keep_egg_v2', '1')"
+      ).run();
+      if (ownTx) db.exec('COMMIT');
+    } catch (err) {
+      if (ownTx) db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Idempotent comprehensive pre-2027 cleanup explicitly confirmed by administrator:
+  // Removes ALL submitted/operational records dated before 2027-01-01 INCLUDING payroll runs,
+  // staff meal consumptions, expenses, maintenance, insurance, journal entries, attendance, HR,
+  // leave requests, stock movements, pre-2027 inventory batches, notifications, audit logs, and login history.
+  // Strictly preserves all master data (products, recipes, categories, barcodes, branches, warehouses,
+  // customers, suppliers, users, roles, employees, staff_meal_ingredients, dropdown_options, settings)
+  // AND preserves every operational record dated >= 2027-01-01.
+  const clearAllPre2027Done = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'clear_all_pre_2027_incl_payroll_v1'")
+    .get() as { value: string } | undefined;
+  if (clearAllPre2027Done?.value !== '1') {
+    const cutoff = '2027-01-01';
+    const cutoffMonth = '2027-01';
+    const ownTx = !(_db as any).isTransaction;
+    if (ownTx) db.exec('BEGIN');
+    try {
+      const safeDel = (sqlText: string, ...args: any[]): number => {
+        try {
+          return Number(db.prepare(sqlText).run(...args).changes || 0);
+        } catch {
+          return 0;
+        }
+      };
+
+      // Payroll runs & items before 2027-01
+      const delPayrollItems = safeDel(
+        `DELETE FROM payroll_items
+         WHERE payroll_id IN (
+           SELECT id FROM payroll_runs
+           WHERE COALESCE(period_month, '') < ?
+              OR substr(COALESCE(created_at, ''), 1, 10) < ?
+         )`,
+        cutoffMonth,
+        cutoff
+      );
+      const delPayrollRuns = safeDel(
+        `DELETE FROM payroll_runs
+         WHERE COALESCE(period_month, '') < ?
+            OR substr(COALESCE(created_at, ''), 1, 10) < ?`,
+        cutoffMonth,
+        cutoff
+      );
+
+      // Kitchen consumption
+      safeDel(
+        `DELETE FROM kitchen_consumption_items
+         WHERE consumption_id IN (
+           SELECT id FROM kitchen_consumptions
+           WHERE substr(COALESCE(consumption_date, created_at), 1, 10) < ?
+         )`,
+        cutoff
+      );
+      const delKc = safeDel(
+        "DELETE FROM kitchen_consumptions WHERE substr(COALESCE(consumption_date, created_at), 1, 10) < ?",
+        cutoff
+      );
+
+      // Staff meal consumption
+      safeDel(
+        `DELETE FROM staff_meal_consumption_items
+         WHERE consumption_id IN (
+           SELECT id FROM staff_meal_consumptions
+           WHERE substr(COALESCE(consumption_date, created_at), 1, 10) < ?
+         )`,
+        cutoff
+      );
+      const delStaffMeal = safeDel(
+        "DELETE FROM staff_meal_consumptions WHERE substr(COALESCE(consumption_date, created_at), 1, 10) < ?",
+        cutoff
+      );
+
+      // Production, store requests, issues, transfers, adjustments, stock movements & pre-2027 inventory batches
+      const delDailyProd = safeDel(
+        "DELETE FROM daily_production_records WHERE substr(COALESCE(production_date, created_at), 1, 10) < ?",
+        cutoff
+      );
+      const delProdOrders = safeDel(
+        "DELETE FROM production_orders WHERE substr(COALESCE(scheduled_date, created_at), 1, 10) < ?",
+        cutoff
+      );
+      safeDel(
+        `DELETE FROM store_request_items
+         WHERE request_id IN (
+           SELECT id FROM store_requests
+           WHERE substr(COALESCE(request_date, created_at), 1, 10) < ?
+         )`,
+        cutoff
+      );
+      const delStoreReq = safeDel(
+        "DELETE FROM store_requests WHERE substr(COALESCE(request_date, created_at), 1, 10) < ?",
+        cutoff
+      );
+      safeDel(
+        `DELETE FROM stock_issue_items
+         WHERE issue_id IN (
+           SELECT id FROM stock_issue_orders
+           WHERE substr(COALESCE(issue_date, created_at), 1, 10) < ?
+         )`,
+        cutoff
+      );
+      const delStockIssues = safeDel(
+        "DELETE FROM stock_issue_orders WHERE substr(COALESCE(issue_date, created_at), 1, 10) < ?",
+        cutoff
+      );
+      const delTransfers = safeDel("DELETE FROM stock_transfers WHERE substr(created_at, 1, 10) < ?", cutoff);
+      const delAdjustments = safeDel("DELETE FROM stock_adjustments WHERE substr(created_at, 1, 10) < ?", cutoff);
+      const delMovements = safeDel("DELETE FROM stock_movements WHERE substr(created_at, 1, 10) < ?", cutoff);
+      const delPreInv = safeDel(
+        "DELETE FROM inventory WHERE substr(COALESCE(received_at, ''), 1, 10) < ?",
+        cutoff
+      );
+
+      // Purchasing & GRN
+      safeDel("UPDATE supplier_invoices SET grn_id = NULL WHERE substr(COALESCE(invoice_date, ''), 1, 10) < ?", cutoff);
+      const delSuppInv = safeDel("DELETE FROM supplier_invoices WHERE substr(COALESCE(invoice_date, ''), 1, 10) < ?", cutoff);
+      const delGrn = safeDel("DELETE FROM goods_received_notes WHERE substr(COALESCE(received_date, created_at), 1, 10) < ?", cutoff);
+      safeDel(
+        `DELETE FROM purchase_order_items
+         WHERE po_id IN (
+           SELECT id FROM purchase_orders
+           WHERE substr(COALESCE(order_date, created_at), 1, 10) < ?
+         )`,
+        cutoff
+      );
+      const delPo = safeDel("DELETE FROM purchase_orders WHERE substr(COALESCE(order_date, created_at), 1, 10) < ?", cutoff);
+
+      // POS sales, shifts, Z-reports
+      safeDel("DELETE FROM pos_z_reports WHERE substr(COALESCE(report_date, created_at), 1, 10) < ?", cutoff);
+      safeDel(
+        `DELETE FROM pos_transaction_items
+         WHERE transaction_id IN (
+           SELECT id FROM pos_transactions WHERE substr(created_at, 1, 10) < ?
+         )`,
+        cutoff
+      );
+      const delPosTx = safeDel("DELETE FROM pos_transactions WHERE substr(created_at, 1, 10) < ?", cutoff);
+      const delPosShifts = safeDel("DELETE FROM pos_shifts WHERE substr(COALESCE(opened_at, ''), 1, 10) < ?", cutoff);
+
+      // B2B credit orders, payments & dispatches
+      const delDispatches = safeDel(
+        "DELETE FROM dispatch_records WHERE substr(COALESCE(dispatch_date, created_at), 1, 10) < ?",
+        cutoff
+      );
+      safeDel("DELETE FROM credit_order_payments WHERE substr(created_at, 1, 10) < ?", cutoff);
+      safeDel(
+        `DELETE FROM credit_order_items
+         WHERE order_id IN (
+           SELECT id FROM credit_orders WHERE substr(COALESCE(delivery_date, created_at), 1, 10) < ?
+         )`,
+        cutoff
+      );
+      const delCreditOrders = safeDel(
+        "DELETE FROM credit_orders WHERE substr(COALESCE(delivery_date, created_at), 1, 10) < ?",
+        cutoff
+      );
+
+      // Expenses, Maintenance, Insurance & Journal Entries
+      const delMaint = safeDel("DELETE FROM maintenance_expenses WHERE substr(COALESCE(service_date, created_at), 1, 10) < ?", cutoff);
+      const delIns = safeDel("DELETE FROM insurance_policies WHERE substr(COALESCE(start_date, created_at), 1, 10) < ?", cutoff);
+      const delExp = safeDel("DELETE FROM expenses WHERE substr(COALESCE(expense_date, created_at), 1, 10) < ?", cutoff);
+      safeDel(
+        `DELETE FROM journal_lines
+         WHERE journal_id IN (
+           SELECT id FROM journal_entries WHERE substr(COALESCE(entry_date, created_at), 1, 10) < ?
+         )`,
+        cutoff
+      );
+      const delJe = safeDel("DELETE FROM journal_entries WHERE substr(COALESCE(entry_date, created_at), 1, 10) < ?", cutoff);
+
+      // HR, Attendance & Leave
+      const delAtt = safeDel("DELETE FROM attendance WHERE substr(COALESCE(work_date, ''), 1, 10) < ?", cutoff);
+      const delLeave = safeDel("DELETE FROM leave_requests WHERE substr(COALESCE(start_date, created_at), 1, 10) < ?", cutoff);
+      const delHrRec = safeDel("DELETE FROM hr_records WHERE substr(COALESCE(record_date, created_at), 1, 10) < ?", cutoff);
+
+      // Notifications, Audit logs & Login history before 2027-01-01
+      const delNotif = safeDel("DELETE FROM notifications WHERE substr(created_at, 1, 10) < ?", cutoff);
+      const delAudit = safeDel("DELETE FROM audit_logs WHERE substr(created_at, 1, 10) < ?", cutoff);
+      const delLoginHist = safeDel("DELETE FROM login_history WHERE substr(created_at, 1, 10) < ?", cutoff);
+
+      // Recompute customer/supplier/account balances strictly from remaining >= 2027-01-01 records
+      db.exec(`
+        UPDATE customers
+        SET balance = COALESCE((
+          SELECT ROUND(SUM(MAX(0, total_amount - paid_amount)), 2)
+          FROM credit_orders
+          WHERE credit_orders.customer_id = customers.id
+            AND delivery_status = 'Delivered'
+        ), 0);
+        UPDATE suppliers
+        SET balance = COALESCE((
+          SELECT ROUND(SUM(MAX(0, total_amount - paid_amount)), 2)
+          FROM supplier_invoices
+          WHERE supplier_invoices.supplier_id = suppliers.id
+        ), 0);
+        UPDATE permanent_expenses SET last_posted_date = NULL WHERE last_posted_date < '2027-01-01';
+      `);
+      const jeRem = Number((db.prepare('SELECT COUNT(*) as c FROM journal_entries').get() as { c: number }).c || 0);
+      if (jeRem === 0) {
+        db.exec('UPDATE accounts SET balance = 0;');
+      }
+
+      db.prepare(
+        `INSERT INTO audit_logs (user_id, username, module, action, entity_type, entity_id, details)
+         VALUES (1, 'system', 'System', 'Full Pre-2027 Cleanup (Incl. Payroll)', 'Database', '2027-01-01', ?)`
+      ).run(
+        `Removed < 2027-01-01: payroll_runs=${delPayrollRuns} (items=${delPayrollItems}), kitchen=${delKc}, staff_meal=${delStaffMeal}, daily_prod=${delDailyProd}, prod_orders=${delProdOrders}, store_req=${delStoreReq}, issues=${delStockIssues}, transfers=${delTransfers}, adjustments=${delAdjustments}, stock_movements=${delMovements}, pre2027_inventory_rows=${delPreInv}, po=${delPo}, grn=${delGrn}, supp_inv=${delSuppInv}, pos_tx=${delPosTx}, pos_shifts=${delPosShifts}, dispatches=${delDispatches}, credit_orders=${delCreditOrders}, expenses=${delExp}, maintenance=${delMaint}, insurance=${delIns}, journal_entries=${delJe}, attendance=${delAtt}, leave=${delLeave}, hr_records=${delHrRec}, notifications=${delNotif}, audit_logs=${delAudit}, login_history=${delLoginHist}. All master data and >= 2027-01-01 records preserved.`
+      );
+
+      db.prepare(
+        "INSERT OR REPLACE INTO system_settings (key, value) VALUES ('clear_all_pre_2027_incl_payroll_v1', '1')"
       ).run();
       if (ownTx) db.exec('COMMIT');
     } catch (err) {

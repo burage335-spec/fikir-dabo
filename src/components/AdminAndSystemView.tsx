@@ -19,6 +19,9 @@ import { evaluatePasswordPolicy } from '../passwordPolicy.ts';
 import { exportRowsToCSV, formatETB, hasModuleAccess, NAV_GROUPS, type AuthUser } from '../types.ts';
 import { generateCredentialsAccessSheetPdf, type CredentialsAccessSheetData } from '../utils/credentialsPdf.ts';
 import { extractShopInfo } from '../utils/orderPdf.ts';
+import { DocumentHistoryPanel } from './DocumentHistoryPanel.tsx';
+import { DropdownManagerSection } from './DropdownManagerSection.tsx';
+import { DateRangeFilterBar, isDateInRange, type DateRangeValue } from './DateRangeFilterBar.tsx';
 
 type Mode = 'branches' | 'users' | 'roles' | 'notifications' | 'settings' | 'it_admin' | 'backup_restore' | 'audit_logs';
 
@@ -34,6 +37,10 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
   const [backups, setBackups] = useState<any[]>([]);
   const [error, setError] = useState('');
   const [okMsg, setOkMsg] = useState('');
+  const [settingsTab, setSettingsTab] = useState<'general' | 'dropdowns' | 'documents'>('general');
+  const [auditTab, setAuditTab] = useState<'audit' | 'documents'>('audit');
+  const [auditDateRange, setAuditDateRange] = useState<DateRangeValue>({ mode: 'all', fromDate: '', toDate: '' });
+  const [auditSearch, setAuditSearch] = useState('');
 
   const [brForm, setBrForm] = useState({ code: '', name: '', address: '', phone: '', managerName: '' });
   const [uForm, setUForm] = useState({ username: '', fullName: '', password: '', roleId: '3', branchId: '1', autoGenerate: true });
@@ -1125,47 +1132,87 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
       )}
 
       {mode === 'settings' && (
-        <form onSubmit={saveSettings} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-6 max-w-2xl space-y-4">
-          <h2 className="text-base font-semibold">{t('Bakery Shop Info & Tax Configuration')}</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-            <div>
-              <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Bakery / Company Name')}</label>
-              <input value={settings.company_name || ''} onChange={(e) => setSettings({ ...settings, company_name: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            </div>
-            <div>
-              <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Ethiopian TIN Number')}</label>
-              <input value={settings.company_tin || ''} onChange={(e) => setSettings({ ...settings, company_tin: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
-            </div>
-            <div>
-              <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Shop Telephone')}</label>
-              <input value={settings.company_phone || ''} onChange={(e) => setSettings({ ...settings, company_phone: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
-            </div>
-            <div>
-              <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Shop Email')}</label>
-              <input type="email" value={settings.company_email || ''} onChange={(e) => setSettings({ ...settings, company_email: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            </div>
-            <div className="sm:col-span-2">
-              <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Shop Address & Branches (PDF Header)')}</label>
-              <input value={settings.company_address || ''} onChange={(e) => setSettings({ ...settings, company_address: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            </div>
-            <div>
-              <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Default Currency')}</label>
-              <input value={settings.currency || 'ETB'} onChange={(e) => setSettings({ ...settings, currency: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-            </div>
-            <div>
-              <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Standard VAT Rate (%)')}</label>
-              <input type="number" value={settings.vat_rate || '15'} onChange={(e) => setSettings({ ...settings, vat_rate: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
-            </div>
-            <div>
-              <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Inventory Costing Method')}</label>
-              <select value={settings.costing_method || 'FIFO'} onChange={(e) => setSettings({ ...settings, costing_method: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
-                <option value="FIFO">FIFO (First-In, First-Out)</option>
-                <option value="WEIGHTED_AVG">Weighted Average</option>
-              </select>
-            </div>
+        <div className="space-y-4">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#F4EFE8] dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720]">
+            {[
+              { id: 'general' as const, label: t('General Configuration') },
+              { id: 'dropdowns' as const, label: t('Dropdown Options Manager') },
+              { id: 'documents' as const, label: t('Document History & PDF Archive') },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSettingsTab(tab.id)}
+                className={`px-3.5 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap transition-colors cursor-pointer ${
+                  settingsTab === tab.id
+                    ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+                    : 'text-[#6B5E53] dark:text-[#B5A89B] hover:text-[#1F1713] dark:hover:text-[#F5EFE6]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
-          <button type="submit" className="px-4 py-2 text-xs bg-[#4A2C1D] dark:bg-[#B47B2B] text-white rounded-lg">{t('Save Configuration')}</button>
-        </form>
+
+          {settingsTab === 'general' && (
+            <form onSubmit={saveSettings} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-6 max-w-2xl space-y-4">
+              <h2 className="text-base font-semibold">{t('Bakery Shop Info & Tax Configuration')}</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Bakery / Company Name')}</label>
+                  <input value={settings.company_name || ''} onChange={(e) => setSettings({ ...settings, company_name: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Ethiopian TIN Number')}</label>
+                  <input value={settings.company_tin || ''} onChange={(e) => setSettings({ ...settings, company_tin: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+                </div>
+                <div>
+                  <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Shop Telephone')}</label>
+                  <input value={settings.company_phone || ''} onChange={(e) => setSettings({ ...settings, company_phone: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+                </div>
+                <div>
+                  <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Shop Email')}</label>
+                  <input type="email" value={settings.company_email || ''} onChange={(e) => setSettings({ ...settings, company_email: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Shop Address & Branches (PDF Header)')}</label>
+                  <input value={settings.company_address || ''} onChange={(e) => setSettings({ ...settings, company_address: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Default Currency')}</label>
+                  <input value={settings.currency || 'ETB'} onChange={(e) => setSettings({ ...settings, currency: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Standard VAT Rate (%)')}</label>
+                  <input type="number" value={settings.vat_rate || '15'} onChange={(e) => setSettings({ ...settings, vat_rate: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+                </div>
+                <div>
+                  <label className="block text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Inventory Costing Method')}</label>
+                  <select value={settings.costing_method || 'FIFO'} onChange={(e) => setSettings({ ...settings, costing_method: e.target.value })} className="w-full px-3 py-2 border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                    <option value="FIFO">FIFO (First-In, First-Out)</option>
+                    <option value="WEIGHTED_AVG">Weighted Average</option>
+                  </select>
+                </div>
+              </div>
+              <button type="submit" className="px-4 py-2 text-xs font-medium bg-[#4A2C1D] hover:bg-[#3A2216] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg cursor-pointer">{t('Save Configuration')}</button>
+            </form>
+          )}
+
+          {settingsTab === 'dropdowns' && (
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5">
+              <DropdownManagerSection />
+            </div>
+          )}
+
+          {settingsTab === 'documents' && (
+            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5">
+              <DocumentHistoryPanel
+                userName={user.full_name}
+                canDelete={['owner', 'developer', 'it_admin', 'gm'].includes(user.role_slug)}
+              />
+            </div>
+          )}
+        </div>
       )}
 
       {(mode === 'backup_restore' || mode === 'it_admin') && (
@@ -1559,58 +1606,134 @@ export function AdminAndSystemView({ mode, user, onNotificationsChanged }: { mod
         </div>
       )}
 
-      {mode === 'audit_logs' && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
-              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Audit Events')}</div>
-              <div className="font-mono-num text-lg font-bold text-[#1F1713] dark:text-[#F5EFE6] mt-0.5">{auditLogs.length}</div>
+      {mode === 'audit_logs' && (() => {
+        const filteredLogs = auditLogs.filter((a) => {
+          if (!isDateInRange(a.created_at, auditDateRange)) return false;
+          const q = auditSearch.trim().toLowerCase();
+          if (!q) return true;
+          return `${a.username} ${a.module} ${a.action} ${a.entity_type} ${a.entity_id} ${a.details || ''}`.toLowerCase().includes(q);
+        });
+        return (
+          <div className="space-y-4">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#F4EFE8] dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720]">
+              <button
+                type="button"
+                onClick={() => setAuditTab('audit')}
+                className={`px-3.5 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap cursor-pointer ${
+                  auditTab === 'audit'
+                    ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+                    : 'text-[#6B5E53] dark:text-[#B5A89B]'
+                }`}
+              >
+                {t('Audit Logs')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuditTab('documents')}
+                className={`px-3.5 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap cursor-pointer ${
+                  auditTab === 'documents'
+                    ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+                    : 'text-[#6B5E53] dark:text-[#B5A89B]'
+                }`}
+              >
+                {t('Document History & PDF Archive')}
+              </button>
             </div>
-            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
-              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Security Events')}</div>
-              <div className="font-mono-num text-lg font-bold text-[#B91C1C] dark:text-[#FCA5A5] mt-0.5">
-                {auditLogs.filter((a) => String(a.module || '').toLowerCase().includes('security') || String(a.action || '').toLowerCase().includes('credential')).length}
+
+            {auditTab === 'documents' ? (
+              <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5">
+                <DocumentHistoryPanel
+                  userName={user.full_name}
+                  canDelete={['owner', 'developer', 'it_admin', 'gm'].includes(user.role_slug)}
+                />
               </div>
-            </div>
-            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
-              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Active Users Logged')}</div>
-              <div className="font-mono-num text-lg font-bold text-[#4A2C1D] dark:text-[#E5B966] mt-0.5">
-                {new Set(auditLogs.map((a) => a.username).filter(Boolean)).size}
-              </div>
-            </div>
-            <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
-              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Modules Audited')}</div>
-              <div className="font-mono-num text-lg font-bold text-[#B47B2B] dark:text-[#E5B966] mt-0.5">
-                {new Set(auditLogs.map((a) => a.module).filter(Boolean)).size}
-              </div>
-            </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+                    <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Total Audit Events')}</div>
+                    <div className="font-mono-num text-lg font-bold text-[#1F1713] dark:text-[#F5EFE6] mt-0.5">{filteredLogs.length}</div>
+                  </div>
+                  <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+                    <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Security Events')}</div>
+                    <div className="font-mono-num text-lg font-bold text-[#B91C1C] dark:text-[#FCA5A5] mt-0.5">
+                      {filteredLogs.filter((a) => String(a.module || '').toLowerCase().includes('security') || String(a.action || '').toLowerCase().includes('credential')).length}
+                    </div>
+                  </div>
+                  <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+                    <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Active Users Logged')}</div>
+                    <div className="font-mono-num text-lg font-bold text-[#4A2C1D] dark:text-[#E5B966] mt-0.5">
+                      {new Set(filteredLogs.map((a) => a.username).filter(Boolean)).size}
+                    </div>
+                  </div>
+                  <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3.5">
+                    <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Modules Audited')}</div>
+                    <div className="font-mono-num text-lg font-bold text-[#B47B2B] dark:text-[#E5B966] mt-0.5">
+                      {new Set(filteredLogs.map((a) => a.module).filter(Boolean)).size}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative flex-1 min-w-[200px]">
+                      <Search className="w-3.5 h-3.5 text-[#8C7E72] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={auditSearch}
+                        onChange={(e) => setAuditSearch(e.target.value)}
+                        placeholder={t('Search user, module, action, or document ref...')}
+                        className="w-full pl-8 pr-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => exportRowsToCSV('fikir-audit-logs.csv', filteredLogs)}
+                      className="px-3 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" /> {t('Export CSV')}
+                    </button>
+                  </div>
+                  <DateRangeFilterBar value={auditDateRange} onChange={setAuditDateRange} />
+                </div>
+
+                <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-[#F4EFE8] dark:bg-[#241C17] border-b border-[#E8E2D9] dark:border-[#332720]">
+                      <tr>
+                        <th className="text-left px-4 py-3">{t('Timestamp')}</th>
+                        <th className="text-left px-4 py-3">{t('User')}</th>
+                        <th className="text-left px-4 py-3">{t('Module')}</th>
+                        <th className="text-left px-4 py-3">{t('Action')}</th>
+                        <th className="text-left px-4 py-3">{t('Details')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+                      {filteredLogs.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-6 text-center text-[#6B5E53] dark:text-[#B5A89B]">
+                            {t('No audit records match the selected date range.')}
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredLogs.map((a) => (
+                          <tr key={a.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
+                            <td className="px-4 py-2 font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{a.created_at}</td>
+                            <td className="px-4 py-2 font-mono-num font-semibold">{a.username}</td>
+                            <td className="px-4 py-2">{a.module}</td>
+                            <td className="px-4 py-2 font-medium">{a.action}</td>
+                            <td className="px-4 py-2 text-[#6B5E53] dark:text-[#B5A89B]">{a.entity_type} {a.entity_id} {a.details ? `· ${a.details}` : ''}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
           </div>
-          <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead className="bg-[#F4EFE8] dark:bg-[#241C17] border-b border-[#E8E2D9] dark:border-[#332720]">
-                <tr>
-                  <th className="text-left px-4 py-3">{t('Timestamp')}</th>
-                  <th className="text-left px-4 py-3">{t('User')}</th>
-                  <th className="text-left px-4 py-3">{t('Module')}</th>
-                  <th className="text-left px-4 py-3">{t('Action')}</th>
-                  <th className="text-left px-4 py-3">{t('Details')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
-                {auditLogs.map((a) => (
-                  <tr key={a.id} className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17]">
-                    <td className="px-4 py-2 font-mono-num text-[#6B5E53] dark:text-[#B5A89B]">{a.created_at}</td>
-                    <td className="px-4 py-2 font-mono-num font-semibold">{a.username}</td>
-                    <td className="px-4 py-2">{a.module}</td>
-                    <td className="px-4 py-2 font-medium">{a.action}</td>
-                    <td className="px-4 py-2 text-[#6B5E53] dark:text-[#B5A89B]">{a.entity_type} {a.entity_id} {a.details ? `· ${a.details}` : ''}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

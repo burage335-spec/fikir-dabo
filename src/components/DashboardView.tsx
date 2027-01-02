@@ -12,13 +12,14 @@ import {
   Filler,
 } from 'chart.js';
 import { Line, Doughnut } from 'react-chartjs-2';
-import { AlertTriangle, Calendar, ArrowUpRight, Printer } from 'lucide-react';
+import { AlertTriangle, Calendar, ArrowUpRight, Printer, RefreshCw } from 'lucide-react';
 import { apiFetch } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import { formatETB, type PageId } from '../types.ts';
 import { extractShopInfo, type ShopHeaderInfo } from '../utils/orderPdf.ts';
 import type { PrintableReportConfig } from '../utils/reportPdf.ts';
 import { ReportPrintModal } from './ReportPrintModal.tsx';
+import { computeDateRange } from './DateRangeFilterBar.tsx';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, ArcElement, Tooltip, Legend, Filler);
 
@@ -31,12 +32,22 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
   const { theme, t } = usePreferences();
   const isDark = theme === 'dark';
 
+  const getLocalIso = (offsetDays = 0) => {
+    const d = new Date();
+    d.setDate(d.getDate() + offsetDays);
+    return d.toLocaleDateString('en-CA');
+  };
   const [branchId, setBranchId] = useState('all');
-  const [dateFrom, setDateFrom] = useState(() => new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10));
-  const [dateTo, setDateTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [dateFrom, setDateFrom] = useState(() => getLocalIso(-29));
+  const [dateTo, setDateTo] = useState(() => {
+    const localIso = getLocalIso(0);
+    const utcIso = new Date().toISOString().slice(0, 10);
+    return utcIso > localIso ? utcIso : localIso;
+  });
   const [branches, setBranches] = useState<any[]>([]);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshTick, setRefreshTick] = useState(0);
   const [shopInfo, setShopInfo] = useState<ShopHeaderInfo>(() => extractShopInfo({}));
   const [printReport, setPrintReport] = useState<PrintableReportConfig | null>(null);
   const [creditFilter, setCreditFilter] = useState<'all' | 'owing'>('all');
@@ -47,12 +58,19 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
   }, []);
 
   useEffect(() => {
+    const onFocus = () => setRefreshTick((n) => n + 1);
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
+
+  useEffect(() => {
     setLoading(true);
-    apiFetch(`/api/dashboard?branchId=${branchId}&dateFrom=${dateFrom}&dateTo=${dateTo}`)
+    const localToday = new Date().toLocaleDateString('en-CA');
+    apiFetch(`/api/dashboard?branchId=${branchId}&dateFrom=${dateFrom}&dateTo=${dateTo}&today=${localToday}`)
       .then(setData)
       .catch(() => {})
       .finally(() => setLoading(false));
-  }, [branchId, dateFrom, dateTo]);
+  }, [branchId, dateFrom, dateTo, refreshTick]);
 
   if (loading && !data) {
     return (
@@ -65,6 +83,37 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
   }
 
   const k = data?.kpis || {};
+  const inv = data?.inventorySummary || {
+    totalQtyOnHand: 0,
+    finishedGoodsQty: 0,
+    finishedGoodsValue: 0,
+    rawMaterialsQty: 0,
+    rawMaterialsValue: 0,
+    activeBatchCount: 0,
+    periodMovementsCount: 0,
+    periodAddedQty: 0,
+    periodDeductedQty: 0,
+    periodTransfersCount: 0,
+    periodTransfersQty: 0,
+    periodAdjustmentsCount: 0,
+  };
+  const ds = data?.dispatchSummary || {
+    totalCount: 0,
+    posCount: 0,
+    posQty: 0,
+    posAmount: 0,
+    b2bCount: 0,
+    b2bQty: 0,
+    b2bAmount: 0,
+    pendingCount: 0,
+    dispatchedCount: 0,
+    deliveredCount: 0,
+    receivedCount: 0,
+    discrepancyCount: 0,
+    totalQty: 0,
+    totalAmount: 0,
+  };
+  const latestPayroll = data?.latestPayrollRun || null;
   const cs = data?.creditSummary || {
     totalClients: 0,
     clientsOwingCount: 0,
@@ -144,12 +193,47 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
               <option key={b.id} value={b.id}>{b.name}</option>
             ))}
           </select>
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-[#F4EFE8] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720]">
+            {[
+              { key: 'day' as const, label: t('Today') },
+              { key: 'week' as const, label: t('This Week') },
+              { key: 'month' as const, label: t('This Month') },
+            ].map((p) => {
+              const r = computeDateRange(p.key);
+              const active = dateFrom === r.fromDate && dateTo === r.toDate;
+              return (
+                <button
+                  key={p.key}
+                  type="button"
+                  onClick={() => {
+                    setDateFrom(r.fromDate);
+                    setDateTo(r.toDate);
+                  }}
+                  className={`px-2 py-1 text-[11px] font-medium rounded-md whitespace-nowrap cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#4A2C1D] dark:bg-[#B47B2B] text-white'
+                      : 'text-[#6B5E53] dark:text-[#B5A89B] hover:text-[#1F1713] dark:hover:text-[#F5EFE6]'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
           <div className="flex items-center gap-1.5 text-xs text-[#6B5E53] dark:text-[#B5A89B] bg-[#FAF8F5] dark:bg-[#241C17] border border-[#E8E2D9] dark:border-[#332720] rounded-lg px-2.5 py-1">
             <Calendar className="w-3.5 h-3.5" />
-            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="bg-transparent text-xs focus:outline-none dark:text-[#F5EFE6]" />
+            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="bg-transparent text-xs focus:outline-none dark:text-[#F5EFE6] font-mono-num" />
             <span>-</span>
-            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="bg-transparent text-xs focus:outline-none dark:text-[#F5EFE6]" />
+            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="bg-transparent text-xs focus:outline-none dark:text-[#F5EFE6] font-mono-num" />
           </div>
+          <button
+            type="button"
+            onClick={() => setRefreshTick((n) => n + 1)}
+            disabled={loading}
+            className="px-3 py-1.5 text-xs font-medium bg-[#FAF8F5] hover:bg-[#F1ECE4] dark:bg-[#241C17] dark:hover:bg-[#332720] text-[#4A2C1D] dark:text-[#E5B966] border border-[#E8E2D9] dark:border-[#332720] rounded-lg inline-flex items-center gap-1.5 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> {t('Refresh')}
+          </button>
           <button
             type="button"
             disabled={!data}
@@ -160,8 +244,10 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
                   : branches.find((b) => String(b.id) === String(branchId))?.name || `Branch ${branchId}`;
               setPrintReport({
                 reportKey: 'executive-operations-summary',
-                title: 'Executive Operations Summary Report',
-                subtitle: `${branchLabel} · Period: ${dateFrom} to ${dateTo}`,
+                docType: 'Report',
+                module: 'Dashboard',
+                title: t('Executive Operations Summary Report'),
+                subtitle: `${branchLabel} · ${t('Period')}: ${dateFrom} - ${dateTo}`,
                 defaultOrientation: 'portrait',
                 meta: [
                   { label: 'Branch Scope', value: branchLabel },
@@ -169,9 +255,9 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
                 ],
                 kpis: [
                   { label: "Today's Total Sales", value: formatETB(k.todaySales), tone: 'positive' },
+                  { label: 'Period Total Sales', value: formatETB(k.periodSales), tone: 'positive' },
                   { label: 'Daily Kitchen Expense', value: formatETB(k.todayKitchenExpense), tone: 'accent' },
                   { label: 'Net Profit', value: formatETB(k.netProfit), tone: Number(k.netProfit || 0) >= 0 ? 'positive' : 'negative' },
-                  { label: 'Cash & Bank', value: formatETB(k.cashBankBalance), tone: 'accent' },
                 ],
                 sections: [
                   {
@@ -182,14 +268,25 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
                       { key: 'amount', label: 'Value (ETB)', align: 'right' },
                     ],
                     rows: [
-                      { metric: "Today's Total Sales", detail: `${k.todayTransactions || 0} receipts`, amount: formatETB(k.todaySales) },
-                      { metric: 'Period Kitchen Expense', detail: `${k.todayKitchenEntries || 0} today logs`, amount: formatETB(k.periodKitchenExpense) },
+                      { metric: "Today's Total Sales (POS + Branches + B2B)", detail: `${k.todayTransactions || 0} records (${Number(k.todaySoldUnits || 0).toLocaleString()} units) · POS: ${formatETB(k.todayPosRetailSales)} · Branches: ${formatETB(k.todayBranchDispatchSales)} · B2B: ${formatETB(k.todayB2BSales)}`, amount: formatETB(k.todaySales) },
+                      { metric: 'Period Total Sales (POS + Branches + B2B)', detail: `${k.periodTransactions || 0} records (${Number(k.periodSoldUnits || 0).toLocaleString()} units) · POS: ${formatETB(k.periodPosRetailSales)} · Branches: ${formatETB(k.periodBranchDispatchSales)} · B2B: ${formatETB(k.periodB2BSales)}`, amount: formatETB(k.periodSales) },
+                      { metric: 'Today / Yesterday Kitchen Expense', detail: `${k.todayKitchenEntries || 0} today · ${k.yesterdayKitchenEntries || 0} yesterday (${formatETB(k.yesterdayKitchenExpense)})`, amount: formatETB(k.todayKitchenExpense) },
+                      { metric: 'Period Kitchen Expense', detail: `${k.periodKitchenEntries || 0} logs in selected period`, amount: formatETB(k.periodKitchenExpense) },
+                      { metric: 'Staff Meal Consumption (Period)', detail: `${k.periodStaffMealEntries || 0} logs · Today: ${formatETB(k.todayStaffMealExpense)}`, amount: formatETB(k.periodStaffMealExpense) },
+                      { metric: 'Maintenance Expenses (Period)', detail: `${k.periodMaintenanceEntries || 0} logs · ${k.pendingMaintenanceCount || 0} pending`, amount: formatETB(k.periodMaintenanceExpense) },
+                      { metric: 'Insurance Annualized Premium', detail: `${k.activeInsuranceCount || 0} active policies (${k.expiringInsuranceCount || 0} expiring in 30d)`, amount: formatETB(k.insuranceAnnualPremium) },
+                      { metric: 'Daily Production Cost (Period)', detail: `${Number(k.periodProducedUnits || 0).toLocaleString()} units produced · ${Number(k.periodWastageQty || 0).toLocaleString()} wastage`, amount: formatETB(k.periodProductionCost) },
+                      { metric: 'Store Requests & Stock Issues', detail: `${k.pendingStoreRequests || 0} pending req · ${k.periodStockIssues || 0} issues`, amount: formatETB(k.periodStockIssueValue) },
+                      { metric: 'Goods Received (GRN)', detail: `${k.periodGrnCount || 0} receipts in period`, amount: formatETB(k.periodGrnValue) },
+                      { metric: 'POS & B2B Dispatches (Counted as Sold)', detail: `${ds.posCount || 0} Branch (${formatETB(ds.posAmount)}) + ${ds.b2bCount || 0} B2B (${formatETB(ds.b2bAmount)}) · ${Number(ds.totalQty || 0).toLocaleString()} qty`, amount: formatETB(ds.totalAmount) },
+                      { metric: 'B2B Credit Collections (Period)', detail: `${k.periodCreditCollectionsCount || 0} payments recorded`, amount: formatETB(k.periodCreditCollections) },
+                      { metric: 'Payroll Runs', detail: latestPayroll ? `${latestPayroll.payroll_no} (${latestPayroll.period_month}) · ${latestPayroll.status}` : `${k.payrollRunsCount || 0} runs`, amount: formatETB(latestPayroll?.total_net || 0) },
                       { metric: 'Permanent Monthly Expenses', detail: `${pes.activeCount} active schedules (Rent, Water, Electricity, Firewood, Staff Meal, Payroll)`, amount: formatETB(pes.totalMonthly) },
-                      { metric: 'Monthly Sales', detail: 'Incl. VAT & corporate', amount: formatETB(k.monthSales) },
+                      { metric: 'Monthly Sales', detail: 'Consolidated POS retail, branch dispatches & B2B orders', amount: formatETB(k.monthSales) },
                       { metric: 'Gross Profit', detail: 'Net sales minus COGS', amount: formatETB(k.grossProfit) },
                       { metric: 'Net Profit', detail: `After ${formatETB(k.totalExpenses)} expenses`, amount: formatETB(k.netProfit) },
                       { metric: 'Cash & Bank Balances', detail: 'Cash, CBE, Dashen & Telebirr', amount: formatETB(k.cashBankBalance) },
-                      { metric: 'Current Inventory Valuation', detail: 'FIFO warehouse valuation', amount: formatETB(k.inventoryValue) },
+                      { metric: 'Current Inventory & Stock Activity', detail: `${Number(inv.finishedGoodsQty || 0).toLocaleString()} FG · ${Number(inv.rawMaterialsQty || 0).toLocaleString()} Raw · ${inv.periodMovementsCount || 0} moves (+${inv.periodAddedQty || 0}/-${inv.periodDeductedQty || 0})`, amount: formatETB(k.inventoryValue) },
                       { metric: 'Receivables / Payables', detail: `Payable: ${formatETB(k.supplierBalances)}`, amount: formatETB(k.customerBalances) },
                     ],
                   },
@@ -249,6 +346,23 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
                       status: c.status,
                     })),
                   },
+                  {
+                    title: 'Live System Activity Feed (All Modules)',
+                    columns: [
+                      { key: 'date', label: 'Date' },
+                      { key: 'module', label: 'Module' },
+                      { key: 'refNo', label: 'Ref #' },
+                      { key: 'title', label: 'Details' },
+                      { key: 'amount', label: 'Amount (ETB)', align: 'right' },
+                    ],
+                    rows: (data?.recentActivityFeed || []).map((a: any) => ({
+                      date: a.date,
+                      module: a.module,
+                      refNo: a.refNo || '-',
+                      title: `${a.title || ''}${a.detail ? ` — ${a.detail}` : ''}`,
+                      amount: formatETB(a.amount),
+                    })),
+                  },
                 ],
               });
             }}
@@ -287,20 +401,42 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
 
       {/* 1. Revenues Summary */}
       <section className="space-y-2.5">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Revenue Summary')}</h3>
-            <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Completed POS & retail sales tracked separately by period')}</p>
+            <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+              {t('Consolidated POS retail sales + finished goods dispatched to branches & B2B clients (counted as sold)')}
+            </p>
           </div>
-          <button type="button" onClick={() => onNavigate('sales')} className="text-xs font-medium text-[#15803D] dark:text-[#4ADE80] hover:underline whitespace-nowrap">
-            {t('All Sales')} →
-          </button>
+          <div className="flex items-center gap-3">
+            <span className="font-mono-num text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+              {t('Period')}: <span className="font-semibold text-[#15803D] dark:text-[#4ADE80]">{formatETB(k.periodSales)}</span> ({Number(k.periodSoldUnits || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} {t('units')})
+            </span>
+            <button type="button" onClick={() => onNavigate('sales')} className="text-xs font-medium text-[#15803D] dark:text-[#4ADE80] hover:underline whitespace-nowrap">
+              {t('All Sales')} →
+            </button>
+          </div>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           {[
-            { label: t("Today's Revenue"), value: formatETB(k.todaySales), sub: `${k.todayTransactions || 0} ${t('completed receipts')}`, target: 'sales' as PageId },
-            { label: t('Weekly Revenue (7 Days)'), value: formatETB(k.weekSales), sub: `${k.weekTransactions || 0} ${t('completed receipts')}`, target: 'sales' as PageId },
-            { label: t('Monthly Revenue'), value: formatETB(k.monthSales), sub: `${k.monthTransactions || 0} ${t('completed receipts')} · ${t('Net excl. VAT')}: ${formatETB(k.monthNetSales)}`, target: 'business_reports' as PageId },
+            {
+              label: t("Today's Revenue"),
+              value: formatETB(k.todaySales),
+              sub: `${k.todayTransactions || 0} ${t('records')} · ${Number(k.todaySoldUnits || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${t('units')} · ${t('POS')}: ${formatETB(k.todayPosRetailSales)} · ${t('Branches')}: ${formatETB(k.todayBranchDispatchSales)} · B2B: ${formatETB(k.todayB2BSales)}`,
+              target: 'sales' as PageId,
+            },
+            {
+              label: t('Weekly Revenue (7 Days)'),
+              value: formatETB(k.weekSales),
+              sub: `${k.weekTransactions || 0} ${t('records')} · ${t('POS')}: ${formatETB(k.weekPosRetailSales)} · ${t('Branches')}: ${formatETB(k.weekBranchDispatchSales)} · B2B: ${formatETB(k.weekB2BSales)}`,
+              target: 'sales' as PageId,
+            },
+            {
+              label: t('Monthly Revenue'),
+              value: formatETB(k.monthSales),
+              sub: `${k.monthTransactions || 0} ${t('records')} · ${t('POS')}: ${formatETB(k.monthPosRetailSales)} · ${t('Branches')}: ${formatETB(k.monthBranchDispatchSales)} · B2B: ${formatETB(k.monthB2BSales)}`,
+              target: 'business_reports' as PageId,
+            },
           ].map((card) => (
             <button
               key={card.label}
@@ -313,7 +449,7 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
                 <ArrowUpRight className="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 text-[#15803D] dark:text-[#4ADE80] transition-opacity" />
               </div>
               <div className="font-mono-num text-xl font-semibold text-[#15803D] dark:text-[#4ADE80] mt-1.5">{card.value}</div>
-              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1">{card.sub}</div>
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1 leading-snug">{card.sub}</div>
             </button>
           ))}
         </div>
@@ -337,11 +473,36 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
           {[
-            { label: t('Daily Kitchen Expense'), value: formatETB(k.todayKitchenExpense), sub: `${k.todayKitchenEntries || 0} ${t('logs today')} · ${t('Operating')}: ${formatETB(k.todayOperatingExpense)}`, target: 'production' as PageId },
-            { label: t('Weekly Kitchen Expense'), value: formatETB(k.weekKitchenExpense), sub: `${k.weekKitchenEntries || 0} ${t('logs (7 days)')} · ${t('Operating')}: ${formatETB(k.weekOperatingExpense)}`, target: 'production' as PageId },
-            { label: t('Monthly Kitchen Expense'), value: formatETB(k.monthKitchenExpense), sub: `${k.monthKitchenEntries || 0} ${t('logs this month')} · ${t('Total')}: ${formatETB(k.monthTotalExpense)}`, target: 'production' as PageId },
-            { label: t('Approved Operating Expenses'), value: formatETB(k.totalExpenses), sub: `${t('This month')}: ${formatETB(k.monthOperatingExpense)}`, target: 'expenses' as PageId },
-            { label: t('Permanent Monthly Expenses'), value: formatETB(pes.facilitiesMonthly), sub: `${t('Incl. Payroll')}: ${formatETB(pes.totalMonthly)} · ${pes.activeCount} ${t('items')}`, target: 'expenses' as PageId },
+            {
+              label: t('Daily Kitchen Expense'),
+              value: formatETB(k.todayKitchenExpense),
+              sub: `${t('Yesterday')}: ${formatETB(k.yesterdayKitchenExpense)} (${k.yesterdayKitchenEntries || 0}) · ${k.todayKitchenEntries || 0} ${t('logs today')}${k.latestKitchenDate && k.latestKitchenDate !== data?.meta?.today && k.latestKitchenDate !== data?.meta?.yesterday ? ` · ${t('Latest')}: ${k.latestKitchenDate} (${formatETB(k.latestKitchenExpense)})` : ''}`,
+              target: 'production' as PageId,
+            },
+            {
+              label: t('Weekly Kitchen Expense'),
+              value: formatETB(k.weekKitchenExpense),
+              sub: `${k.weekKitchenEntries || 0} ${t('logs (7 days)')} · ${t('Total')}: ${formatETB(k.weekTotalExpense)}`,
+              target: 'production' as PageId,
+            },
+            {
+              label: t('Monthly Kitchen Expense'),
+              value: formatETB(k.monthKitchenExpense),
+              sub: `${k.monthKitchenEntries || 0} ${t('logs this month')} · ${t('Total')}: ${formatETB(k.monthTotalExpense)}`,
+              target: 'production' as PageId,
+            },
+            {
+              label: t('Approved Operating Expenses'),
+              value: formatETB(k.totalExpenses),
+              sub: `${t('This month')}: ${formatETB(k.monthOperatingExpense)} · ${t('Staff Meal')}: ${formatETB(k.monthStaffMealExpense)}`,
+              target: 'expenses' as PageId,
+            },
+            {
+              label: t('Permanent Monthly Expenses'),
+              value: formatETB(pes.facilitiesMonthly),
+              sub: `${t('Incl. Payroll')}: ${formatETB(pes.totalMonthly)} · ${pes.activeCount} ${t('items')}`,
+              target: 'expenses' as PageId,
+            },
           ].map((card) => (
             <button
               key={card.label}
@@ -354,7 +515,7 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
                 <ArrowUpRight className="w-3.5 h-3.5 shrink-0 opacity-0 group-hover:opacity-100 text-[#B91C1C] dark:text-[#F87171] transition-opacity" />
               </div>
               <div className="font-mono-num text-xl font-semibold text-[#B91C1C] dark:text-[#F87171] mt-1.5">{card.value}</div>
-              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1">{card.sub}</div>
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1 leading-snug">{card.sub}</div>
             </button>
           ))}
         </div>
@@ -413,6 +574,104 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
                 );
               })}
           </div>
+        </div>
+      </section>
+
+      {/* 2b. Integrated Operations Overview (All Modules) */}
+      <section className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Integrated Operations Overview')}</h3>
+            <p className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+              {t('Live consolidated activity across staff meals, maintenance, insurance, production, store requests, purchasing, dispatches, collections, and payroll')}
+            </p>
+          </div>
+          <span className="font-mono-num text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+            {dateFrom} — {dateTo}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          {[
+            {
+              label: t('Staff Meal Consumption'),
+              value: formatETB(k.periodStaffMealExpense),
+              sub: `${k.periodStaffMealEntries || 0} ${t('logs')} · ${t('Today')}: ${formatETB(k.todayStaffMealExpense)} · ${t('Yesterday')}: ${formatETB(k.yesterdayStaffMealExpense)}`,
+              target: 'expenses' as PageId,
+              tone: 'text-[#B91C1C] dark:text-[#F87171]',
+            },
+            {
+              label: t('Maintenance Expenses'),
+              value: formatETB(k.periodMaintenanceExpense),
+              sub: `${k.periodMaintenanceEntries || 0} ${t('logs')} · ${k.pendingMaintenanceCount || 0} ${t('pending approval')}`,
+              target: 'maintenance_expenses' as PageId,
+              tone: 'text-[#B91C1C] dark:text-[#F87171]',
+            },
+            {
+              label: t('Insurance Policies'),
+              value: formatETB(k.insuranceAnnualPremium),
+              sub: `${k.activeInsuranceCount || 0} ${t('active policies')} · ${k.expiringInsuranceCount || 0} ${t('expiring within 30 days')}`,
+              target: 'insurance_records' as PageId,
+              tone: 'text-[#4A2C1D] dark:text-[#E5B966]',
+            },
+            {
+              label: t('Daily Production & Wastage'),
+              value: `${Number(k.periodProducedUnits || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${t('units')}`,
+              sub: `${t('Cost')}: ${formatETB(k.periodProductionCost)} · ${t('Wastage')}: ${Number(k.periodWastageQty || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
+              target: 'production' as PageId,
+              tone: 'text-[#15803D] dark:text-[#4ADE80]',
+            },
+            {
+              label: t('Store Requests & Stock Issues'),
+              value: formatETB(k.periodStockIssueValue),
+              sub: `${k.pendingStoreRequests || 0} ${t('pending requests')} · ${k.periodStoreRequests || 0} ${t('total req')} · ${k.periodStockIssues || 0} ${t('issues')}`,
+              target: 'stock_issuing' as PageId,
+              tone: 'text-[#4A2C1D] dark:text-[#E5B966]',
+            },
+            {
+              label: t('Purchasing & Receiving (GRN)'),
+              value: formatETB(k.periodGrnValue),
+              sub: `${k.periodGrnCount || 0} ${t('GRNs received')} · ${k.pendingPurchasesCount || 0} ${t('open POs')} (${formatETB(k.pendingPurchasesValue)})`,
+              target: 'purchasing' as PageId,
+              tone: 'text-[#4A2C1D] dark:text-[#E5B966]',
+            },
+            {
+              label: t('POS & B2B Dispatches (Sold)'),
+              value: formatETB(ds.totalAmount),
+              sub: `${ds.posCount || 0} ${t('Branch')} (${formatETB(ds.posAmount)}) · ${ds.b2bCount || 0} B2B (${formatETB(ds.b2bAmount)}) · ${Number(ds.totalQty || 0).toLocaleString('en-US')} qty (${ds.pendingCount} ${t('Pending')}, ${ds.receivedCount} ${t('Received')})`,
+              target: 'pos' as PageId,
+              tone: 'text-[#15803D] dark:text-[#4ADE80]',
+            },
+            {
+              label: t('B2B Credit Collections'),
+              value: formatETB(k.periodCreditCollections),
+              sub: `${k.periodCreditCollectionsCount || 0} ${t('payments')} · ${t('Today')}: ${formatETB(k.todayCreditCollections)} · ${t('This month')}: ${formatETB(k.monthCreditCollections)}`,
+              target: 'credit_orders' as PageId,
+              tone: 'text-[#15803D] dark:text-[#4ADE80]',
+            },
+            {
+              label: t('Payroll Runs'),
+              value: latestPayroll ? formatETB(latestPayroll.total_net) : formatETB(0),
+              sub: latestPayroll
+                ? `${latestPayroll.payroll_no} (${latestPayroll.period_month}) · ${t(latestPayroll.status)}`
+                : `${k.payrollRunsCount || 0} ${t('payroll runs recorded')}`,
+              target: 'payroll' as PageId,
+              tone: 'text-[#1F1713] dark:text-[#F5EFE6]',
+            },
+          ].map((card) => (
+            <button
+              key={card.label}
+              type="button"
+              onClick={() => onNavigate(card.target)}
+              className="text-left bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] hover:border-[#B47B2B] dark:hover:border-[#D9A441] rounded-xl p-4 transition-colors group"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+                <span className="font-medium">{card.label}</span>
+                <ArrowUpRight className="w-3.5 h-3.5 shrink-0 opacity-0 group-hover:opacity-100 text-[#B47B2B] dark:text-[#E5B966] transition-opacity" />
+              </div>
+              <div className={`font-mono-num text-lg font-semibold mt-1.5 ${card.tone}`}>{card.value}</div>
+              <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-1 leading-snug">{card.sub}</div>
+            </button>
+          ))}
         </div>
       </section>
 
@@ -514,12 +773,33 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
         </div>
       </section>
 
-      {/* Operational Snapshot Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      {/* Operational Snapshot & Inventory Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {[
-          { label: t('Current Inventory Value'), value: formatETB(k.inventoryValue), sub: 'FIFO warehouse valuation', target: 'inventory' as PageId },
-          { label: t('Pending Purchases'), value: formatETB(k.pendingPurchasesValue), sub: `${k.pendingPurchasesCount || 0} open POs`, target: 'purchasing' as PageId },
-          { label: t('Supplier Payables'), value: formatETB(k.supplierBalances), sub: `${t('Customer Balances')}: ${formatETB(k.customerBalances)}`, target: 'suppliers' as PageId },
+          {
+            label: t('Current Inventory Value'),
+            value: formatETB(k.inventoryValue),
+            sub: `${Number(inv.finishedGoodsQty || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${t('FG')} · ${Number(inv.rawMaterialsQty || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${t('Raw')} · ${inv.activeBatchCount || 0} ${t('batches')}`,
+            target: 'inventory' as PageId,
+          },
+          {
+            label: t('Stock Movements & Transfers'),
+            value: `${inv.periodMovementsCount || 0} ${t('moves')}`,
+            sub: `+${Number(inv.periodAddedQty || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} / -${Number(inv.periodDeductedQty || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} · ${inv.periodTransfersCount || 0} ${t('branch transfers')}`,
+            target: 'inventory' as PageId,
+          },
+          {
+            label: t('Pending Purchases'),
+            value: formatETB(k.pendingPurchasesValue),
+            sub: `${k.pendingPurchasesCount || 0} ${t('open POs')} · ${k.periodGrnCount || 0} ${t('GRNs')}`,
+            target: 'purchasing' as PageId,
+          },
+          {
+            label: t('Supplier Payables'),
+            value: formatETB(k.supplierBalances),
+            sub: `${t('Customer Balances')}: ${formatETB(k.customerBalances)}`,
+            target: 'suppliers' as PageId,
+          },
         ].map((card) => (
           <button
             key={card.label}
@@ -532,7 +812,7 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
               <ArrowUpRight className="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 text-[#B47B2B] dark:text-[#E5B966] transition-opacity" />
             </div>
             <div className="font-mono-num text-lg font-semibold text-[#1F1713] dark:text-[#F5EFE6] mt-1">{card.value}</div>
-            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5">{card.sub}</div>
+            <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mt-0.5 leading-snug">{card.sub}</div>
           </button>
         ))}
       </div>
@@ -791,22 +1071,42 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
           </div>
         </div>
 
-        {/* Recent Transactions & Attendance */}
+        {/* Recent Sales, Branch Dispatches, B2B Orders & Attendance */}
         <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5">
           <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Recent POS & Attendance')}</h3>
+            <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Recent Sales & Dispatches')}</h3>
             <button onClick={() => onNavigate('sales')} className="text-xs text-[#B47B2B] dark:text-[#E5B966] hover:underline">{t('All Sales')}</button>
           </div>
           <div className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A] text-xs">
-            {(data?.recentTransactions || []).slice(0, 4).map((tx: any) => (
-              <div key={tx.id} className="py-2 flex items-center justify-between gap-2">
-                <div>
-                  <div className="font-mono-num font-medium text-[#1F1713] dark:text-[#F5EFE6]">{tx.receipt_no}</div>
-                  <div className="text-[#6B5E53] dark:text-[#B5A89B]">{tx.payment_method} · {tx.branch_name.split(' ')[0]}</div>
-                </div>
-                <span className="font-mono-num font-semibold text-[#15803D] dark:text-[#4ADE80]">{formatETB(tx.total_amount)}</span>
+            {(data?.recentTransactions || []).length === 0 ? (
+              <div className="py-5 text-center text-[#6B5E53] dark:text-[#B5A89B]">
+                {t('No POS sales, branch dispatches, or B2B orders recorded for this period yet.')}
               </div>
-            ))}
+            ) : (
+              (data?.recentTransactions || []).slice(0, 5).map((tx: any, idx: number) => (
+                <div key={tx.uid || tx.id || idx} className="py-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono-num font-medium text-[#1F1713] dark:text-[#F5EFE6] flex items-center gap-1.5">
+                      <span>{tx.receipt_no}</span>
+                      {tx.channel && (
+                        <span className="text-[10px] font-sans text-[#B47B2B] dark:text-[#E5B966]">
+                          · {t(tx.channel)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[#6B5E53] dark:text-[#B5A89B] truncate">
+                      {tx.customer_name || tx.branch_name}
+                      {tx.item_summary ? ` · ${tx.item_summary}` : ` · ${tx.payment_method}`}
+                      {tx.total_qty ? ` (${tx.total_qty} qty)` : ''}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-mono-num font-semibold text-[#15803D] dark:text-[#4ADE80]">{formatETB(tx.total_amount)}</div>
+                    <div className="text-[10px] text-[#6B5E53] dark:text-[#B5A89B]">{t(tx.status || 'Completed')}</div>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
           <div className="mt-4 pt-3 border-t border-[#F1ECE4] dark:border-[#2A201A] flex items-center justify-between text-xs">
             <span className="text-[#6B5E53] dark:text-[#B5A89B]">{t('Staff Attendance Today:')}</span>
@@ -821,6 +1121,106 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
         </div>
       </div>
 
+      {/* Live System Activity Feed (All Modules) & Recent Inventory Movements */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div>
+              <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Live System Activity Feed (All Modules)')}</h3>
+              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+                {t('Latest submissions across POS, branch dispatches, B2B orders, inventory, kitchen consumption, production, and expenses')}
+              </p>
+            </div>
+            <span className="font-mono-num text-[11px] text-[#6B5E53] dark:text-[#B5A89B]">
+              {(data?.recentActivityFeed || []).length} {t('recent records')}
+            </span>
+          </div>
+          {(data?.recentActivityFeed || []).length === 0 ? (
+            <div className="py-8 text-center text-xs text-[#6B5E53] dark:text-[#B5A89B] border border-dashed border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+              {t('No operational records submitted in this date range yet.')}
+            </div>
+          ) : (
+            <div className="overflow-x-auto max-h-80 overflow-y-auto border border-[#F1ECE4] dark:border-[#2A201A] rounded-lg">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-[#FAF8F5] dark:bg-[#241C17] border-b border-[#E8E2D9] dark:border-[#332720] text-[#6B5E53] dark:text-[#B5A89B]">
+                  <tr>
+                    <th className="text-left px-3 py-2 font-medium">{t('Date')}</th>
+                    <th className="text-left px-3 py-2 font-medium">{t('Module')}</th>
+                    <th className="text-left px-3 py-2 font-medium">{t('Reference & Details')}</th>
+                    <th className="text-left px-3 py-2 font-medium">{t('Status')}</th>
+                    <th className="text-right px-3 py-2 font-medium">{t('Amount')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A]">
+                  {(data?.recentActivityFeed || []).map((act: any) => (
+                    <tr
+                      key={act.id}
+                      onClick={() => act.pageTarget && onNavigate(act.pageTarget as PageId)}
+                      className="hover:bg-[#FAF8F5] dark:hover:bg-[#241C17] cursor-pointer transition-colors"
+                    >
+                      <td className="px-3 py-2 font-mono-num text-[#6B5E53] dark:text-[#B5A89B] whitespace-nowrap">{act.date}</td>
+                      <td className="px-3 py-2 font-medium text-[#4A2C1D] dark:text-[#E5B966] whitespace-nowrap">{t(act.module)}</td>
+                      <td className="px-3 py-2 max-w-xs">
+                        <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6] truncate">
+                          <span className="font-mono-num text-[#6B5E53] dark:text-[#B5A89B] mr-1.5">{act.refNo}</span>
+                          {act.title}
+                        </div>
+                        {act.detail && (
+                          <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] truncate">{act.detail}</div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap text-[#6B5E53] dark:text-[#B5A89B]">{t(act.status || 'Recorded')}</td>
+                      <td className="px-3 py-2 text-right font-mono-num font-semibold text-[#1F1713] dark:text-[#F5EFE6] whitespace-nowrap">
+                        {formatETB(act.amount)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5">
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Recent Inventory Movements')}</h3>
+              <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
+                {inv.periodMovementsCount || 0} {t('moves')} · +{Number(inv.periodAddedQty || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} / -{Number(inv.periodDeductedQty || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}
+              </p>
+            </div>
+            <button onClick={() => onNavigate('inventory')} className="text-xs font-medium text-[#B47B2B] dark:text-[#E5B966] hover:underline whitespace-nowrap">
+              {t('Inventory')}
+            </button>
+          </div>
+          {(data?.recentStockMovements || []).length === 0 ? (
+            <div className="py-8 text-center text-xs text-[#6B5E53] dark:text-[#B5A89B] border border-dashed border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+              {t('No inventory stock movements logged in this period.')}
+            </div>
+          ) : (
+            <div className="divide-y divide-[#F1ECE4] dark:divide-[#2A201A] text-xs max-h-80 overflow-y-auto">
+              {(data?.recentStockMovements || []).map((mv: any) => {
+                const qtyNum = Number(mv.qty_change || 0);
+                const isPos = qtyNum >= 0;
+                return (
+                  <div key={mv.id} className="py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-medium text-[#1F1713] dark:text-[#F5EFE6] truncate">{t(mv.product_name)}</div>
+                      <div className="text-[11px] text-[#6B5E53] dark:text-[#B5A89B] truncate">
+                        {t(mv.movement_type)} · {mv.warehouse_name || '-'} · {String(mv.created_at || '').slice(0, 10)}
+                      </div>
+                    </div>
+                    <span className={`font-mono-num font-semibold whitespace-nowrap ${isPos ? 'text-[#15803D] dark:text-[#4ADE80]' : 'text-[#B91C1C] dark:text-[#F87171]'}`}>
+                      {isPos ? '+' : ''}{qtyNum} {mv.unit}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Daily Kitchen Expense & Material Consumption */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-5">
@@ -828,8 +1228,15 @@ export function DashboardView({ onNavigate, userName }: DashboardViewProps) {
             <div>
               <h3 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{t('Daily Kitchen Expense')}</h3>
               <p className="text-xs text-[#6B5E53] dark:text-[#B5A89B]">
-                Today: <span className="font-mono-num font-semibold text-[#4A2C1D] dark:text-[#E5B966]">{formatETB(k.todayKitchenExpense)}</span> · Period:{' '}
+                {t('Today')}: <span className="font-mono-num font-semibold text-[#4A2C1D] dark:text-[#E5B966]">{formatETB(k.todayKitchenExpense)}</span> · {t('Yesterday')}:{' '}
+                <span className="font-mono-num font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{formatETB(k.yesterdayKitchenExpense)}</span> · {t('Period')}:{' '}
                 <span className="font-mono-num font-semibold text-[#1F1713] dark:text-[#F5EFE6]">{formatETB(k.periodKitchenExpense)}</span>
+                {k.latestKitchenDate && k.latestKitchenDate !== data?.meta?.today && k.latestKitchenDate !== data?.meta?.yesterday && (
+                  <>
+                    {' '}· {t('Latest')} ({k.latestKitchenDate}):{' '}
+                    <span className="font-mono-num font-semibold text-[#B47B2B] dark:text-[#E5B966]">{formatETB(k.latestKitchenExpense)}</span>
+                  </>
+                )}
               </p>
             </div>
             <button

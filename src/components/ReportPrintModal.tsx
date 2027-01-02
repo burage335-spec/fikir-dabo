@@ -5,6 +5,7 @@ import { apiFetch } from '../api.ts';
 import { usePreferences } from '../i18n.tsx';
 import type { ShopHeaderInfo } from '../utils/orderPdf.ts';
 import { downloadReportPdf, generateReportPdf, type PrintableReportConfig } from '../utils/reportPdf.ts';
+import { archiveGeneratedDocument } from '../utils/documentArchive.ts';
 
 interface DetectedPrinterOption {
   id: string;
@@ -179,6 +180,15 @@ export function ReportPrintModal({ report, shop, userName, onClose }: ReportPrin
             copies,
           }),
         });
+        await archiveGeneratedDocument({
+          docType: report.docType || 'Report',
+          module: report.module || 'Reports',
+          title: report.title,
+          refNo: report.refNo || report.reportKey,
+          department: report.department || 'All Departments',
+          status: 'Printed',
+          payload: report,
+        });
         setPrintStatus({
           type: 'ok',
           text: `${t('Sent to printer')}: ${selectedPrinter.name} (${copies} ${copies === 1 ? 'copy' : 'copies'}).`,
@@ -191,6 +201,15 @@ export function ReportPrintModal({ report, shop, userName, onClose }: ReportPrin
       return;
     }
 
+    void archiveGeneratedDocument({
+      docType: report.docType || 'Report',
+      module: report.module || 'Reports',
+      title: report.title,
+      refNo: report.refNo || report.reportKey,
+      department: report.department || 'All Departments',
+      status: 'Printed',
+      payload: report,
+    });
     triggerBrowserPrint();
   };
 
@@ -405,11 +424,16 @@ export function ReportPrintModal({ report, shop, userName, onClose }: ReportPrin
             {/* Shop Header */}
             {includeHeader && (
               <div className="border-t-4 border-[#4A2C1D] pt-3 pb-3.5 border-b-2 border-b-[#B47B2B] flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <h1 className="font-display text-xl font-bold text-[#1F1713] tracking-tight">
-                    {shop.companyName.toUpperCase()}
-                  </h1>
-                  <p className="text-[11px] text-[#6B5E53] mt-0.5">{shop.address}</p>
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-lg bg-[#4A2C1D] border-2 border-[#B47B2B] flex items-center justify-center text-[#E5B966] font-display font-bold text-lg shrink-0">
+                    F
+                  </div>
+                  <div>
+                    <h1 className="font-display text-xl font-bold text-[#1F1713] tracking-tight">
+                      {shop.companyName.toUpperCase()}
+                    </h1>
+                    <p className="text-[11px] text-[#6B5E53] mt-0.5">{shop.address}</p>
+                  </div>
                 </div>
                 <div className="text-left sm:text-right space-y-0.5 text-[11px]">
                   <div className="font-mono-num font-semibold text-[#1F1713]">TIN: {shop.tin}</div>
@@ -552,21 +576,21 @@ export function ReportPrintModal({ report, shop, userName, onClose }: ReportPrin
             {includeSignatures && (
               <div className="pt-3 border-t border-[#D6CEC3] space-y-2.5">
                 <div className="text-[11px] font-bold text-[#4A2C1D] uppercase tracking-wider">
-                  Verification &amp; Management Authorization
+                  {t('Verification & Management Authorization')}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {[
-                    { role: 'Prepared By', val: userName || '' },
-                    { role: 'Checked / Reviewed By', val: '' },
-                    { role: 'Approved By (Manager / Owner)', val: '' },
+                    { role: t('Prepared By'), val: userName || '' },
+                    { role: t('Checked / Reviewed By'), val: '' },
+                    { role: t('Approved By (Manager / Owner)'), val: '' },
                   ].map((s) => (
                     <div key={s.role} className="bg-[#FAF8F5] border border-[#D6CEC3] rounded-lg p-3 space-y-2">
                       <div className="text-xs font-bold text-[#1F1713]">{s.role}</div>
                       <div className="border-b border-dashed border-[#B8ACA0] pb-1 text-[11px]">
-                        Name: <span className="font-medium">{s.val}</span>
+                        {t('Name')}: <span className="font-medium">{s.val}</span>
                       </div>
-                      <div className="border-b border-dashed border-[#B8ACA0] pb-1 text-[11px]">Signature:</div>
-                      <div className="border-b border-dashed border-[#B8ACA0] pb-1 text-[11px]">Date:</div>
+                      <div className="border-b border-dashed border-[#B8ACA0] pb-1 text-[11px]">{t('Signature')}:</div>
+                      <div className="border-b border-dashed border-[#B8ACA0] pb-1 text-[11px]">{t('Date')}:</div>
                     </div>
                   ))}
                 </div>

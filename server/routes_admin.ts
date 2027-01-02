@@ -2717,25 +2717,38 @@ adminRouter.get('/dispatches', requireAuth, (req, res) => {
   }
 
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  const records = db
-    .prepare(
-      `SELECT d.*,
-              b.code as branch_code, b.name as branch_name,
-              c.code as customer_code, c.name as customer_name, c.tin_number as customer_tin,
-              co.order_no as credit_order_no
-       FROM dispatch_records d
-       LEFT JOIN branches b ON b.id = d.branch_id
-       LEFT JOIN customers c ON c.id = d.customer_id
-       LEFT JOIN credit_orders co ON co.id = d.credit_order_id
-       ${whereSql}
-       ORDER BY d.id DESC
-       LIMIT 250`
-    )
-    .all(...params) as any[];
+  const parseItems = (raw: any): any[] => {
+    try {
+      const parsed = JSON.parse(String(raw || '[]'));
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
 
-  const allDispatches = db
-    .prepare('SELECT id, dispatch_no, target_type, branch_id, customer_id, status, dispatch_date, total_qty, total_amount, dispatched_by_name, dispatched_at, received_by_name, received_at, item_summary FROM dispatch_records ORDER BY id DESC')
-    .all() as any[];
+  const records = (
+    db
+      .prepare(
+        `SELECT d.*,
+                b.code as branch_code, b.name as branch_name,
+                c.code as customer_code, c.name as customer_name, c.tin_number as customer_tin,
+                co.order_no as credit_order_no
+         FROM dispatch_records d
+         LEFT JOIN branches b ON b.id = d.branch_id
+         LEFT JOIN customers c ON c.id = d.customer_id
+         LEFT JOIN credit_orders co ON co.id = d.credit_order_id
+         ${whereSql}
+         ORDER BY d.id DESC
+         LIMIT 250`
+      )
+      .all(...params) as any[]
+  ).map((r) => ({ ...r, items: parseItems(r.items_json) }));
+
+  const allDispatches = (
+    db
+      .prepare('SELECT id, dispatch_no, target_type, branch_id, customer_id, status, dispatch_date, total_qty, total_amount, dispatched_by_name, dispatched_at, received_by_name, received_at, item_summary, items_json, driver_name, vehicle_no, notes FROM dispatch_records ORDER BY id DESC')
+      .all() as any[]
+  ).map((r) => ({ ...r, items: parseItems(r.items_json) }));
 
   // Build station-level summary cards for EVERY active POS station (and retail branches)
   const branchRows = db
@@ -2827,6 +2840,7 @@ adminRouter.post('/dispatches', requireAuth, (req, res) => {
     itemSummary,
     totalQty,
     totalAmount,
+    items: rawItems,
     driverName,
     vehicleNo,
     notes,
@@ -2861,14 +2875,63 @@ adminRouter.post('/dispatches', requireAuth, (req, res) => {
     attributionLabel = `${cust.code} · ${cust.name}`;
   }
 
-  const cleanSummary = String(itemSummary || '').trim();
+  // Normalize optional structured finished-goods line items
+  const normalizedItems: Array<{
+    productId: number;
+    productName: string;
+    unit: string;
+    qty: number;
+    unitPrice: number;
+    lineTotal: number;
+  }> = [];
+
+  if (Array.isArray(rawItems)) {
+    const findProd = db.prepare('SELECT id, name, unit, selling_price FROM products WHERE id = ? AND is_active = 1');
+    for (const row of rawItems) {
+      const pid = Number(row?.productId || 0);
+      const lineQty = Number(row?.qty || 0);
+      if (!pid && !lineQty) continue;
+      if (!Number.isFinite(pid) || pid <= 0 || !Number.isFinite(lineQty) || lineQty <= 0) {
+        res.status(400).json({ error: 'Each finished good line must have a valid product and positive quantity.' });
+        return;
+      }
+      const prod = findProd.get(pid) as { id: number; name: string; unit: string; selling_price: number } | undefined;
+      if (!prod) {
+        res.status(404).json({ error: `Product ID ${pid} not found or inactive.` });
+        return;
+      }
+      const suppliedPrice = row?.unitPrice;
+      const unitPrice =
+        suppliedPrice !== undefined && suppliedPrice !== '' && Number.isFinite(Number(suppliedPrice)) && Number(suppliedPrice) >= 0
+          ? Number(suppliedPrice)
+          : Number(prod.selling_price || 0);
+      const lineTotal = Number((lineQty * unitPrice).toFixed(2));
+      normalizedItems.push({
+        productId: prod.id,
+        productName: prod.name,
+        unit: prod.unit || 'pcs',
+        qty: lineQty,
+        unitPrice,
+        lineTotal,
+      });
+    }
+  }
+
+  const autoSummary = normalizedItems.map((it) => `${it.qty}x ${it.productName}`).join(', ');
+  const cleanSummary = String(itemSummary || '').trim() || autoSummary;
   if (!cleanSummary) {
-    res.status(400).json({ error: 'Item summary is required.' });
+    res.status(400).json({ error: 'Select at least one finished good or provide an item summary.' });
     return;
   }
 
-  const qty = Number(totalQty || 0);
-  const amount = Number(totalAmount || 0);
+  const qty =
+    normalizedItems.length > 0
+      ? Number(normalizedItems.reduce((s, it) => s + it.qty, 0).toFixed(2))
+      : Number(totalQty || 0);
+  const amount =
+    normalizedItems.length > 0
+      ? Number(normalizedItems.reduce((s, it) => s + it.lineTotal, 0).toFixed(2))
+      : Number(totalAmount || 0);
   if (!Number.isFinite(qty) || qty < 0 || !Number.isFinite(amount) || amount < 0) {
     res.status(400).json({ error: 'Quantity and amount must be valid non-negative numbers.' });
     return;
@@ -2885,9 +2948,9 @@ adminRouter.post('/dispatches', requireAuth, (req, res) => {
     .prepare(
       `INSERT INTO dispatch_records (
          dispatch_no, target_type, branch_id, customer_id, credit_order_id, dispatch_date,
-         item_summary, total_qty, total_amount, status, driver_name, vehicle_no,
+         item_summary, items_json, total_qty, total_amount, status, driver_name, vehicle_no,
          dispatched_by_id, dispatched_by_name, dispatched_at, notes, created_by
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       dispatchNo,
@@ -2897,6 +2960,7 @@ adminRouter.post('/dispatches', requireAuth, (req, res) => {
       creditOrderId ? Number(creditOrderId) : null,
       cleanDate,
       cleanSummary,
+      JSON.stringify(normalizedItems),
       qty,
       amount,
       statusVal,
@@ -2918,8 +2982,8 @@ adminRouter.post('/dispatches', requireAuth, (req, res) => {
     `${attributionLabel} · ${cleanSummary} · Qty ${qty} · Status: ${statusVal}`
   );
 
-  const created = db.prepare('SELECT * FROM dispatch_records WHERE id = ?').get(Number(ins.lastInsertRowid));
-  res.status(201).json(created);
+  const created = db.prepare('SELECT * FROM dispatch_records WHERE id = ?').get(Number(ins.lastInsertRowid)) as any;
+  res.status(201).json({ ...created, items: normalizedItems });
 });
 
 adminRouter.patch('/dispatches/:id/status', requireAuth, (req, res) => {
@@ -3038,4 +3102,246 @@ adminRouter.get('/dispatches/:id/audit', requireAuth, (req, res) => {
     .all(existing.dispatch_no);
   res.json({ dispatchNo: existing.dispatch_no, logs });
 });
+
+// ---------------- GENERATED DOCUMENT ARCHIVE (PDF & PRINT HISTORY) ----------------
+function generateNextDocNo(): string {
+  const year = new Date().toISOString().slice(0, 4);
+  const prefix = `DOC-${year}-`;
+  const rows = db
+    .prepare('SELECT doc_no FROM generated_documents WHERE doc_no LIKE ? ORDER BY id DESC LIMIT 100')
+    .all(`${prefix}%`) as Array<{ doc_no: string }>;
+  let maxSeq = 0;
+  for (const r of rows) {
+    const suffix = r.doc_no.slice(prefix.length);
+    const n = parseInt(suffix, 10);
+    if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+  }
+  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+}
+
+adminRouter.get('/documents', requireAuth, (req, res) => {
+  const fromDate = String(req.query.fromDate || '').trim();
+  const toDate = String(req.query.toDate || '').trim();
+  const docType = String(req.query.docType || '').trim();
+  const moduleName = String(req.query.module || '').trim();
+  const department = String(req.query.department || '').trim();
+  const status = String(req.query.status || '').trim();
+  const q = String(req.query.q || '').trim().toLowerCase();
+
+  const clauses: string[] = [];
+  const params: (string | number)[] = [];
+
+  if (fromDate) {
+    clauses.push('doc_date >= ?');
+    params.push(fromDate);
+  }
+  if (toDate) {
+    clauses.push('doc_date <= ?');
+    params.push(toDate);
+  }
+  if (docType && docType !== 'All') {
+    clauses.push('doc_type = ?');
+    params.push(docType);
+  }
+  if (moduleName && moduleName !== 'All') {
+    clauses.push('module = ?');
+    params.push(moduleName);
+  }
+  if (department && department !== 'All') {
+    clauses.push('department = ?');
+    params.push(department);
+  }
+  if (status && status !== 'All') {
+    clauses.push('status = ?');
+    params.push(status);
+  }
+  if (q) {
+    clauses.push(
+      '(LOWER(doc_no) LIKE ? OR LOWER(title) LIKE ? OR LOWER(ref_no) LIKE ? OR LOWER(generated_by_name) LIKE ? OR LOWER(module) LIKE ?)'
+    );
+    const like = `%${q}%`;
+    params.push(like, like, like, like, like);
+  }
+
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const rows = db
+    .prepare(
+      `SELECT id, doc_no, doc_type, module, title, ref_no, doc_date, department, status, generated_by_id, generated_by_name, created_at
+       FROM generated_documents
+       ${where}
+       ORDER BY id DESC
+       LIMIT 300`
+    )
+    .all(...params);
+  res.json(rows);
+});
+
+adminRouter.get('/documents/:id', requireAuth, (req, res) => {
+  const id = Number(req.params.id);
+  const row = db.prepare('SELECT * FROM generated_documents WHERE id = ?').get(id);
+  if (!row) {
+    res.status(404).json({ error: 'Document not found.' });
+    return;
+  }
+  res.json(row);
+});
+
+adminRouter.post('/documents', requireAuth, (req, res) => {
+  const { docType, module: modName, title, refNo, docDate, department, status, payload } = req.body || {};
+  const cleanTitle = String(title || '').trim();
+  if (!cleanTitle) {
+    res.status(400).json({ error: 'Document title is required.' });
+    return;
+  }
+  const safeDocDate = /^\d{4}-\d{2}-\d{2}$/.test(String(docDate || '').trim())
+    ? String(docDate).trim()
+    : new Date().toISOString().slice(0, 10);
+  const docNo = generateNextDocNo();
+  const payloadJson = typeof payload === 'string' ? payload : JSON.stringify(payload || {});
+
+  const r = db
+    .prepare(
+      `INSERT INTO generated_documents (doc_no, doc_type, module, title, ref_no, doc_date, department, status, generated_by_id, generated_by_name, payload_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      docNo,
+      String(docType || 'Report').trim().slice(0, 80),
+      String(modName || 'Reports').trim().slice(0, 80),
+      cleanTitle.slice(0, 200),
+      String(refNo || '').trim().slice(0, 100),
+      safeDocDate,
+      String(department || 'All Departments').trim().slice(0, 100),
+      String(status || 'Generated').trim().slice(0, 40),
+      req.authUser!.id,
+      req.authUser!.full_name || req.authUser!.username,
+      payloadJson.slice(0, 500000)
+    );
+
+  const created = db
+    .prepare(
+      `SELECT id, doc_no, doc_type, module, title, ref_no, doc_date, department, status, generated_by_id, generated_by_name, created_at
+       FROM generated_documents WHERE id = ?`
+    )
+    .get(Number(r.lastInsertRowid));
+  res.json(created);
+});
+
+adminRouter.delete('/documents/:id', requireAuth, (req, res) => {
+  if (!['owner', 'developer', 'it_admin', 'gm'].includes(req.authUser!.role_slug)) {
+    res.status(403).json({ error: 'Only administrators can remove archived documents.' });
+    return;
+  }
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT doc_no, title FROM generated_documents WHERE id = ?').get(id) as
+    | { doc_no: string; title: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Document not found.' });
+    return;
+  }
+  db.prepare('DELETE FROM generated_documents WHERE id = ?').run(id);
+  logAudit(req.authUser!, 'Documents', 'Deleted Archived Document', 'Document', existing.doc_no, existing.title);
+  res.json({ ok: true });
+});
+
+// ---------------- MANAGEABLE BILINGUAL DROPDOWN OPTIONS ----------------
+const DROPDOWN_MANAGER_ROLES = ['owner', 'developer', 'it_admin', 'gm'];
+
+adminRouter.get('/dropdown-options', requireAuth, (req, res) => {
+  const listKey = String(req.query.listKey || '').trim();
+  const includeInactive = req.query.includeInactive === '1' || req.query.includeInactive === 'true';
+
+  const clauses: string[] = [];
+  const params: (string | number)[] = [];
+  if (listKey) {
+    clauses.push('list_key = ?');
+    params.push(listKey);
+  }
+  if (!includeInactive) {
+    clauses.push('is_active = 1');
+  }
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const rows = db
+    .prepare(
+      `SELECT id, list_key, value, label_en, label_am, sort_order, is_active, created_at
+       FROM dropdown_options
+       ${where}
+       ORDER BY list_key ASC, sort_order ASC, label_en ASC`
+    )
+    .all(...params);
+  res.json(rows);
+});
+
+adminRouter.post('/dropdown-options', requireAuth, (req, res) => {
+  if (!DROPDOWN_MANAGER_ROLES.includes(req.authUser!.role_slug)) {
+    res.status(403).json({ error: 'Only authorized administrators can manage dropdown options.' });
+    return;
+  }
+  const { listKey, value, labelEn, labelAm, sortOrder } = req.body || {};
+  const cleanKey = String(listKey || '').trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+  const cleanEn = String(labelEn || '').trim();
+  const cleanVal = String(value || cleanEn).trim();
+  const cleanAm = String(labelAm || '').trim();
+  if (!cleanKey || !cleanEn || !cleanVal) {
+    res.status(400).json({ error: 'List category, value, and English label are required.' });
+    return;
+  }
+  try {
+    const r = db
+      .prepare(
+        `INSERT INTO dropdown_options (list_key, value, label_en, label_am, sort_order, is_active)
+         VALUES (?, ?, ?, ?, ?, 1)`
+      )
+      .run(cleanKey, cleanVal, cleanEn, cleanAm, Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : 0);
+    const created = db.prepare('SELECT * FROM dropdown_options WHERE id = ?').get(Number(r.lastInsertRowid));
+    logAudit(req.authUser!, 'Settings', 'Added Dropdown Option', 'DropdownOption', `${cleanKey}:${cleanVal}`, `${cleanEn} / ${cleanAm}`);
+    res.json(created);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message?.includes('UNIQUE') ? 'This option already exists in the selected list.' : 'Failed to create dropdown option.' });
+  }
+});
+
+adminRouter.put('/dropdown-options/:id', requireAuth, (req, res) => {
+  if (!DROPDOWN_MANAGER_ROLES.includes(req.authUser!.role_slug)) {
+    res.status(403).json({ error: 'Only authorized administrators can manage dropdown options.' });
+    return;
+  }
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM dropdown_options WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Dropdown option not found.' });
+    return;
+  }
+  const { labelEn, labelAm, sortOrder, isActive } = req.body || {};
+  db.prepare(
+    `UPDATE dropdown_options SET label_en = ?, label_am = ?, sort_order = ?, is_active = ? WHERE id = ?`
+  ).run(
+    labelEn !== undefined ? String(labelEn).trim() || existing.label_en : existing.label_en,
+    labelAm !== undefined ? String(labelAm).trim() : existing.label_am,
+    sortOrder !== undefined && Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : existing.sort_order,
+    isActive !== undefined ? (isActive ? 1 : 0) : existing.is_active,
+    id
+  );
+  const updated = db.prepare('SELECT * FROM dropdown_options WHERE id = ?').get(id);
+  logAudit(req.authUser!, 'Settings', 'Updated Dropdown Option', 'DropdownOption', `${existing.list_key}:${existing.value}`, String(labelEn || existing.label_en));
+  res.json(updated);
+});
+
+adminRouter.delete('/dropdown-options/:id', requireAuth, (req, res) => {
+  if (!DROPDOWN_MANAGER_ROLES.includes(req.authUser!.role_slug)) {
+    res.status(403).json({ error: 'Only authorized administrators can manage dropdown options.' });
+    return;
+  }
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM dropdown_options WHERE id = ?').get(id) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Dropdown option not found.' });
+    return;
+  }
+  db.prepare('DELETE FROM dropdown_options WHERE id = ?').run(id);
+  logAudit(req.authUser!, 'Settings', 'Deleted Dropdown Option', 'DropdownOption', `${existing.list_key}:${existing.value}`, existing.label_en);
+  res.json({ ok: true });
+});
+
 

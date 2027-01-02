@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Search,
   Store,
+  Trash2,
   Truck,
   X,
 } from 'lucide-react';
@@ -46,6 +47,7 @@ export function DeliveryReceivingPanel({
   const [records, setRecords] = useState<any[]>([]);
   const [posStations, setPosStations] = useState<any[]>([]);
   const [creditClients, setCreditClients] = useState<any[]>([]);
+  const [finishedGoods, setFinishedGoods] = useState<any[]>([]);
   const [summary, setSummary] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -60,6 +62,9 @@ export function DeliveryReceivingPanel({
     id: number;
     label: string;
   } | null>(null);
+  const [lineItems, setLineItems] = useState<
+    Array<{ productId: string; qty: string; unitPrice: string }>
+  >([{ productId: '', qty: '1', unitPrice: '' }]);
   const [form, setForm] = useState({
     dispatchDate: new Date().toISOString().slice(0, 10),
     itemSummary: '',
@@ -105,8 +110,77 @@ export function DeliveryReceivingPanel({
     loadData();
   }, [statusFilter]);
 
+  useEffect(() => {
+    apiFetch<any[]>('/api/products')
+      .then((list) => {
+        const fin = (Array.isArray(list) ? list : []).filter(
+          (p) => p.product_type === 'Finished Good' && Number(p.is_active ?? 1) === 1
+        );
+        fin.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+        setFinishedGoods(fin);
+      })
+      .catch(() => {});
+  }, []);
+
+  const lineItemsComputed = useMemo(() => {
+    return lineItems.map((row) => {
+      const prod = finishedGoods.find((p) => String(p.id) === String(row.productId));
+      const qty = Number(row.qty || 0);
+      const unitPrice =
+        row.unitPrice !== ''
+          ? Number(row.unitPrice || 0)
+          : Number(prod?.selling_price || 0);
+      const lineTotal =
+        prod && Number.isFinite(qty) && qty > 0 && Number.isFinite(unitPrice) && unitPrice >= 0
+          ? Number((qty * unitPrice).toFixed(2))
+          : 0;
+      return { ...row, prod, qty, unitPrice, lineTotal };
+    });
+  }, [lineItems, finishedGoods]);
+
+  const validLineItems = useMemo(
+    () => lineItemsComputed.filter((r) => r.prod && Number.isFinite(r.qty) && r.qty > 0),
+    [lineItemsComputed]
+  );
+
+  const computedTotalQty = useMemo(
+    () => Number(validLineItems.reduce((s, r) => s + r.qty, 0).toFixed(2)),
+    [validLineItems]
+  );
+
+  const computedTotalAmount = useMemo(
+    () => Number(validLineItems.reduce((s, r) => s + r.lineTotal, 0).toFixed(2)),
+    [validLineItems]
+  );
+
+  const updateLineItem = (
+    idx: number,
+    patch: Partial<{ productId: string; qty: string; unitPrice: string }>
+  ) => {
+    setLineItems((prev) =>
+      prev.map((row, i) => {
+        if (i !== idx) return row;
+        const next = { ...row, ...patch };
+        if (patch.productId !== undefined) {
+          const prod = finishedGoods.find((p) => String(p.id) === String(patch.productId));
+          next.unitPrice = prod ? String(prod.selling_price ?? 0) : '';
+        }
+        return next;
+      })
+    );
+  };
+
+  const addLineItem = () => {
+    setLineItems((prev) => [...prev, { productId: '', qty: '1', unitPrice: '' }]);
+  };
+
+  const removeLineItem = (idx: number) => {
+    setLineItems((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [{ productId: '', qty: '1', unitPrice: '' }]));
+  };
+
   const openCreateModal = (targetType: 'POS' | 'CREDIT_CLIENT', id: number, label: string) => {
     setCreateTarget({ targetType, id, label });
+    setLineItems([{ productId: '', qty: '1', unitPrice: '' }]);
     setForm({
       dispatchDate: new Date().toISOString().slice(0, 10),
       itemSummary: '',
@@ -123,6 +197,10 @@ export function DeliveryReceivingPanel({
   const handleCreateDispatch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!createTarget) return;
+    if (validLineItems.length === 0 && !form.itemSummary.trim()) {
+      setError('Please select at least one finished good from the dropdown (or enter an item summary note).');
+      return;
+    }
     setBusy(true);
     setError('');
     setOkMsg('');
@@ -134,9 +212,14 @@ export function DeliveryReceivingPanel({
           branchId: createTarget.targetType === 'POS' ? createTarget.id : undefined,
           customerId: createTarget.targetType === 'CREDIT_CLIENT' ? createTarget.id : undefined,
           dispatchDate: form.dispatchDate,
-          itemSummary: form.itemSummary,
-          totalQty: Number(form.totalQty || 0),
-          totalAmount: Number(form.totalAmount || 0),
+          items: validLineItems.map((r) => ({
+            productId: Number(r.prod.id),
+            qty: Number(r.qty),
+            unitPrice: Number(r.unitPrice || 0),
+          })),
+          itemSummary: form.itemSummary.trim() || undefined,
+          totalQty: validLineItems.length > 0 ? computedTotalQty : Number(form.totalQty || 0),
+          totalAmount: validLineItems.length > 0 ? computedTotalAmount : Number(form.totalAmount || 0),
           driverName: form.driverName,
           vehicleNo: form.vehicleNo,
           notes: form.notes,
@@ -222,17 +305,27 @@ export function DeliveryReceivingPanel({
       notes: r.notes || undefined,
       totalQty: Number(r.total_qty || 0) || undefined,
       totalAmount: Number(r.total_amount || 0) || undefined,
-      items: r.item_summary
-        ? [
-            {
-              description: r.item_summary,
-              unit: 'lot',
-              qtyDispatched: Number(r.total_qty || 0) || '',
-              qtyReceived: r.status === 'Received' ? Number(r.total_qty || 0) : '',
-              lineTotal: Number(r.total_amount || 0) || undefined,
-            },
-          ]
-        : [],
+      items:
+        Array.isArray(r.items) && r.items.length > 0
+          ? r.items.map((it: any) => ({
+              description: it.productName || it.product_name || it.description || 'Item',
+              unit: it.unit || 'pcs',
+              qtyDispatched: Number(it.qty || 0),
+              qtyReceived: r.status === 'Received' ? Number(it.qty || 0) : '',
+              unitPrice: Number(it.unitPrice || it.unit_price || 0) || undefined,
+              lineTotal: Number(it.lineTotal || it.line_total || 0) || undefined,
+            }))
+          : r.item_summary
+            ? [
+                {
+                  description: r.item_summary,
+                  unit: 'lot',
+                  qtyDispatched: Number(r.total_qty || 0) || '',
+                  qtyReceived: r.status === 'Received' ? Number(r.total_qty || 0) : '',
+                  lineTotal: Number(r.total_amount || 0) || undefined,
+                },
+              ]
+            : [],
     });
   };
 
@@ -787,7 +880,7 @@ export function DeliveryReceivingPanel({
       {/* Create Dispatch Modal */}
       {createTarget && (
         <div className="fixed inset-0 bg-black/55 z-50 flex items-center justify-center p-4">
-          <form onSubmit={handleCreateDispatch} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl w-full max-w-md p-5 space-y-3">
+          <form onSubmit={handleCreateDispatch} className="bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-xl w-full max-w-2xl max-h-[92vh] overflow-y-auto p-5 space-y-3.5">
             <div className="flex items-center justify-between border-b border-[#E8E2D9] dark:border-[#332720] pb-2.5">
               <div>
                 <h4 className="text-sm font-semibold text-[#1F1713] dark:text-[#F5EFE6]">
@@ -802,38 +895,136 @@ export function DeliveryReceivingPanel({
             <div className="grid grid-cols-2 gap-2.5 text-xs">
               <div>
                 <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Dispatch Date')}</label>
-                <input type="date" required value={form.dispatchDate} onChange={(e) => setForm({ ...form, dispatchDate: e.target.value })} className="w-full px-2.5 py-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                <input type="date" required value={form.dispatchDate} onChange={(e) => setForm({ ...form, dispatchDate: e.target.value })} className="w-full px-2.5 py-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg bg-white dark:bg-[#241C17]" />
               </div>
               <div>
                 <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Initial Status')}</label>
-                <select value={form.initialStatus} onChange={(e) => setForm({ ...form, initialStatus: e.target.value as 'Pending' | 'Dispatched' })} className="w-full px-2.5 py-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg">
+                <select value={form.initialStatus} onChange={(e) => setForm({ ...form, initialStatus: e.target.value as 'Pending' | 'Dispatched' })} className="w-full px-2.5 py-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg bg-white dark:bg-[#241C17]">
                   <option value="Pending">Pending (Staged)</option>
                   <option value="Dispatched">Dispatched (In Transit)</option>
                 </select>
               </div>
+            </div>
+
+            {/* Finished Goods Multi-Item Builder */}
+            <div className="space-y-2 border border-[#E8E2D9] dark:border-[#332720] rounded-xl p-3 bg-[#FAF8F5] dark:bg-[#241C17]/60">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-semibold text-[#4A2C1D] dark:text-[#E5B966]">
+                  {t('Finished Goods Items')} *
+                </label>
+                <button
+                  type="button"
+                  onClick={addLineItem}
+                  className="px-2.5 py-1 text-[11px] font-semibold bg-[#4A2C1D] hover:bg-[#382115] dark:bg-[#B47B2B] dark:hover:bg-[#9C6820] text-white rounded-lg inline-flex items-center gap-1"
+                >
+                  <Plus className="w-3 h-3" /> {t('Add Item')}
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {lineItemsComputed.map((row, idx) => (
+                  <div
+                    key={idx}
+                    className="grid grid-cols-12 gap-1.5 items-end bg-white dark:bg-[#1B1512] border border-[#E8E2D9] dark:border-[#332720] rounded-lg p-2 text-xs"
+                  >
+                    <div className="col-span-12 sm:col-span-5">
+                      <label className="block text-[10px] text-[#6B5E53] dark:text-[#B5A89B] mb-0.5">
+                        {t('Finished Good')}
+                      </label>
+                      <select
+                        value={row.productId}
+                        onChange={(e) => updateLineItem(idx, { productId: e.target.value })}
+                        className="w-full px-2 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg bg-white dark:bg-[#241C17]"
+                      >
+                        <option value="">{t('— Select finished good —')}</option>
+                        {finishedGoods.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({p.unit} · {formatETB(p.selling_price)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="col-span-4 sm:col-span-2">
+                      <label className="block text-[10px] text-[#6B5E53] dark:text-[#B5A89B] mb-0.5">
+                        {t('Qty')}{row.prod ? ` (${row.prod.unit})` : ''}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={row.qty}
+                        onChange={(e) => updateLineItem(idx, { qty: e.target.value })}
+                        className="w-full px-2 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num bg-white dark:bg-[#241C17]"
+                      />
+                    </div>
+                    <div className="col-span-4 sm:col-span-2">
+                      <label className="block text-[10px] text-[#6B5E53] dark:text-[#B5A89B] mb-0.5">
+                        {t('Unit Price')}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={row.unitPrice}
+                        onChange={(e) => updateLineItem(idx, { unitPrice: e.target.value })}
+                        placeholder="0.00"
+                        className="w-full px-2 py-1.5 text-xs border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num bg-white dark:bg-[#241C17]"
+                      />
+                    </div>
+                    <div className="col-span-3 sm:col-span-2 text-right pb-1.5">
+                      <div className="text-[10px] text-[#6B5E53] dark:text-[#B5A89B]">{t('Total')}</div>
+                      <div className="font-mono-num font-semibold text-[#1F1713] dark:text-[#F5EFE6] text-[11px]">
+                        {formatETB(row.lineTotal)}
+                      </div>
+                    </div>
+                    <div className="col-span-1 flex justify-end pb-1">
+                      <button
+                        type="button"
+                        onClick={() => removeLineItem(idx)}
+                        className="p-1.5 text-[#B91C1C] dark:text-[#FCA5A5] hover:bg-[#FEF2F2] dark:hover:bg-[#2B1414] rounded-lg"
+                        title={t('Remove item')}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs border-t border-[#E8E2D9] dark:border-[#332720]">
+                <span className="text-[#6B5E53] dark:text-[#B5A89B]">
+                  {validLineItems.length} {t('item(s) selected')} · {t('Total Qty')}:{' '}
+                  <strong className="font-mono-num text-[#1F1713] dark:text-[#F5EFE6]">{computedTotalQty}</strong>
+                </span>
+                <span className="font-mono-num font-bold text-[#4A2C1D] dark:text-[#E5B966]">
+                  {formatETB(computedTotalAmount)}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
               <div className="col-span-2">
-                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Item Summary')} *</label>
-                <input required placeholder="e.g. 120x Bread, 40x Croissants" value={form.itemSummary} onChange={(e) => setForm({ ...form, itemSummary: e.target.value })} className="w-full px-2.5 py-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Total Qty')}</label>
-                <input type="number" step="0.01" min="0" value={form.totalQty} onChange={(e) => setForm({ ...form, totalQty: e.target.value })} className="w-full px-2.5 py-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Total Amount (ETB)')}</label>
-                <input type="number" step="0.01" min="0" value={form.totalAmount} onChange={(e) => setForm({ ...form, totalAmount: e.target.value })} className="w-full px-2.5 py-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg font-mono-num" />
+                <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">
+                  {t('Item Summary / Custom Note')} ({validLineItems.length > 0 ? t('optional — auto-filled from items above') : t('optional if selecting items above')})
+                </label>
+                <input
+                  placeholder="Leave blank to auto-generate from selected finished goods"
+                  value={form.itemSummary}
+                  onChange={(e) => setForm({ ...form, itemSummary: e.target.value })}
+                  className="w-full px-2.5 py-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg bg-white dark:bg-[#241C17]"
+                />
               </div>
               <div>
                 <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Driver / Courier')}</label>
-                <input placeholder="Driver name" value={form.driverName} onChange={(e) => setForm({ ...form, driverName: e.target.value })} className="w-full px-2.5 py-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                <input placeholder="Driver name" value={form.driverName} onChange={(e) => setForm({ ...form, driverName: e.target.value })} className="w-full px-2.5 py-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg bg-white dark:bg-[#241C17]" />
               </div>
               <div>
                 <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Vehicle / Plate')}</label>
-                <input placeholder="e.g. GMB-1234" value={form.vehicleNo} onChange={(e) => setForm({ ...form, vehicleNo: e.target.value })} className="w-full px-2.5 py-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                <input placeholder="e.g. GMB-1234" value={form.vehicleNo} onChange={(e) => setForm({ ...form, vehicleNo: e.target.value })} className="w-full px-2.5 py-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg bg-white dark:bg-[#241C17]" />
               </div>
               <div className="col-span-2">
                 <label className="block text-[11px] text-[#6B5E53] dark:text-[#B5A89B] mb-1">{t('Notes')}</label>
-                <textarea rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className="w-full px-2.5 py-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg" />
+                <textarea rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className="w-full px-2.5 py-1.5 border border-[#E8E2D9] dark:border-[#332720] rounded-lg bg-white dark:bg-[#241C17]" />
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">

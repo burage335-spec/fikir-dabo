@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { extractShopInfo, type ShopHeaderInfo } from './orderPdf.ts';
+import { archiveGeneratedDocument } from './documentArchive.ts';
 
 export interface DeliveryHandoverLine {
   description: string;
@@ -394,4 +395,43 @@ export function downloadDeliveryHandoverPdf(
   const doc = generateDeliveryHandoverPdf(data, shopOverride);
   const safeRef = String(data.docNumber || 'HANDOVER').replace(/[^A-Za-z0-9_-]+/g, '-');
   doc.save(`${safeRef}-SignOff-FIKIR.pdf`);
+  void archiveGeneratedDocument({
+    docType: 'Delivery Handover',
+    module: data.kind === 'POS' ? 'POS Dispatch' : 'B2B Delivery',
+    title: `${data.destinationTitle || data.kind} — Delivery Sign-Off`,
+    refNo: data.docNumber || safeRef,
+    docDate: data.date ? String(data.date).slice(0, 10) : new Date().toISOString().slice(0, 10),
+    department: 'B2B & Dispatch',
+    status: data.status || 'Dispatched',
+    payload: {
+      reportKey: safeRef,
+      title: `Delivery & Receiving Sign-Off — ${data.destinationTitle}`,
+      subtitle: `${data.kind === 'POS' ? 'POS Branch' : 'B2B Client'} · Ref: ${data.docNumber}`,
+      meta: [
+        { label: 'Dispatch No', value: data.docNumber || '' },
+        { label: 'Destination', value: data.destinationTitle || '' },
+        { label: 'Driver', value: data.driverName || '-' },
+        { label: 'Vehicle', value: data.vehicleNo || '-' },
+      ],
+      sections: [
+        {
+          title: 'Dispatched Finished Goods',
+          columns: [
+            { key: 'description', label: 'Item Description' },
+            { key: 'unit', label: 'Unit', align: 'center' },
+            { key: 'qtyDispatched', label: 'Qty Sent', align: 'right' },
+            { key: 'qtyReceived', label: 'Qty Rcvd', align: 'right' },
+            { key: 'lineTotal', label: 'Total (ETB)', align: 'right' },
+          ],
+          rows: data.items.map((it) => ({
+            description: it.description,
+            unit: it.unit || 'pcs',
+            qtyDispatched: it.qtyDispatched,
+            qtyReceived: it.qtyReceived ?? '',
+            lineTotal: it.lineTotal ? Number(it.lineTotal).toFixed(2) : '-',
+          })),
+        },
+      ],
+    },
+  });
 }

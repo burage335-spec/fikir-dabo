@@ -228,34 +228,302 @@ coreRouter.post('/auth/change-password', requireAuth, (req, res) => {
 // ---------------- EXECUTIVE DASHBOARD ----------------
 coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view'), (req, res) => {
   const branchId = req.query.branchId && req.query.branchId !== 'all' ? Number(req.query.branchId) : null;
-  const today = new Date().toISOString().slice(0, 10);
-  const weekStart = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+  const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+  const serverToday = new Date().toISOString().slice(0, 10);
+  const today = typeof req.query.today === 'string' && isoDateRe.test(req.query.today) ? req.query.today : serverToday;
+  const anchorMs = Date.parse(`${today}T12:00:00Z`);
+  const shiftDate = (days: number) => new Date(anchorMs + days * 86400000).toISOString().slice(0, 10);
+
+  const yesterday = shiftDate(-1);
+  const weekStart = shiftDate(-6);
   const currentMonth = today.slice(0, 7);
-  const defaultFrom = new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
-  const expiryHorizon = new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10);
-  const dateFrom = typeof req.query.dateFrom === 'string' && req.query.dateFrom ? req.query.dateFrom : defaultFrom;
-  const dateTo = typeof req.query.dateTo === 'string' && req.query.dateTo ? req.query.dateTo : today;
+  const defaultFrom = shiftDate(-29);
+  const expiryHorizon = shiftDate(15);
+  const dateFrom = typeof req.query.dateFrom === 'string' && isoDateRe.test(req.query.dateFrom) ? req.query.dateFrom : defaultFrom;
+  const rawDateTo = typeof req.query.dateTo === 'string' && isoDateRe.test(req.query.dateTo) ? req.query.dateTo : today;
+  // Bridge client-local date vs UTC server date so freshly submitted records stamped in UTC never fall outside "today"
+  const dateTo = rawDateTo >= today && serverToday > rawDateTo ? serverToday : rawDateTo;
+  const todayDates = today === serverToday ? [today] : [today, serverToday];
+  const todayCond = todayDates.length === 2 ? 'IN (?, ?)' : '= ?';
+  const weekEnd = dateTo > today ? dateTo : today;
 
   const branchClause = branchId ? 'AND branch_id = ?' : '';
   const bArgs = branchId ? [branchId] : [];
+  const dB2bBranchClause = branchId
+    ? 'AND (d.branch_id = ? OR EXISTS (SELECT 1 FROM credit_orders co WHERE co.id = d.credit_order_id AND co.branch_id = ?))'
+    : '';
+  const dB2bBranchArgs = branchId ? [branchId, branchId] : [];
 
-  const todaySales = db.prepare(`
-    SELECT COALESCE(SUM(total_amount), 0) as total, COUNT(*) as count
-    FROM pos_transactions
-    WHERE status = 'Completed' AND substr(created_at, 1, 10) = ? ${branchClause}
-  `).get(today, ...bArgs) as { total: number; count: number };
+  const safeGet = <T,>(sqlText: string, args: any[], fallback: T): T => {
+    try {
+      const row = db.prepare(sqlText).get(...args) as T | undefined;
+      return row ?? fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const safeAll = <T = any>(sqlText: string, args: any[] = []): T[] => {
+    try {
+      return db.prepare(sqlText).all(...args) as T[];
+    } catch {
+      return [];
+    }
+  };
 
-  const weekSales = db.prepare(`
-    SELECT COALESCE(SUM(total_amount), 0) as total, COUNT(*) as count
-    FROM pos_transactions
-    WHERE status = 'Completed' AND substr(created_at, 1, 10) BETWEEN ? AND ? ${branchClause}
-  `).get(weekStart, today, ...bArgs) as { total: number; count: number };
+  // ---------- 1. SALES & FINISHED GOODS DISPATCHED TO BRANCHES / B2B CLIENTS ----------
+  const todayPosSales = safeGet<{ total: number; tax: number; count: number; qty: number }>(
+    `SELECT COALESCE(SUM(t.total_amount), 0) as total, COALESCE(SUM(t.tax_amount), 0) as tax, COUNT(*) as count,
+            COALESCE((SELECT SUM(i.qty) FROM pos_transaction_items i JOIN pos_transactions pt ON pt.id = i.transaction_id
+                      WHERE pt.status = 'Completed' AND substr(pt.created_at, 1, 10) ${todayCond} ${branchId ? 'AND pt.branch_id = ?' : ''}), 0) as qty
+     FROM pos_transactions t
+     WHERE t.status = 'Completed' AND substr(t.created_at, 1, 10) ${todayCond} ${branchId ? 'AND t.branch_id = ?' : ''}`,
+    [...todayDates, ...bArgs, ...todayDates, ...bArgs],
+    { total: 0, tax: 0, count: 0, qty: 0 }
+  );
 
-  const monthSales = db.prepare(`
-    SELECT COALESCE(SUM(total_amount), 0) as total, COALESCE(SUM(tax_amount), 0) as tax, COUNT(*) as count
-    FROM pos_transactions
-    WHERE status = 'Completed' AND substr(created_at, 1, 7) = ? ${branchClause}
-  `).get(currentMonth, ...bArgs) as { total: number; tax: number; count: number };
+  const weekPosSales = safeGet<{ total: number; tax: number; count: number }>(
+    `SELECT COALESCE(SUM(total_amount), 0) as total, COALESCE(SUM(tax_amount), 0) as tax, COUNT(*) as count
+     FROM pos_transactions
+     WHERE status = 'Completed' AND substr(created_at, 1, 10) BETWEEN ? AND ? ${branchClause}`,
+    [weekStart, weekEnd, ...bArgs],
+    { total: 0, tax: 0, count: 0 }
+  );
+
+  const monthPosSales = safeGet<{ total: number; tax: number; count: number }>(
+    `SELECT COALESCE(SUM(total_amount), 0) as total, COALESCE(SUM(tax_amount), 0) as tax, COUNT(*) as count
+     FROM pos_transactions
+     WHERE status = 'Completed' AND substr(created_at, 1, 7) = ? ${branchClause}`,
+    [currentMonth, ...bArgs],
+    { total: 0, tax: 0, count: 0 }
+  );
+
+  const periodPosSales = safeGet<{ total: number; tax: number; count: number; qty: number }>(
+    `SELECT COALESCE(SUM(t.total_amount), 0) as total, COALESCE(SUM(t.tax_amount), 0) as tax, COUNT(*) as count,
+            COALESCE((SELECT SUM(i.qty) FROM pos_transaction_items i JOIN pos_transactions pt ON pt.id = i.transaction_id
+                      WHERE pt.status = 'Completed' AND substr(pt.created_at, 1, 10) BETWEEN ? AND ? ${branchId ? 'AND pt.branch_id = ?' : ''}), 0) as qty
+     FROM pos_transactions t
+     WHERE t.status = 'Completed' AND substr(t.created_at, 1, 10) BETWEEN ? AND ? ${branchId ? 'AND t.branch_id = ?' : ''}`,
+    [dateFrom, dateTo, ...bArgs, dateFrom, dateTo, ...bArgs],
+    { total: 0, tax: 0, count: 0, qty: 0 }
+  );
+
+  // Branch Dispatches (finished goods sent to POS branches -> counted as sold)
+  const todayBranchDispatches = safeGet<{ total: number; qty: number; count: number }>(
+    `SELECT COALESCE(SUM(total_amount), 0) as total, COALESCE(SUM(total_qty), 0) as qty, COUNT(*) as count
+     FROM dispatch_records
+     WHERE target_type = 'POS' AND COALESCE(status, 'Pending') != 'Cancelled'
+       AND substr(COALESCE(dispatch_date, created_at), 1, 10) ${todayCond} ${branchClause}`,
+    [...todayDates, ...bArgs],
+    { total: 0, qty: 0, count: 0 }
+  );
+
+  const weekBranchDispatches = safeGet<{ total: number; qty: number; count: number }>(
+    `SELECT COALESCE(SUM(total_amount), 0) as total, COALESCE(SUM(total_qty), 0) as qty, COUNT(*) as count
+     FROM dispatch_records
+     WHERE target_type = 'POS' AND COALESCE(status, 'Pending') != 'Cancelled'
+       AND substr(COALESCE(dispatch_date, created_at), 1, 10) BETWEEN ? AND ? ${branchClause}`,
+    [weekStart, weekEnd, ...bArgs],
+    { total: 0, qty: 0, count: 0 }
+  );
+
+  const monthBranchDispatches = safeGet<{ total: number; qty: number; count: number }>(
+    `SELECT COALESCE(SUM(total_amount), 0) as total, COALESCE(SUM(total_qty), 0) as qty, COUNT(*) as count
+     FROM dispatch_records
+     WHERE target_type = 'POS' AND COALESCE(status, 'Pending') != 'Cancelled'
+       AND substr(COALESCE(dispatch_date, created_at), 1, 7) = ? ${branchClause}`,
+    [currentMonth, ...bArgs],
+    { total: 0, qty: 0, count: 0 }
+  );
+
+  const periodBranchDispatches = safeGet<{ total: number; qty: number; count: number }>(
+    `SELECT COALESCE(SUM(total_amount), 0) as total, COALESCE(SUM(total_qty), 0) as qty, COUNT(*) as count
+     FROM dispatch_records
+     WHERE target_type = 'POS' AND COALESCE(status, 'Pending') != 'Cancelled'
+       AND substr(COALESCE(dispatch_date, created_at), 1, 10) BETWEEN ? AND ? ${branchClause}`,
+    [dateFrom, dateTo, ...bArgs],
+    { total: 0, qty: 0, count: 0 }
+  );
+
+  // B2B Client Dispatches + Non-duplicated Credit Orders (finished goods sent/sold to B2B clients -> counted as sold)
+  const todayB2BDispatches = safeGet<{ total: number; qty: number; count: number }>(
+    `SELECT COALESCE(SUM(d.total_amount), 0) as total, COALESCE(SUM(d.total_qty), 0) as qty, COUNT(*) as count
+     FROM dispatch_records d
+     WHERE d.target_type = 'CREDIT_CLIENT' AND COALESCE(d.status, 'Pending') != 'Cancelled'
+       AND substr(COALESCE(d.dispatch_date, d.created_at), 1, 10) ${todayCond} ${dB2bBranchClause}`,
+    [...todayDates, ...dB2bBranchArgs],
+    { total: 0, qty: 0, count: 0 }
+  );
+  const todayCreditOrderSales = safeGet<{ total: number; qty: number; count: number }>(
+    `SELECT COALESCE(SUM(co.total_amount), 0) as total,
+            COALESCE((SELECT SUM(ci.qty) FROM credit_order_items ci JOIN credit_orders c2 ON c2.id = ci.order_id
+                      WHERE c2.delivery_status != 'Cancelled'
+                        AND c2.id NOT IN (SELECT credit_order_id FROM dispatch_records WHERE credit_order_id IS NOT NULL)
+                        AND substr(COALESCE(c2.delivery_date, c2.created_at), 1, 10) ${todayCond} ${branchId ? 'AND c2.branch_id = ?' : ''}), 0) as qty,
+            COUNT(*) as count
+     FROM credit_orders co
+     WHERE co.delivery_status != 'Cancelled'
+       AND co.id NOT IN (SELECT credit_order_id FROM dispatch_records WHERE credit_order_id IS NOT NULL)
+       AND substr(COALESCE(co.delivery_date, co.created_at), 1, 10) ${todayCond} ${branchId ? 'AND co.branch_id = ?' : ''}`,
+    [...todayDates, ...bArgs, ...todayDates, ...bArgs],
+    { total: 0, qty: 0, count: 0 }
+  );
+
+  const weekB2BDispatches = safeGet<{ total: number; qty: number; count: number }>(
+    `SELECT COALESCE(SUM(d.total_amount), 0) as total, COALESCE(SUM(d.total_qty), 0) as qty, COUNT(*) as count
+     FROM dispatch_records d
+     WHERE d.target_type = 'CREDIT_CLIENT' AND COALESCE(d.status, 'Pending') != 'Cancelled'
+       AND substr(COALESCE(d.dispatch_date, d.created_at), 1, 10) BETWEEN ? AND ? ${dB2bBranchClause}`,
+    [weekStart, weekEnd, ...dB2bBranchArgs],
+    { total: 0, qty: 0, count: 0 }
+  );
+  const weekCreditOrderSales = safeGet<{ total: number; count: number }>(
+    `SELECT COALESCE(SUM(co.total_amount), 0) as total, COUNT(*) as count
+     FROM credit_orders co
+     WHERE co.delivery_status != 'Cancelled'
+       AND co.id NOT IN (SELECT credit_order_id FROM dispatch_records WHERE credit_order_id IS NOT NULL)
+       AND substr(COALESCE(co.delivery_date, co.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND co.branch_id = ?' : ''}`,
+    [weekStart, weekEnd, ...bArgs],
+    { total: 0, count: 0 }
+  );
+
+  const monthB2BDispatches = safeGet<{ total: number; qty: number; count: number }>(
+    `SELECT COALESCE(SUM(d.total_amount), 0) as total, COALESCE(SUM(d.total_qty), 0) as qty, COUNT(*) as count
+     FROM dispatch_records d
+     WHERE d.target_type = 'CREDIT_CLIENT' AND COALESCE(d.status, 'Pending') != 'Cancelled'
+       AND substr(COALESCE(d.dispatch_date, d.created_at), 1, 7) = ? ${dB2bBranchClause}`,
+    [currentMonth, ...dB2bBranchArgs],
+    { total: 0, qty: 0, count: 0 }
+  );
+  const monthCreditOrderSales = safeGet<{ total: number; count: number }>(
+    `SELECT COALESCE(SUM(co.total_amount), 0) as total, COUNT(*) as count
+     FROM credit_orders co
+     WHERE co.delivery_status != 'Cancelled'
+       AND co.id NOT IN (SELECT credit_order_id FROM dispatch_records WHERE credit_order_id IS NOT NULL)
+       AND substr(COALESCE(co.delivery_date, co.created_at), 1, 7) = ? ${branchId ? 'AND co.branch_id = ?' : ''}`,
+    [currentMonth, ...bArgs],
+    { total: 0, count: 0 }
+  );
+
+  const periodB2BDispatches = safeGet<{ total: number; qty: number; count: number }>(
+    `SELECT COALESCE(SUM(d.total_amount), 0) as total, COALESCE(SUM(d.total_qty), 0) as qty, COUNT(*) as count
+     FROM dispatch_records d
+     WHERE d.target_type = 'CREDIT_CLIENT' AND COALESCE(d.status, 'Pending') != 'Cancelled'
+       AND substr(COALESCE(d.dispatch_date, d.created_at), 1, 10) BETWEEN ? AND ? ${dB2bBranchClause}`,
+    [dateFrom, dateTo, ...dB2bBranchArgs],
+    { total: 0, qty: 0, count: 0 }
+  );
+  const periodCreditOrderSales = safeGet<{ total: number; qty: number; count: number }>(
+    `SELECT COALESCE(SUM(co.total_amount), 0) as total,
+            COALESCE((SELECT SUM(ci.qty) FROM credit_order_items ci JOIN credit_orders c2 ON c2.id = ci.order_id
+                      WHERE c2.delivery_status != 'Cancelled'
+                        AND c2.id NOT IN (SELECT credit_order_id FROM dispatch_records WHERE credit_order_id IS NOT NULL)
+                        AND substr(COALESCE(c2.delivery_date, c2.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND c2.branch_id = ?' : ''}), 0) as qty,
+            COUNT(*) as count
+     FROM credit_orders co
+     WHERE co.delivery_status != 'Cancelled'
+       AND co.id NOT IN (SELECT credit_order_id FROM dispatch_records WHERE credit_order_id IS NOT NULL)
+       AND substr(COALESCE(co.delivery_date, co.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND co.branch_id = ?' : ''}`,
+    [dateFrom, dateTo, ...bArgs, dateFrom, dateTo, ...bArgs],
+    { total: 0, qty: 0, count: 0 }
+  );
+
+  // Finished Goods transferred to Branch Retail stores via Stock Transfers (also considered sold to branch)
+  const todayBranchTransfers = safeGet<{ total: number; qty: number; count: number; cost: number }>(
+    `SELECT COALESCE(SUM(st.qty * p.selling_price), 0) as total,
+            COALESCE(SUM(st.qty), 0) as qty,
+            COUNT(*) as count,
+            COALESCE(SUM(st.qty * p.cost_price), 0) as cost
+     FROM stock_transfers st
+     JOIN warehouses wt ON wt.id = st.to_warehouse_id
+     JOIN products p ON p.id = st.product_id
+     WHERE p.product_type = 'Finished Good'
+       AND wt.type LIKE '%Retail%'
+       AND st.from_warehouse_id != st.to_warehouse_id
+       AND COALESCE(st.status, '') != 'Cancelled'
+       AND substr(COALESCE(st.received_at, st.created_at), 1, 10) ${todayCond} ${branchId ? 'AND wt.branch_id = ?' : ''}`,
+    [...todayDates, ...bArgs],
+    { total: 0, qty: 0, count: 0, cost: 0 }
+  );
+  const weekBranchTransfers = safeGet<{ total: number; qty: number; count: number }>(
+    `SELECT COALESCE(SUM(st.qty * p.selling_price), 0) as total, COALESCE(SUM(st.qty), 0) as qty, COUNT(*) as count
+     FROM stock_transfers st
+     JOIN warehouses wt ON wt.id = st.to_warehouse_id
+     JOIN products p ON p.id = st.product_id
+     WHERE p.product_type = 'Finished Good'
+       AND wt.type LIKE '%Retail%'
+       AND st.from_warehouse_id != st.to_warehouse_id
+       AND COALESCE(st.status, '') != 'Cancelled'
+       AND substr(COALESCE(st.received_at, st.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND wt.branch_id = ?' : ''}`,
+    [weekStart, weekEnd, ...bArgs],
+    { total: 0, qty: 0, count: 0 }
+  );
+  const monthBranchTransfers = safeGet<{ total: number; qty: number; count: number; cost: number }>(
+    `SELECT COALESCE(SUM(st.qty * p.selling_price), 0) as total,
+            COALESCE(SUM(st.qty), 0) as qty,
+            COUNT(*) as count,
+            COALESCE(SUM(st.qty * p.cost_price), 0) as cost
+     FROM stock_transfers st
+     JOIN warehouses wt ON wt.id = st.to_warehouse_id
+     JOIN products p ON p.id = st.product_id
+     WHERE p.product_type = 'Finished Good'
+       AND wt.type LIKE '%Retail%'
+       AND st.from_warehouse_id != st.to_warehouse_id
+       AND COALESCE(st.status, '') != 'Cancelled'
+       AND substr(COALESCE(st.received_at, st.created_at), 1, 7) = ? ${branchId ? 'AND wt.branch_id = ?' : ''}`,
+    [currentMonth, ...bArgs],
+    { total: 0, qty: 0, count: 0, cost: 0 }
+  );
+  const periodBranchTransfers = safeGet<{ total: number; qty: number; count: number }>(
+    `SELECT COALESCE(SUM(st.qty * p.selling_price), 0) as total, COALESCE(SUM(st.qty), 0) as qty, COUNT(*) as count
+     FROM stock_transfers st
+     JOIN warehouses wt ON wt.id = st.to_warehouse_id
+     JOIN products p ON p.id = st.product_id
+     WHERE p.product_type = 'Finished Good'
+       AND wt.type LIKE '%Retail%'
+       AND st.from_warehouse_id != st.to_warehouse_id
+       AND COALESCE(st.status, '') != 'Cancelled'
+       AND substr(COALESCE(st.received_at, st.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND wt.branch_id = ?' : ''}`,
+    [dateFrom, dateTo, ...bArgs],
+    { total: 0, qty: 0, count: 0 }
+  );
+
+  // Consolidate Sales Totals (POS Retail + Branch Dispatches + B2B Orders/Dispatches + Branch FG Transfers)
+  const todayB2BTotal = Number((todayB2BDispatches.total + todayCreditOrderSales.total).toFixed(2));
+  const weekB2BTotal = Number((weekB2BDispatches.total + weekCreditOrderSales.total).toFixed(2));
+  const monthB2BTotal = Number((monthB2BDispatches.total + monthCreditOrderSales.total).toFixed(2));
+  const periodB2BTotal = Number((periodB2BDispatches.total + periodCreditOrderSales.total).toFixed(2));
+
+  const todaySales = {
+    total: Number((todayPosSales.total + todayBranchDispatches.total + todayB2BTotal + todayBranchTransfers.total).toFixed(2)),
+    count: todayPosSales.count + todayBranchDispatches.count + todayB2BDispatches.count + todayCreditOrderSales.count + todayBranchTransfers.count,
+  };
+  const weekSales = {
+    total: Number((weekPosSales.total + weekBranchDispatches.total + weekB2BTotal + weekBranchTransfers.total).toFixed(2)),
+    count: weekPosSales.count + weekBranchDispatches.count + weekB2BDispatches.count + weekCreditOrderSales.count + weekBranchTransfers.count,
+  };
+  const monthSales = {
+    total: Number((monthPosSales.total + monthBranchDispatches.total + monthB2BTotal + monthBranchTransfers.total).toFixed(2)),
+    tax: monthPosSales.tax,
+    count: monthPosSales.count + monthBranchDispatches.count + monthB2BDispatches.count + monthCreditOrderSales.count + monthBranchTransfers.count,
+  };
+  const periodSales = {
+    total: Number((periodPosSales.total + periodBranchDispatches.total + periodB2BTotal + periodBranchTransfers.total).toFixed(2)),
+    count: periodPosSales.count + periodBranchDispatches.count + periodB2BDispatches.count + periodCreditOrderSales.count + periodBranchTransfers.count,
+  };
+  const todaySoldUnits = Number((todayPosSales.qty + todayBranchDispatches.qty + todayB2BDispatches.qty + todayCreditOrderSales.qty + todayBranchTransfers.qty).toFixed(2));
+  const periodSoldUnits = Number((periodPosSales.qty + periodBranchDispatches.qty + periodB2BDispatches.qty + periodCreditOrderSales.qty + periodBranchTransfers.qty).toFixed(2));
+
+  // Product lookup for costing/best-sellers across dispatches
+  const productCostLookup = new Map<number, { id: number; name: string; code: string; cost_price: number; image_url: string | null }>();
+  for (const pr of safeAll<any>('SELECT id, name, code, cost_price, image_url FROM products')) {
+    productCostLookup.set(Number(pr.id), {
+      id: Number(pr.id),
+      name: pr.name,
+      code: pr.code,
+      cost_price: Number(pr.cost_price || 0),
+      image_url: pr.image_url || null,
+    });
+  }
 
   const cogsRow = db.prepare(`
     SELECT COALESCE(SUM(i.qty * i.unit_cost), 0) as cogs
@@ -264,6 +532,40 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
     WHERE t.status = 'Completed' AND substr(t.created_at, 1, 7) = ? ${branchId ? 'AND t.branch_id = ?' : ''}
   `).get(currentMonth, ...bArgs) as { cogs: number };
 
+  const monthCreditCogs = safeGet<{ cogs: number }>(
+    `SELECT COALESCE(SUM(ci.qty * COALESCE(p.cost_price, 0)), 0) as cogs
+     FROM credit_order_items ci
+     JOIN credit_orders co ON co.id = ci.order_id
+     LEFT JOIN products p ON p.id = ci.product_id
+     WHERE co.delivery_status != 'Cancelled'
+       AND co.id NOT IN (SELECT credit_order_id FROM dispatch_records WHERE credit_order_id IS NOT NULL)
+       AND substr(COALESCE(co.delivery_date, co.created_at), 1, 7) = ? ${branchId ? 'AND co.branch_id = ?' : ''}`,
+    [currentMonth, ...bArgs],
+    { cogs: 0 }
+  ).cogs;
+
+  let monthDispatchCogs = 0;
+  for (const d of safeAll<any>(
+    `SELECT d.items_json FROM dispatch_records d
+     WHERE COALESCE(d.status, 'Pending') != 'Cancelled'
+       AND substr(COALESCE(d.dispatch_date, d.created_at), 1, 7) = ? ${dB2bBranchClause}`,
+    [currentMonth, ...dB2bBranchArgs]
+  )) {
+    try {
+      const arr = JSON.parse(d.items_json || '[]');
+      if (Array.isArray(arr)) {
+        for (const it of arr) {
+          const prod = productCostLookup.get(Number(it.productId));
+          monthDispatchCogs += Number(it.qty || 0) * Number(prod?.cost_price || 0);
+        }
+      }
+    } catch {
+      // ignore malformed items_json
+    }
+  }
+  const totalMonthCogs = Number((cogsRow.cogs + monthCreditCogs + monthDispatchCogs + monthBranchTransfers.cost).toFixed(2));
+
+  // ---------- 2. EXPENSES & CONSUMPTION ----------
   const totalExpenses = (db.prepare(`
     SELECT COALESCE(SUM(amount), 0) as total FROM expenses
     WHERE status = 'Approved' ${branchClause}
@@ -271,23 +573,387 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
 
   const todayOperatingExpense = (db.prepare(`
     SELECT COALESCE(SUM(amount), 0) as total FROM expenses
-    WHERE status = 'Approved' AND expense_date = ? ${branchClause}
-  `).get(today, ...bArgs) as { total: number }).total;
+    WHERE status = 'Approved' AND substr(expense_date, 1, 10) ${todayCond} ${branchClause}
+  `).get(...todayDates, ...bArgs) as { total: number }).total;
+
+  const yesterdayOperatingExpense = (db.prepare(`
+    SELECT COALESCE(SUM(amount), 0) as total FROM expenses
+    WHERE status = 'Approved' AND substr(expense_date, 1, 10) = ? ${branchClause}
+  `).get(yesterday, ...bArgs) as { total: number }).total;
 
   const weekOperatingExpense = (db.prepare(`
     SELECT COALESCE(SUM(amount), 0) as total FROM expenses
-    WHERE status = 'Approved' AND expense_date BETWEEN ? AND ? ${branchClause}
-  `).get(weekStart, today, ...bArgs) as { total: number }).total;
+    WHERE status = 'Approved' AND substr(expense_date, 1, 10) BETWEEN ? AND ? ${branchClause}
+  `).get(weekStart, weekEnd, ...bArgs) as { total: number }).total;
 
   const monthOperatingExpense = (db.prepare(`
     SELECT COALESCE(SUM(amount), 0) as total FROM expenses
     WHERE status = 'Approved' AND substr(expense_date, 1, 7) = ? ${branchClause}
   `).get(currentMonth, ...bArgs) as { total: number }).total;
 
+  const periodOperatingExpense = (db.prepare(`
+    SELECT COALESCE(SUM(amount), 0) as total FROM expenses
+    WHERE status = 'Approved' AND substr(expense_date, 1, 10) BETWEEN ? AND ? ${branchClause}
+  `).get(dateFrom, dateTo, ...bArgs) as { total: number }).total;
+
+  // Daily Kitchen Consumption
+  const todayKitchen = safeGet<{ total: number; count: number }>(
+    `SELECT COALESCE(SUM(total_cost), 0) as total, COUNT(*) as count
+     FROM kitchen_consumptions
+     WHERE substr(COALESCE(consumption_date, created_at), 1, 10) ${todayCond} ${branchClause}`,
+    [...todayDates, ...bArgs],
+    { total: 0, count: 0 }
+  );
+
+  const yesterdayKitchen = safeGet<{ total: number; count: number }>(
+    `SELECT COALESCE(SUM(total_cost), 0) as total, COUNT(*) as count
+     FROM kitchen_consumptions
+     WHERE substr(COALESCE(consumption_date, created_at), 1, 10) = ? ${branchClause}`,
+    [yesterday, ...bArgs],
+    { total: 0, count: 0 }
+  );
+
+  const weekKitchen = safeGet<{ total: number; count: number }>(
+    `SELECT COALESCE(SUM(total_cost), 0) as total, COUNT(*) as count
+     FROM kitchen_consumptions
+     WHERE substr(COALESCE(consumption_date, created_at), 1, 10) BETWEEN ? AND ? ${branchClause}`,
+    [weekStart, weekEnd, ...bArgs],
+    { total: 0, count: 0 }
+  );
+
+  const monthKitchen = safeGet<{ total: number; count: number }>(
+    `SELECT COALESCE(SUM(total_cost), 0) as total, COUNT(*) as count
+     FROM kitchen_consumptions
+     WHERE substr(COALESCE(consumption_date, created_at), 1, 7) = ? ${branchClause}`,
+    [currentMonth, ...bArgs],
+    { total: 0, count: 0 }
+  );
+
+  const periodKitchen = safeGet<{ total: number; count: number }>(
+    `SELECT COALESCE(SUM(total_cost), 0) as total, COUNT(*) as count
+     FROM kitchen_consumptions
+     WHERE substr(COALESCE(consumption_date, created_at), 1, 10) BETWEEN ? AND ? ${branchClause}`,
+    [dateFrom, dateTo, ...bArgs],
+    { total: 0, count: 0 }
+  );
+
+  const latestKitchenRow = safeGet<{ day: string | null; total: number; count: number }>(
+    `SELECT substr(COALESCE(consumption_date, created_at), 1, 10) as day, COALESCE(SUM(total_cost), 0) as total, COUNT(*) as count
+     FROM kitchen_consumptions
+     WHERE 1=1 ${branchClause}
+     GROUP BY substr(COALESCE(consumption_date, created_at), 1, 10)
+     ORDER BY day DESC
+     LIMIT 1`,
+    [...bArgs],
+    { day: null, total: 0, count: 0 }
+  );
+
+  // Staff Meal Consumption
+  const todayStaffMeal = safeGet<{ total: number; unlinked: number; count: number }>(
+    `SELECT COALESCE(SUM(total_amount), 0) as total,
+            COALESCE(SUM(CASE WHEN expense_id IS NULL THEN total_amount ELSE 0 END), 0) as unlinked,
+            COUNT(*) as count
+     FROM staff_meal_consumptions
+     WHERE COALESCE(status, 'Approved') != 'Rejected' AND substr(COALESCE(meal_date, created_at), 1, 10) ${todayCond} ${branchClause}`,
+    [...todayDates, ...bArgs],
+    { total: 0, unlinked: 0, count: 0 }
+  );
+  const yesterdayStaffMeal = safeGet<{ total: number; count: number }>(
+    `SELECT COALESCE(SUM(total_amount), 0) as total, COUNT(*) as count
+     FROM staff_meal_consumptions
+     WHERE COALESCE(status, 'Approved') != 'Rejected' AND substr(COALESCE(meal_date, created_at), 1, 10) = ? ${branchClause}`,
+    [yesterday, ...bArgs],
+    { total: 0, count: 0 }
+  );
+  const weekStaffMeal = safeGet<{ total: number; unlinked: number; count: number }>(
+    `SELECT COALESCE(SUM(total_amount), 0) as total,
+            COALESCE(SUM(CASE WHEN expense_id IS NULL THEN total_amount ELSE 0 END), 0) as unlinked,
+            COUNT(*) as count
+     FROM staff_meal_consumptions
+     WHERE COALESCE(status, 'Approved') != 'Rejected' AND substr(COALESCE(meal_date, created_at), 1, 10) BETWEEN ? AND ? ${branchClause}`,
+    [weekStart, weekEnd, ...bArgs],
+    { total: 0, unlinked: 0, count: 0 }
+  );
+  const monthStaffMeal = safeGet<{ total: number; unlinked: number; count: number }>(
+    `SELECT COALESCE(SUM(total_amount), 0) as total,
+            COALESCE(SUM(CASE WHEN expense_id IS NULL THEN total_amount ELSE 0 END), 0) as unlinked,
+            COUNT(*) as count
+     FROM staff_meal_consumptions
+     WHERE COALESCE(status, 'Approved') != 'Rejected' AND substr(COALESCE(meal_date, created_at), 1, 7) = ? ${branchClause}`,
+    [currentMonth, ...bArgs],
+    { total: 0, unlinked: 0, count: 0 }
+  );
+  const periodStaffMeal = safeGet<{ total: number; unlinked: number; count: number }>(
+    `SELECT COALESCE(SUM(total_amount), 0) as total,
+            COALESCE(SUM(CASE WHEN expense_id IS NULL THEN total_amount ELSE 0 END), 0) as unlinked,
+            COUNT(*) as count
+     FROM staff_meal_consumptions
+     WHERE COALESCE(status, 'Approved') != 'Rejected' AND substr(COALESCE(meal_date, created_at), 1, 10) BETWEEN ? AND ? ${branchClause}`,
+    [dateFrom, dateTo, ...bArgs],
+    { total: 0, unlinked: 0, count: 0 }
+  );
+  const recentStaffMeals = safeAll(
+    `SELECT sm.id, sm.meal_no, sm.meal_date, sm.meal_type, sm.headcount, sm.total_amount, sm.status, sm.recorded_by_name,
+            b.name as branch_name
+     FROM staff_meal_consumptions sm
+     LEFT JOIN branches b ON b.id = sm.branch_id
+     WHERE substr(COALESCE(sm.meal_date, sm.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND sm.branch_id = ?' : ''}
+     ORDER BY sm.meal_date DESC, sm.id DESC
+     LIMIT 6`,
+    [dateFrom, dateTo, ...bArgs]
+  );
+
+  // Maintenance Expenses
+  const todayMaintenance = safeGet<{ total: number; unlinked: number; count: number }>(
+    `SELECT COALESCE(SUM(amount), 0) as total,
+            COALESCE(SUM(CASE WHEN expense_id IS NULL THEN amount ELSE 0 END), 0) as unlinked,
+            COUNT(*) as count
+     FROM maintenance_expenses
+     WHERE COALESCE(status, 'Approved') != 'Rejected' AND substr(COALESCE(service_date, created_at), 1, 10) ${todayCond} ${branchClause}`,
+    [...todayDates, ...bArgs],
+    { total: 0, unlinked: 0, count: 0 }
+  );
+  const weekMaintenance = safeGet<{ total: number; unlinked: number; count: number }>(
+    `SELECT COALESCE(SUM(amount), 0) as total,
+            COALESCE(SUM(CASE WHEN expense_id IS NULL THEN amount ELSE 0 END), 0) as unlinked,
+            COUNT(*) as count
+     FROM maintenance_expenses
+     WHERE COALESCE(status, 'Approved') != 'Rejected' AND substr(COALESCE(service_date, created_at), 1, 10) BETWEEN ? AND ? ${branchClause}`,
+    [weekStart, weekEnd, ...bArgs],
+    { total: 0, unlinked: 0, count: 0 }
+  );
+  const monthMaintenance = safeGet<{ total: number; unlinked: number; count: number }>(
+    `SELECT COALESCE(SUM(amount), 0) as total,
+            COALESCE(SUM(CASE WHEN expense_id IS NULL THEN amount ELSE 0 END), 0) as unlinked,
+            COUNT(*) as count
+     FROM maintenance_expenses
+     WHERE COALESCE(status, 'Approved') != 'Rejected' AND substr(COALESCE(service_date, created_at), 1, 7) = ? ${branchClause}`,
+    [currentMonth, ...bArgs],
+    { total: 0, unlinked: 0, count: 0 }
+  );
+  const periodMaintenance = safeGet<{ total: number; unlinked: number; count: number }>(
+    `SELECT COALESCE(SUM(amount), 0) as total,
+            COALESCE(SUM(CASE WHEN expense_id IS NULL THEN amount ELSE 0 END), 0) as unlinked,
+            COUNT(*) as count
+     FROM maintenance_expenses
+     WHERE COALESCE(status, 'Approved') != 'Rejected' AND substr(COALESCE(service_date, created_at), 1, 10) BETWEEN ? AND ? ${branchClause}`,
+    [dateFrom, dateTo, ...bArgs],
+    { total: 0, unlinked: 0, count: 0 }
+  );
+  const pendingMaintenanceCount = safeGet<{ c: number }>(
+    `SELECT COUNT(*) as c FROM maintenance_expenses WHERE status = 'Pending' ${branchClause}`,
+    bArgs,
+    { c: 0 }
+  ).c;
+
+  // Insurance Policies
+  const insuranceSummary = safeGet<{ active_count: number; total_premium: number; expiring_count: number }>(
+    `SELECT COUNT(*) as active_count,
+            COALESCE(SUM(CASE
+              WHEN payment_frequency = 'Monthly' THEN premium_amount * 12
+              WHEN payment_frequency = 'Quarterly' THEN premium_amount * 4
+              ELSE premium_amount
+            END), 0) as total_premium,
+            COALESCE(SUM(CASE WHEN expiry_date IS NOT NULL AND substr(expiry_date, 1, 10) <= ? THEN 1 ELSE 0 END), 0) as expiring_count
+     FROM insurance_policies
+     WHERE COALESCE(status, 'Active') = 'Active' ${branchClause}`,
+    [shiftDate(30), ...bArgs],
+    { active_count: 0, total_premium: 0, expiring_count: 0 }
+  );
+
+  // Daily Production Records
+  const todayProductionSummary = safeGet<{ produced: number; wastage: number; cost: number; entries: number }>(
+    `SELECT COALESCE(SUM(qty_produced), 0) as produced,
+            COALESCE(SUM(wastage_qty), 0) as wastage,
+            COALESCE(SUM(total_cost), 0) as cost,
+            COUNT(*) as entries
+     FROM daily_production_records
+     WHERE substr(COALESCE(production_date, created_at), 1, 10) ${todayCond} ${branchClause}`,
+    [...todayDates, ...bArgs],
+    { produced: 0, wastage: 0, cost: 0, entries: 0 }
+  );
+  const periodProductionSummary = safeGet<{ produced: number; wastage: number; cost: number; entries: number }>(
+    `SELECT COALESCE(SUM(qty_produced), 0) as produced,
+            COALESCE(SUM(wastage_qty), 0) as wastage,
+            COALESCE(SUM(total_cost), 0) as cost,
+            COUNT(*) as entries
+     FROM daily_production_records
+     WHERE substr(COALESCE(production_date, created_at), 1, 10) BETWEEN ? AND ? ${branchClause}`,
+    [dateFrom, dateTo, ...bArgs],
+    { produced: 0, wastage: 0, cost: 0, entries: 0 }
+  );
+  const recentDailyProduction = safeAll(
+    `SELECT dpr.id, dpr.record_no, dpr.production_date, dpr.qty_produced, dpr.wastage_qty, dpr.unit, dpr.total_cost,
+            dpr.recorded_by_name, p.name as product_name, b.name as branch_name
+     FROM daily_production_records dpr
+     LEFT JOIN products p ON p.id = dpr.product_id
+     LEFT JOIN branches b ON b.id = dpr.branch_id
+     WHERE substr(COALESCE(dpr.production_date, dpr.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND dpr.branch_id = ?' : ''}
+     ORDER BY dpr.production_date DESC, dpr.id DESC
+     LIMIT 6`,
+    [dateFrom, dateTo, ...bArgs]
+  );
+
+  // Store Requests & Stock Issue Orders
+  const storeRequestsSummary = safeGet<{ pending_count: number; period_count: number; period_est_cost: number }>(
+    `SELECT COALESCE(SUM(CASE WHEN status = 'Pending' THEN 1 ELSE 0 END), 0) as pending_count,
+            COALESCE(SUM(CASE WHEN substr(COALESCE(request_date, created_at), 1, 10) BETWEEN ? AND ? THEN 1 ELSE 0 END), 0) as period_count,
+            COALESCE(SUM(CASE WHEN substr(COALESCE(request_date, created_at), 1, 10) BETWEEN ? AND ? THEN total_est_cost ELSE 0 END), 0) as period_est_cost
+     FROM store_requests
+     WHERE 1=1 ${branchClause}`,
+    [dateFrom, dateTo, dateFrom, dateTo, ...bArgs],
+    { pending_count: 0, period_count: 0, period_est_cost: 0 }
+  );
+  const stockIssuesSummary = safeGet<{ period_count: number; period_value: number }>(
+    `SELECT COUNT(*) as period_count, COALESCE(SUM(total_cost), 0) as period_value
+     FROM stock_issue_orders
+     WHERE substr(COALESCE(issue_date, created_at), 1, 10) BETWEEN ? AND ? ${branchClause}`,
+    [dateFrom, dateTo, ...bArgs],
+    { period_count: 0, period_value: 0 }
+  );
+
+  // Goods Received Notes (Purchasing Receipts)
+  const grnSummary = safeGet<{ period_count: number; period_value: number }>(
+    `SELECT COUNT(*) as period_count, COALESCE(SUM(g.total_value), 0) as period_value
+     FROM goods_received_notes g
+     LEFT JOIN warehouses w ON w.id = g.warehouse_id
+     WHERE substr(COALESCE(g.received_date, g.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND w.branch_id = ?' : ''}`,
+    [dateFrom, dateTo, ...bArgs],
+    { period_count: 0, period_value: 0 }
+  );
+
+  // POS & B2B Dispatches Summary
+  const dispatchSummary = safeGet<{
+    total_count: number;
+    pos_count: number;
+    pos_qty: number;
+    pos_amount: number;
+    b2b_count: number;
+    b2b_qty: number;
+    b2b_amount: number;
+    pending_count: number;
+    dispatched_count: number;
+    delivered_count: number;
+    received_count: number;
+    discrepancy_count: number;
+    total_qty: number;
+    total_amount: number;
+  }>(
+    `SELECT COUNT(*) as total_count,
+            COALESCE(SUM(CASE WHEN d.target_type = 'POS' THEN 1 ELSE 0 END), 0) as pos_count,
+            COALESCE(SUM(CASE WHEN d.target_type = 'POS' THEN d.total_qty ELSE 0 END), 0) as pos_qty,
+            COALESCE(SUM(CASE WHEN d.target_type = 'POS' THEN d.total_amount ELSE 0 END), 0) as pos_amount,
+            COALESCE(SUM(CASE WHEN d.target_type = 'CREDIT_CLIENT' THEN 1 ELSE 0 END), 0) as b2b_count,
+            COALESCE(SUM(CASE WHEN d.target_type = 'CREDIT_CLIENT' THEN d.total_qty ELSE 0 END), 0) as b2b_qty,
+            COALESCE(SUM(CASE WHEN d.target_type = 'CREDIT_CLIENT' THEN d.total_amount ELSE 0 END), 0) as b2b_amount,
+            COALESCE(SUM(CASE WHEN d.status = 'Pending' THEN 1 ELSE 0 END), 0) as pending_count,
+            COALESCE(SUM(CASE WHEN d.status = 'Dispatched' THEN 1 ELSE 0 END), 0) as dispatched_count,
+            COALESCE(SUM(CASE WHEN d.status = 'Delivered' THEN 1 ELSE 0 END), 0) as delivered_count,
+            COALESCE(SUM(CASE WHEN d.status = 'Received' THEN 1 ELSE 0 END), 0) as received_count,
+            COALESCE(SUM(CASE WHEN d.status = 'Discrepancy' THEN 1 ELSE 0 END), 0) as discrepancy_count,
+            COALESCE(SUM(d.total_qty), 0) as total_qty,
+            COALESCE(SUM(d.total_amount), 0) as total_amount
+     FROM dispatch_records d
+     WHERE COALESCE(d.status, 'Pending') != 'Cancelled'
+       AND substr(COALESCE(d.dispatch_date, d.created_at), 1, 10) BETWEEN ? AND ? ${dB2bBranchClause}`,
+    [dateFrom, dateTo, ...dB2bBranchArgs],
+    {
+      total_count: 0,
+      pos_count: 0,
+      pos_qty: 0,
+      pos_amount: 0,
+      b2b_count: 0,
+      b2b_qty: 0,
+      b2b_amount: 0,
+      pending_count: 0,
+      dispatched_count: 0,
+      delivered_count: 0,
+      received_count: 0,
+      discrepancy_count: 0,
+      total_qty: 0,
+      total_amount: 0,
+    }
+  );
+  const recentDispatches = safeAll(
+    `SELECT d.id, d.dispatch_no, d.target_type, d.dispatch_date, d.item_summary, d.total_qty, d.total_amount, d.status,
+            b.name as branch_name, c.name as customer_name
+     FROM dispatch_records d
+     LEFT JOIN branches b ON b.id = d.branch_id
+     LEFT JOIN customers c ON c.id = d.customer_id
+     WHERE substr(COALESCE(d.dispatch_date, d.created_at), 1, 10) BETWEEN ? AND ? ${dB2bBranchClause}
+     ORDER BY d.dispatch_date DESC, d.id DESC
+     LIMIT 8`,
+    [dateFrom, dateTo, ...dB2bBranchArgs]
+  );
+
+  // B2B Credit Order Payments / Collections
+  const todayCreditCollections = safeGet<{ total: number; count: number }>(
+    `SELECT COALESCE(SUM(p.amount), 0) as total, COUNT(*) as count
+     FROM credit_order_payments p
+     LEFT JOIN credit_orders co ON co.id = p.order_id
+     WHERE substr(p.created_at, 1, 10) ${todayCond} ${branchId ? 'AND co.branch_id = ?' : ''}`,
+    [...todayDates, ...bArgs],
+    { total: 0, count: 0 }
+  );
+  const weekCreditCollections = safeGet<{ total: number; count: number }>(
+    `SELECT COALESCE(SUM(p.amount), 0) as total, COUNT(*) as count
+     FROM credit_order_payments p
+     LEFT JOIN credit_orders co ON co.id = p.order_id
+     WHERE substr(p.created_at, 1, 10) BETWEEN ? AND ? ${branchId ? 'AND co.branch_id = ?' : ''}`,
+    [weekStart, weekEnd, ...bArgs],
+    { total: 0, count: 0 }
+  );
+  const monthCreditCollections = safeGet<{ total: number; count: number }>(
+    `SELECT COALESCE(SUM(p.amount), 0) as total, COUNT(*) as count
+     FROM credit_order_payments p
+     LEFT JOIN credit_orders co ON co.id = p.order_id
+     WHERE substr(p.created_at, 1, 7) = ? ${branchId ? 'AND co.branch_id = ?' : ''}`,
+    [currentMonth, ...bArgs],
+    { total: 0, count: 0 }
+  );
+  const periodCreditCollections = safeGet<{ total: number; count: number }>(
+    `SELECT COALESCE(SUM(p.amount), 0) as total, COUNT(*) as count
+     FROM credit_order_payments p
+     LEFT JOIN credit_orders co ON co.id = p.order_id
+     WHERE substr(p.created_at, 1, 10) BETWEEN ? AND ? ${branchId ? 'AND co.branch_id = ?' : ''}`,
+    [dateFrom, dateTo, ...bArgs],
+    { total: 0, count: 0 }
+  );
+
+  // Payroll Runs Summary
+  const payrollRunsCount = safeGet<{ c: number }>(
+    `SELECT COUNT(*) as c FROM payroll_runs WHERE 1=1 ${branchClause}`,
+    bArgs,
+    { c: 0 }
+  ).c;
+  const latestPayrollRun = safeGet<{
+    id: number;
+    payroll_no: string;
+    period_month: string;
+    total_gross: number;
+    total_net: number;
+    total_company_cost: number;
+    status: string;
+  } | null>(
+    `SELECT id, payroll_no, period_month, total_gross, total_net, total_company_cost, status
+     FROM payroll_runs
+     WHERE 1=1 ${branchClause}
+     ORDER BY period_month DESC, id DESC
+     LIMIT 1`,
+    bArgs,
+    null
+  );
+
+  // Consolidated Total Expenses
+  const todayTotalExpense = Number((todayOperatingExpense + todayKitchen.total + todayStaffMeal.unlinked + todayMaintenance.unlinked).toFixed(2));
+  const weekTotalExpense = Number((weekOperatingExpense + weekKitchen.total + weekStaffMeal.unlinked + weekMaintenance.unlinked).toFixed(2));
+  const monthTotalExpense = Number((monthOperatingExpense + monthKitchen.total + monthStaffMeal.unlinked + monthMaintenance.unlinked).toFixed(2));
+  const periodTotalExpense = Number((periodOperatingExpense + periodKitchen.total + periodStaffMeal.unlinked + periodMaintenance.unlinked).toFixed(2));
+
   const monthNetSales = Number((monthSales.total - monthSales.tax).toFixed(2));
-  const grossProfit = Number((monthNetSales - cogsRow.cogs).toFixed(2));
+  const grossProfit = Number((monthNetSales - totalMonthCogs).toFixed(2));
   const grossProfitMargin = monthNetSales > 0 ? Number(((grossProfit / monthNetSales) * 100).toFixed(1)) : 0;
-  const netProfit = Number((grossProfit - totalExpenses).toFixed(2));
+  const netProfit = Number((grossProfit - (totalExpenses + monthKitchen.total + monthStaffMeal.unlinked + monthMaintenance.unlinked)).toFixed(2));
   const netProfitMargin = monthNetSales > 0 ? Number(((netProfit / monthNetSales) * 100).toFixed(1)) : 0;
 
   const cashBank = (db.prepare(`
@@ -305,6 +971,77 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
     JOIN warehouses w ON w.id = inv.warehouse_id
     WHERE inv.qty_on_hand > 0 ${branchId ? 'AND w.branch_id = ?' : ''}
   `).get(...bArgs) as { total: number }).total;
+
+  // Detailed Inventory & Stock Activity Summary
+  const invTotalsByType = safeGet<{
+    total_qty: number;
+    finished_qty: number;
+    finished_value: number;
+    raw_qty: number;
+    raw_value: number;
+    batch_count: number;
+  }>(
+    `SELECT COALESCE(SUM(inv.qty_on_hand), 0) as total_qty,
+            COALESCE(SUM(CASE WHEN p.product_type = 'Finished Good' THEN inv.qty_on_hand ELSE 0 END), 0) as finished_qty,
+            COALESCE(SUM(CASE WHEN p.product_type = 'Finished Good' THEN inv.qty_on_hand * inv.unit_cost ELSE 0 END), 0) as finished_value,
+            COALESCE(SUM(CASE WHEN p.product_type != 'Finished Good' THEN inv.qty_on_hand ELSE 0 END), 0) as raw_qty,
+            COALESCE(SUM(CASE WHEN p.product_type != 'Finished Good' THEN inv.qty_on_hand * inv.unit_cost ELSE 0 END), 0) as raw_value,
+            COUNT(*) as batch_count
+     FROM inventory inv
+     JOIN warehouses w ON w.id = inv.warehouse_id
+     JOIN products p ON p.id = inv.product_id
+     WHERE inv.qty_on_hand > 0 ${branchId ? 'AND w.branch_id = ?' : ''}`,
+    bArgs,
+    { total_qty: 0, finished_qty: 0, finished_value: 0, raw_qty: 0, raw_value: 0, batch_count: 0 }
+  );
+  const periodMovementStats = safeGet<{
+    move_count: number;
+    added_qty: number;
+    deducted_qty: number;
+  }>(
+    `SELECT COUNT(*) as move_count,
+            COALESCE(SUM(CASE WHEN m.qty_change > 0 THEN m.qty_change ELSE 0 END), 0) as added_qty,
+            COALESCE(SUM(CASE WHEN m.qty_change < 0 THEN ABS(m.qty_change) ELSE 0 END), 0) as deducted_qty
+     FROM stock_movements m
+     LEFT JOIN warehouses w ON w.id = m.warehouse_id
+     WHERE substr(m.created_at, 1, 10) BETWEEN ? AND ? ${branchId ? 'AND w.branch_id = ?' : ''}`,
+    [dateFrom, dateTo, ...bArgs],
+    { move_count: 0, added_qty: 0, deducted_qty: 0 }
+  );
+  const periodAdjustmentStats = safeGet<{ count: number }>(
+    `SELECT COUNT(*) as count
+     FROM stock_adjustments a
+     LEFT JOIN warehouses w ON w.id = a.warehouse_id
+     WHERE substr(a.created_at, 1, 10) BETWEEN ? AND ? ${branchId ? 'AND w.branch_id = ?' : ''}`,
+    [dateFrom, dateTo, ...bArgs],
+    { count: 0 }
+  );
+  const recentStockMovements = safeAll(
+    `SELECT m.id, m.movement_type, m.qty_change, m.unit_cost, m.reference_type, m.reference_id, m.notes, m.created_at,
+            p.name as product_name, p.unit, w.name as warehouse_name
+     FROM stock_movements m
+     JOIN products p ON p.id = m.product_id
+     LEFT JOIN warehouses w ON w.id = m.warehouse_id
+     WHERE substr(m.created_at, 1, 10) BETWEEN ? AND ? ${branchId ? 'AND w.branch_id = ?' : ''}
+     ORDER BY m.id DESC
+     LIMIT 8`,
+    [dateFrom, dateTo, ...bArgs]
+  );
+
+  const inventorySummary = {
+    totalQtyOnHand: Number(invTotalsByType.total_qty.toFixed(2)),
+    finishedGoodsQty: Number(invTotalsByType.finished_qty.toFixed(2)),
+    finishedGoodsValue: Number(invTotalsByType.finished_value.toFixed(2)),
+    rawMaterialsQty: Number(invTotalsByType.raw_qty.toFixed(2)),
+    rawMaterialsValue: Number(invTotalsByType.raw_value.toFixed(2)),
+    activeBatchCount: invTotalsByType.batch_count,
+    periodMovementsCount: periodMovementStats.move_count,
+    periodAddedQty: Number(periodMovementStats.added_qty.toFixed(2)),
+    periodDeductedQty: Number(periodMovementStats.deducted_qty.toFixed(2)),
+    periodTransfersCount: periodBranchTransfers.count,
+    periodTransfersQty: Number(periodBranchTransfers.qty.toFixed(2)),
+    periodAdjustmentsCount: periodAdjustmentStats.count,
+  };
 
   const lowStockAlerts = db.prepare(`
     SELECT p.id, p.code, p.name, p.unit, p.reorder_level, COALESCE(SUM(inv.qty_on_hand), 0) as qty_on_hand
@@ -337,31 +1074,149 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
     ORDER BY po.id DESC LIMIT 6
   `).all(dateFrom, ...bArgs);
 
-  const bestSellers = db.prepare(`
-    SELECT p.id, p.name, p.code, p.image_url, SUM(i.qty) as total_qty, SUM(i.line_total) as total_revenue
-    FROM pos_transaction_items i
-    JOIN products p ON p.id = i.product_id
-    JOIN pos_transactions t ON t.id = i.transaction_id
-    WHERE t.status = 'Completed' ${branchId ? 'AND t.branch_id = ?' : ''}
-    GROUP BY p.id
-    ORDER BY total_revenue DESC
-    LIMIT 5
-  `).all(...bArgs);
+  // Best Sellers across POS Retail + Branch/B2B Dispatches + B2B Orders + Branch FG Transfers
+  const bestSellerMap = new Map<number, { id: number; name: string; code: string; image_url: string | null; total_qty: number; total_revenue: number }>();
+  const addBestSeller = (pid: number, name: string, code: string, img: string | null, qty: number, rev: number) => {
+    if (!pid || qty <= 0) return;
+    const prev = bestSellerMap.get(pid) || { id: pid, name, code, image_url: img, total_qty: 0, total_revenue: 0 };
+    prev.total_qty = Number((prev.total_qty + qty).toFixed(2));
+    prev.total_revenue = Number((prev.total_revenue + rev).toFixed(2));
+    bestSellerMap.set(pid, prev);
+  };
+
+  for (const row of safeAll<any>(
+    `SELECT p.id, p.name, p.code, p.image_url, SUM(i.qty) as total_qty, SUM(i.line_total) as total_revenue
+     FROM pos_transaction_items i
+     JOIN products p ON p.id = i.product_id
+     JOIN pos_transactions t ON t.id = i.transaction_id
+     WHERE t.status = 'Completed' AND substr(t.created_at, 1, 10) BETWEEN ? AND ? ${branchId ? 'AND t.branch_id = ?' : ''}
+     GROUP BY p.id`,
+    [dateFrom, dateTo, ...bArgs]
+  )) {
+    addBestSeller(Number(row.id), row.name, row.code, row.image_url, Number(row.total_qty), Number(row.total_revenue));
+  }
+  for (const row of safeAll<any>(
+    `SELECT p.id, p.name, p.code, p.image_url, SUM(ci.qty) as total_qty, SUM(ci.line_total) as total_revenue
+     FROM credit_order_items ci
+     JOIN credit_orders co ON co.id = ci.order_id
+     JOIN products p ON p.id = ci.product_id
+     WHERE co.delivery_status != 'Cancelled'
+       AND co.id NOT IN (SELECT credit_order_id FROM dispatch_records WHERE credit_order_id IS NOT NULL)
+       AND substr(COALESCE(co.delivery_date, co.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND co.branch_id = ?' : ''}
+     GROUP BY p.id`,
+    [dateFrom, dateTo, ...bArgs]
+  )) {
+    addBestSeller(Number(row.id), row.name, row.code, row.image_url, Number(row.total_qty), Number(row.total_revenue));
+  }
+  for (const d of safeAll<any>(
+    `SELECT d.items_json FROM dispatch_records d
+     WHERE COALESCE(d.status, 'Pending') != 'Cancelled'
+       AND substr(COALESCE(d.dispatch_date, d.created_at), 1, 10) BETWEEN ? AND ? ${dB2bBranchClause}`,
+    [dateFrom, dateTo, ...dB2bBranchArgs]
+  )) {
+    try {
+      const arr = JSON.parse(d.items_json || '[]');
+      if (Array.isArray(arr)) {
+        for (const it of arr) {
+          const pid = Number(it.productId || 0);
+          const prod = productCostLookup.get(pid);
+          addBestSeller(
+            pid,
+            prod?.name || String(it.productName || 'Item'),
+            prod?.code || '',
+            prod?.image_url || null,
+            Number(it.qty || 0),
+            Number(it.lineTotal || 0)
+          );
+        }
+      }
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+  for (const st of safeAll<any>(
+    `SELECT p.id, p.name, p.code, p.image_url, SUM(st.qty) as total_qty, SUM(st.qty * p.selling_price) as total_revenue
+     FROM stock_transfers st
+     JOIN warehouses wt ON wt.id = st.to_warehouse_id
+     JOIN products p ON p.id = st.product_id
+     WHERE p.product_type = 'Finished Good' AND wt.type LIKE '%Retail%' AND st.from_warehouse_id != st.to_warehouse_id
+       AND COALESCE(st.status, '') != 'Cancelled'
+       AND substr(COALESCE(st.received_at, st.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND wt.branch_id = ?' : ''}
+     GROUP BY p.id`,
+    [dateFrom, dateTo, ...bArgs]
+  )) {
+    addBestSeller(Number(st.id), st.name, st.code, st.image_url, Number(st.total_qty), Number(st.total_revenue));
+  }
+  const bestSellers = Array.from(bestSellerMap.values())
+    .sort((a, b) => (b.total_revenue - a.total_revenue) || (b.total_qty - a.total_qty))
+    .slice(0, 6);
 
   const attendanceSummary = db.prepare(`
-    SELECT status, COUNT(*) as count FROM attendance WHERE work_date = ? GROUP BY status
-  `).all(today);
+    SELECT status, COUNT(*) as count FROM attendance WHERE work_date ${todayCond} GROUP BY status
+  `).all(...todayDates);
 
   const customerBalances = (db.prepare('SELECT COALESCE(SUM(balance), 0) as total FROM customers').get() as { total: number }).total;
   const supplierBalances = (db.prepare('SELECT COALESCE(SUM(balance), 0) as total FROM suppliers').get() as { total: number }).total;
 
-  const salesChart = db.prepare(`
-    SELECT substr(created_at, 1, 10) as day, SUM(total_amount) as revenue, COUNT(*) as orders
-    FROM pos_transactions
-    WHERE status = 'Completed' AND substr(created_at, 1, 10) BETWEEN ? AND ? ${branchClause}
-    GROUP BY substr(created_at, 1, 10)
-    ORDER BY day ASC
-  `).all(dateFrom, dateTo, ...bArgs);
+  // Consolidated Sales Performance Chart (POS Retail + Branch Dispatches + B2B Orders/Dispatches + Branch Transfers)
+  const chartMap = new Map<string, { day: string; revenue: number; posRevenue: number; branchRevenue: number; b2bRevenue: number; orders: number }>();
+  const addChartPoint = (day: string, channel: 'pos' | 'branch' | 'b2b', amount: number, count: number) => {
+    if (!day) return;
+    const prev = chartMap.get(day) || { day, revenue: 0, posRevenue: 0, branchRevenue: 0, b2bRevenue: 0, orders: 0 };
+    prev.revenue = Number((prev.revenue + amount).toFixed(2));
+    if (channel === 'pos') prev.posRevenue = Number((prev.posRevenue + amount).toFixed(2));
+    else if (channel === 'branch') prev.branchRevenue = Number((prev.branchRevenue + amount).toFixed(2));
+    else prev.b2bRevenue = Number((prev.b2bRevenue + amount).toFixed(2));
+    prev.orders += count;
+    chartMap.set(day, prev);
+  };
+  for (const r of safeAll<any>(
+    `SELECT substr(created_at, 1, 10) as day, SUM(total_amount) as revenue, COUNT(*) as orders
+     FROM pos_transactions
+     WHERE status = 'Completed' AND substr(created_at, 1, 10) BETWEEN ? AND ? ${branchClause}
+     GROUP BY substr(created_at, 1, 10)`,
+    [dateFrom, dateTo, ...bArgs]
+  )) {
+    addChartPoint(r.day, 'pos', Number(r.revenue || 0), Number(r.orders || 0));
+  }
+  for (const r of safeAll<any>(
+    `SELECT substr(COALESCE(d.dispatch_date, d.created_at), 1, 10) as day, d.target_type,
+            SUM(d.total_amount) as revenue, COUNT(*) as orders
+     FROM dispatch_records d
+     WHERE COALESCE(d.status, 'Pending') != 'Cancelled'
+       AND substr(COALESCE(d.dispatch_date, d.created_at), 1, 10) BETWEEN ? AND ? ${dB2bBranchClause}
+     GROUP BY substr(COALESCE(d.dispatch_date, d.created_at), 1, 10), d.target_type`,
+    [dateFrom, dateTo, ...dB2bBranchArgs]
+  )) {
+    addChartPoint(r.day, r.target_type === 'POS' ? 'branch' : 'b2b', Number(r.revenue || 0), Number(r.orders || 0));
+  }
+  for (const r of safeAll<any>(
+    `SELECT substr(COALESCE(co.delivery_date, co.created_at), 1, 10) as day,
+            SUM(co.total_amount) as revenue, COUNT(*) as orders
+     FROM credit_orders co
+     WHERE co.delivery_status != 'Cancelled'
+       AND co.id NOT IN (SELECT credit_order_id FROM dispatch_records WHERE credit_order_id IS NOT NULL)
+       AND substr(COALESCE(co.delivery_date, co.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND co.branch_id = ?' : ''}
+     GROUP BY substr(COALESCE(co.delivery_date, co.created_at), 1, 10)`,
+    [dateFrom, dateTo, ...bArgs]
+  )) {
+    addChartPoint(r.day, 'b2b', Number(r.revenue || 0), Number(r.orders || 0));
+  }
+  for (const r of safeAll<any>(
+    `SELECT substr(COALESCE(st.received_at, st.created_at), 1, 10) as day,
+            SUM(st.qty * p.selling_price) as revenue, COUNT(*) as orders
+     FROM stock_transfers st
+     JOIN warehouses wt ON wt.id = st.to_warehouse_id
+     JOIN products p ON p.id = st.product_id
+     WHERE p.product_type = 'Finished Good' AND wt.type LIKE '%Retail%' AND st.from_warehouse_id != st.to_warehouse_id
+       AND COALESCE(st.status, '') != 'Cancelled'
+       AND substr(COALESCE(st.received_at, st.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND wt.branch_id = ?' : ''}
+     GROUP BY substr(COALESCE(st.received_at, st.created_at), 1, 10)`,
+    [dateFrom, dateTo, ...bArgs]
+  )) {
+    addChartPoint(r.day, 'branch', Number(r.revenue || 0), Number(r.orders || 0));
+  }
+  const salesChart = Array.from(chartMap.values()).sort((a, b) => a.day.localeCompare(b.day));
 
   const inventoryMovementChart = db.prepare(`
     SELECT c.name as category, COALESCE(SUM(inv.qty_on_hand * inv.unit_cost), 0) as value
@@ -372,75 +1227,243 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
     ORDER BY value DESC
   `).all();
 
-  const recentTransactions = db.prepare(`
-    SELECT t.id, t.receipt_no, t.total_amount, t.payment_method, t.status, t.created_at,
-           b.name as branch_name, u.full_name as cashier_name, c.name as customer_name
-    FROM pos_transactions t
-    JOIN branches b ON b.id = t.branch_id
-    JOIN users u ON u.id = t.cashier_id
-    LEFT JOIN customers c ON c.id = t.customer_id
-    WHERE 1=1 ${branchId ? 'AND t.branch_id = ?' : ''}
-    ORDER BY t.id DESC LIMIT 8
-  `).all(...bArgs);
+  // Recent Sales combining POS Retail + Branch Dispatches + B2B Orders/Dispatches
+  const posRecent = safeAll<any>(
+    `SELECT 'pos-' || t.id as uid, t.receipt_no, t.total_amount, t.payment_method, t.status, t.created_at,
+            b.name as branch_name, u.full_name as cashier_name, c.name as customer_name,
+            'POS Retail' as channel,
+            COALESCE((SELECT SUM(i.qty) FROM pos_transaction_items i WHERE i.transaction_id = t.id), 0) as total_qty
+     FROM pos_transactions t
+     JOIN branches b ON b.id = t.branch_id
+     JOIN users u ON u.id = t.cashier_id
+     LEFT JOIN customers c ON c.id = t.customer_id
+     WHERE substr(t.created_at, 1, 10) BETWEEN ? AND ? ${branchId ? 'AND t.branch_id = ?' : ''}
+     ORDER BY t.id DESC LIMIT 6`,
+    [dateFrom, dateTo, ...bArgs]
+  );
+  const dispatchRecent = safeAll<any>(
+    `SELECT 'dsp-' || d.id as uid, d.dispatch_no as receipt_no, d.total_amount,
+            CASE WHEN d.target_type = 'POS' THEN 'Branch Sale Dispatch' ELSE 'B2B Client Dispatch' END as payment_method,
+            d.status, COALESCE(d.dispatch_date, d.created_at) as created_at,
+            COALESCE(b.name, 'HQ / Central') as branch_name,
+            COALESCE(NULLIF(d.dispatched_by_name, ''), 'Dispatch') as cashier_name,
+            c.name as customer_name,
+            CASE WHEN d.target_type = 'POS' THEN 'Branch Dispatch' ELSE 'B2B Dispatch' END as channel,
+            d.total_qty, d.item_summary
+     FROM dispatch_records d
+     LEFT JOIN branches b ON b.id = d.branch_id
+     LEFT JOIN customers c ON c.id = d.customer_id
+     WHERE COALESCE(d.status, 'Pending') != 'Cancelled'
+       AND substr(COALESCE(d.dispatch_date, d.created_at), 1, 10) BETWEEN ? AND ? ${dB2bBranchClause}
+     ORDER BY COALESCE(d.dispatch_date, d.created_at) DESC, d.id DESC LIMIT 6`,
+    [dateFrom, dateTo, ...dB2bBranchArgs]
+  );
+  const creditOrderRecent = safeAll<any>(
+    `SELECT 'cro-' || co.id as uid, co.order_no as receipt_no, co.total_amount,
+            'B2B Credit Order' as payment_method, co.delivery_status as status,
+            COALESCE(co.delivery_date, co.created_at) as created_at,
+            COALESCE(b.name, 'HQ') as branch_name, 'B2B Sales' as cashier_name,
+            c.name as customer_name, 'B2B Order' as channel,
+            COALESCE((SELECT SUM(ci.qty) FROM credit_order_items ci WHERE ci.order_id = co.id), 0) as total_qty
+     FROM credit_orders co
+     JOIN customers c ON c.id = co.customer_id
+     LEFT JOIN branches b ON b.id = co.branch_id
+     WHERE co.delivery_status != 'Cancelled'
+       AND co.id NOT IN (SELECT credit_order_id FROM dispatch_records WHERE credit_order_id IS NOT NULL)
+       AND substr(COALESCE(co.delivery_date, co.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND co.branch_id = ?' : ''}
+     ORDER BY co.id DESC LIMIT 6`,
+    [dateFrom, dateTo, ...bArgs]
+  );
+  const recentTransactions = [...posRecent, ...dispatchRecent, ...creditOrderRecent]
+    .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+    .slice(0, 10);
 
-  const currentDay = new Date().toISOString().slice(0, 10);
-  const todayKitchen = db.prepare(`
-    SELECT COALESCE(SUM(total_cost), 0) as total, COUNT(*) as count
-    FROM kitchen_consumptions
-    WHERE consumption_date = ? ${branchClause}
-  `).get(currentDay, ...bArgs) as { total: number; count: number };
+  // Unified Live System Activity Feed across ALL operational modules
+  const activityFeedRaw = [
+    ...safeAll<any>(
+      `SELECT 'act-pos-' || t.id as id, t.created_at as sort_ts, substr(t.created_at, 1, 10) as date,
+              'POS Sale' as module, 'sales' as pageTarget, t.receipt_no as refNo,
+              COALESCE(c.name, b.name) as title, t.payment_method || ' · ' || b.name as detail,
+              t.total_amount as amount, t.status
+       FROM pos_transactions t
+       LEFT JOIN branches b ON b.id = t.branch_id
+       LEFT JOIN customers c ON c.id = t.customer_id
+       WHERE substr(t.created_at, 1, 10) BETWEEN ? AND ? ${branchId ? 'AND t.branch_id = ?' : ''}
+       ORDER BY t.id DESC LIMIT 6`,
+      [dateFrom, dateTo, ...bArgs]
+    ),
+    ...safeAll<any>(
+      `SELECT 'act-dsp-' || d.id as id, COALESCE(d.created_at, d.dispatch_date) as sort_ts,
+              substr(COALESCE(d.dispatch_date, d.created_at), 1, 10) as date,
+              CASE WHEN d.target_type = 'POS' THEN 'Branch Dispatch (Sold)' ELSE 'B2B Dispatch (Sold)' END as module,
+              CASE WHEN d.target_type = 'POS' THEN 'pos' ELSE 'credit_orders' END as pageTarget,
+              d.dispatch_no as refNo,
+              COALESCE(b.name, c.name, 'Dispatch') as title,
+              d.item_summary || ' (' || d.total_qty || ' qty)' as detail,
+              d.total_amount as amount, d.status
+       FROM dispatch_records d
+       LEFT JOIN branches b ON b.id = d.branch_id
+       LEFT JOIN customers c ON c.id = d.customer_id
+       WHERE substr(COALESCE(d.dispatch_date, d.created_at), 1, 10) BETWEEN ? AND ? ${dB2bBranchClause}
+       ORDER BY d.id DESC LIMIT 6`,
+      [dateFrom, dateTo, ...dB2bBranchArgs]
+    ),
+    ...safeAll<any>(
+      `SELECT 'act-cro-' || co.id as id, co.created_at as sort_ts,
+              substr(COALESCE(co.delivery_date, co.created_at), 1, 10) as date,
+              'B2B Order (Sold)' as module, 'credit_orders' as pageTarget, co.order_no as refNo,
+              c.name as title, COALESCE(b.name, 'HQ') || ' · Paid: ' || co.paid_amount as detail,
+              co.total_amount as amount, co.delivery_status as status
+       FROM credit_orders co
+       JOIN customers c ON c.id = co.customer_id
+       LEFT JOIN branches b ON b.id = co.branch_id
+       WHERE co.delivery_status != 'Cancelled'
+         AND substr(COALESCE(co.delivery_date, co.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND co.branch_id = ?' : ''}
+       ORDER BY co.id DESC LIMIT 6`,
+      [dateFrom, dateTo, ...bArgs]
+    ),
+    ...safeAll<any>(
+      `SELECT 'act-kc-' || kc.id as id, kc.created_at as sort_ts,
+              substr(COALESCE(kc.consumption_date, kc.created_at), 1, 10) as date,
+              'Kitchen Consumption' as module, 'production' as pageTarget, kc.consumption_no as refNo,
+              kc.kitchen_section as title, kc.recorded_by_name || ' · ' || b.name as detail,
+              kc.total_cost as amount, 'Recorded' as status
+       FROM kitchen_consumptions kc
+       JOIN branches b ON b.id = kc.branch_id
+       WHERE substr(COALESCE(kc.consumption_date, kc.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND kc.branch_id = ?' : ''}
+       ORDER BY kc.id DESC LIMIT 6`,
+      [dateFrom, dateTo, ...bArgs]
+    ),
+    ...safeAll<any>(
+      `SELECT 'act-sm-' || sm.id as id, sm.created_at as sort_ts,
+              substr(COALESCE(sm.meal_date, sm.created_at), 1, 10) as date,
+              'Staff Meal' as module, 'expenses' as pageTarget, sm.meal_no as refNo,
+              sm.meal_type || ' (' || sm.headcount || ' staff)' as title, COALESCE(b.name, 'HQ') || ' · ' || sm.recorded_by_name as detail,
+              sm.total_amount as amount, COALESCE(sm.status, 'Approved') as status
+       FROM staff_meal_consumptions sm
+       LEFT JOIN branches b ON b.id = sm.branch_id
+       WHERE substr(COALESCE(sm.meal_date, sm.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND sm.branch_id = ?' : ''}
+       ORDER BY sm.id DESC LIMIT 6`,
+      [dateFrom, dateTo, ...bArgs]
+    ),
+    ...safeAll<any>(
+      `SELECT 'act-dp-' || dpr.id as id, dpr.created_at as sort_ts,
+              substr(COALESCE(dpr.production_date, dpr.created_at), 1, 10) as date,
+              'Daily Production' as module, 'production' as pageTarget, dpr.record_no as refNo,
+              p.name || ' × ' || dpr.qty_produced || ' ' || dpr.unit as title,
+              COALESCE(b.name, 'Bakehouse') || ' · Waste: ' || dpr.wastage_qty as detail,
+              dpr.total_cost as amount, CASE WHEN dpr.add_to_stock = 1 THEN 'Stocked' ELSE 'Logged' END as status
+       FROM daily_production_records dpr
+       JOIN products p ON p.id = dpr.product_id
+       LEFT JOIN branches b ON b.id = dpr.branch_id
+       WHERE substr(COALESCE(dpr.production_date, dpr.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND dpr.branch_id = ?' : ''}
+       ORDER BY dpr.id DESC LIMIT 6`,
+      [dateFrom, dateTo, ...bArgs]
+    ),
+    ...safeAll<any>(
+      `SELECT 'act-inv-' || m.id as id, m.created_at as sort_ts,
+              substr(m.created_at, 1, 10) as date,
+              'Inventory' as module, 'inventory' as pageTarget, COALESCE(m.reference_id, 'MOV-' || m.id) as refNo,
+              p.name || ' (' || CASE WHEN m.qty_change >= 0 THEN '+' ELSE '' END || m.qty_change || ' ' || p.unit || ')' as title,
+              m.movement_type || ' · ' || COALESCE(w.name, 'Warehouse') as detail,
+              ROUND(ABS(m.qty_change) * m.unit_cost, 2) as amount, m.movement_type as status
+       FROM stock_movements m
+       JOIN products p ON p.id = m.product_id
+       LEFT JOIN warehouses w ON w.id = m.warehouse_id
+       WHERE substr(m.created_at, 1, 10) BETWEEN ? AND ? ${branchId ? 'AND w.branch_id = ?' : ''}
+       ORDER BY m.id DESC LIMIT 6`,
+      [dateFrom, dateTo, ...bArgs]
+    ),
+    ...safeAll<any>(
+      `SELECT 'act-iss-' || s.id as id, s.created_at as sort_ts,
+              substr(COALESCE(s.issue_date, s.created_at), 1, 10) as date,
+              'Stock Issue' as module, 'stock_issuing' as pageTarget, s.issue_number as refNo,
+              s.department_name || ' · ' || s.recipient_name as title, COALESCE(b.name, 'Store') as detail,
+              s.total_cost as amount, s.status
+       FROM stock_issue_orders s
+       LEFT JOIN branches b ON b.id = s.branch_id
+       WHERE substr(COALESCE(s.issue_date, s.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND s.branch_id = ?' : ''}
+       ORDER BY s.id DESC LIMIT 5`,
+      [dateFrom, dateTo, ...bArgs]
+    ),
+    ...safeAll<any>(
+      `SELECT 'act-grn-' || g.id as id, g.created_at as sort_ts,
+              substr(COALESCE(g.received_date, g.created_at), 1, 10) as date,
+              'Goods Received' as module, 'stock_receiving' as pageTarget, g.grn_number as refNo,
+              COALESCE(s.name, 'Supplier') as title, COALESCE(w.name, 'Store') as detail,
+              g.total_value as amount, 'Received' as status
+       FROM goods_received_notes g
+       LEFT JOIN suppliers s ON s.id = g.supplier_id
+       LEFT JOIN warehouses w ON w.id = g.warehouse_id
+       WHERE substr(COALESCE(g.received_date, g.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND w.branch_id = ?' : ''}
+       ORDER BY g.id DESC LIMIT 5`,
+      [dateFrom, dateTo, ...bArgs]
+    ),
+    ...safeAll<any>(
+      `SELECT 'act-exp-' || e.id as id, e.created_at as sort_ts,
+              substr(COALESCE(e.expense_date, e.created_at), 1, 10) as date,
+              'Expense' as module, 'expenses' as pageTarget, e.expense_no as refNo,
+              e.category || ' · ' || e.description as title, COALESCE(b.name, 'HQ') as detail,
+              e.amount, e.status
+       FROM expenses e
+       LEFT JOIN branches b ON b.id = e.branch_id
+       WHERE substr(COALESCE(e.expense_date, e.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND e.branch_id = ?' : ''}
+       ORDER BY e.id DESC LIMIT 5`,
+      [dateFrom, dateTo, ...bArgs]
+    ),
+    ...safeAll<any>(
+      `SELECT 'act-mnt-' || me.id as id, me.created_at as sort_ts,
+              substr(COALESCE(me.service_date, me.created_at), 1, 10) as date,
+              'Maintenance' as module, 'maintenance_expenses' as pageTarget, me.maintenance_no as refNo,
+              me.asset_name || ' · ' || me.category as title, COALESCE(me.vendor_name, 'Service') as detail,
+              me.amount, me.status
+       FROM maintenance_expenses me
+       WHERE substr(COALESCE(me.service_date, me.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND me.branch_id = ?' : ''}
+       ORDER BY me.id DESC LIMIT 5`,
+      [dateFrom, dateTo, ...bArgs]
+    ),
+  ];
 
-  const weekKitchen = db.prepare(`
-    SELECT COALESCE(SUM(total_cost), 0) as total, COUNT(*) as count
-    FROM kitchen_consumptions
-    WHERE consumption_date BETWEEN ? AND ? ${branchClause}
-  `).get(weekStart, currentDay, ...bArgs) as { total: number; count: number };
+  const recentActivityFeed = activityFeedRaw
+    .sort((a, b) => String(b.sort_ts || b.date || '').localeCompare(String(a.sort_ts || a.date || '')))
+    .slice(0, 15);
 
-  const monthKitchen = db.prepare(`
-    SELECT COALESCE(SUM(total_cost), 0) as total, COUNT(*) as count
-    FROM kitchen_consumptions
-    WHERE substr(consumption_date, 1, 7) = ? ${branchClause}
-  `).get(currentMonth, ...bArgs) as { total: number; count: number };
+  const dailyKitchenConsumptions = safeAll(
+    `SELECT kc.id, kc.consumption_no, kc.consumption_date, kc.kitchen_section, kc.recorded_by_name, kc.total_cost,
+            b.name as branch_name,
+            (SELECT COUNT(*) FROM kitchen_consumption_items kci WHERE kci.consumption_id = kc.id) as item_count,
+            (SELECT GROUP_CONCAT(p.name || ' (' || kci.qty || ' ' || kci.unit || ')', ', ')
+             FROM kitchen_consumption_items kci JOIN products p ON p.id = kci.product_id
+             WHERE kci.consumption_id = kc.id) as items_summary
+     FROM kitchen_consumptions kc
+     JOIN branches b ON b.id = kc.branch_id
+     WHERE substr(COALESCE(kc.consumption_date, kc.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND kc.branch_id = ?' : ''}
+     ORDER BY kc.consumption_date DESC, kc.id DESC
+     LIMIT 10`,
+    [dateFrom, dateTo, ...bArgs]
+  );
 
-  const periodKitchen = db.prepare(`
-    SELECT COALESCE(SUM(total_cost), 0) as total, COUNT(*) as count
-    FROM kitchen_consumptions
-    WHERE consumption_date BETWEEN ? AND ? ${branchClause}
-  `).get(dateFrom, dateTo, ...bArgs) as { total: number; count: number };
+  const kitchenMaterialsSummary = safeAll(
+    `SELECT p.id, p.name as product_name, kci.unit,
+            SUM(kci.qty) as total_qty, SUM(kci.line_total) as total_cost
+     FROM kitchen_consumption_items kci
+     JOIN kitchen_consumptions kc ON kc.id = kci.consumption_id
+     JOIN products p ON p.id = kci.product_id
+     WHERE substr(COALESCE(kc.consumption_date, kc.created_at), 1, 10) BETWEEN ? AND ? ${branchId ? 'AND kc.branch_id = ?' : ''}
+     GROUP BY p.id, p.name, kci.unit
+     ORDER BY total_cost DESC
+     LIMIT 6`,
+    [dateFrom, dateTo, ...bArgs]
+  );
 
-  const dailyKitchenConsumptions = db.prepare(`
-    SELECT kc.id, kc.consumption_no, kc.consumption_date, kc.kitchen_section, kc.recorded_by_name, kc.total_cost,
-           b.name as branch_name,
-           (SELECT COUNT(*) FROM kitchen_consumption_items kci WHERE kci.consumption_id = kc.id) as item_count,
-           (SELECT GROUP_CONCAT(p.name || ' (' || kci.qty || ' ' || kci.unit || ')', ', ')
-            FROM kitchen_consumption_items kci JOIN products p ON p.id = kci.product_id
-            WHERE kci.consumption_id = kc.id) as items_summary
-    FROM kitchen_consumptions kc
-    JOIN branches b ON b.id = kc.branch_id
-    WHERE kc.consumption_date BETWEEN ? AND ? ${branchId ? 'AND kc.branch_id = ?' : ''}
-    ORDER BY kc.consumption_date DESC, kc.id DESC
-    LIMIT 6
-  `).all(dateFrom, dateTo, ...bArgs);
-
-  const kitchenMaterialsSummary = db.prepare(`
-    SELECT p.id, p.name as product_name, kci.unit,
-           SUM(kci.qty) as total_qty, SUM(kci.line_total) as total_cost
-    FROM kitchen_consumption_items kci
-    JOIN kitchen_consumptions kc ON kc.id = kci.consumption_id
-    JOIN products p ON p.id = kci.product_id
-    WHERE kc.consumption_date BETWEEN ? AND ? ${branchId ? 'AND kc.branch_id = ?' : ''}
-    GROUP BY p.id, p.name, kci.unit
-    ORDER BY total_cost DESC
-    LIMIT 6
-  `).all(dateFrom, dateTo, ...bArgs);
-
-  const kitchenExpenseByDay = db.prepare(`
-    SELECT consumption_date as day, SUM(total_cost) as total_cost, COUNT(*) as entries
-    FROM kitchen_consumptions
-    WHERE consumption_date BETWEEN ? AND ? ${branchClause}
-    GROUP BY consumption_date
-    ORDER BY consumption_date ASC
-  `).all(dateFrom, dateTo, ...bArgs);
+  const kitchenExpenseByDay = safeAll(
+    `SELECT substr(COALESCE(consumption_date, created_at), 1, 10) as day, SUM(total_cost) as total_cost, COUNT(*) as entries
+     FROM kitchen_consumptions
+     WHERE substr(COALESCE(consumption_date, created_at), 1, 10) BETWEEN ? AND ? ${branchClause}
+     GROUP BY substr(COALESCE(consumption_date, created_at), 1, 10)
+     ORDER BY day ASC`,
+    [dateFrom, dateTo, ...bArgs]
+  );
 
   const rawCreditClients = db.prepare(`
     SELECT c.id, c.code, c.name, c.contact_person, c.phone, c.tin_number, c.credit_limit, c.balance,
@@ -584,22 +1607,44 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
   };
 
   res.json({
+    meta: { today, serverToday, yesterday, weekStart, currentMonth, dateFrom, dateTo },
     kpis: {
       todaySales: todaySales.total,
       todayTransactions: todaySales.count,
+      todaySoldUnits,
       weekSales: weekSales.total,
       weekTransactions: weekSales.count,
       monthSales: monthSales.total,
       monthTransactions: monthSales.count,
+      periodSales: periodSales.total,
+      periodTransactions: periodSales.count,
+      periodSoldUnits,
+      todayPosRetailSales: todayPosSales.total,
+      weekPosRetailSales: weekPosSales.total,
+      monthPosRetailSales: monthPosSales.total,
+      periodPosRetailSales: periodPosSales.total,
+      todayBranchDispatchSales: Number((todayBranchDispatches.total + todayBranchTransfers.total).toFixed(2)),
+      weekBranchDispatchSales: Number((weekBranchDispatches.total + weekBranchTransfers.total).toFixed(2)),
+      monthBranchDispatchSales: Number((monthBranchDispatches.total + monthBranchTransfers.total).toFixed(2)),
+      periodBranchDispatchSales: Number((periodBranchDispatches.total + periodBranchTransfers.total).toFixed(2)),
+      periodBranchDispatchQty: Number((periodBranchDispatches.qty + periodBranchTransfers.qty).toFixed(2)),
+      todayB2BSales: todayB2BTotal,
+      weekB2BSales: weekB2BTotal,
+      monthB2BSales: monthB2BTotal,
+      periodB2BSales: periodB2BTotal,
+      periodB2BQty: Number((periodB2BDispatches.qty + periodCreditOrderSales.qty).toFixed(2)),
       monthNetSales,
-      monthCogs: Number(cogsRow.cogs.toFixed(2)),
+      monthCogs: totalMonthCogs,
       totalExpenses,
       todayOperatingExpense,
+      yesterdayOperatingExpense,
       weekOperatingExpense,
       monthOperatingExpense,
-      todayTotalExpense: Number((todayOperatingExpense + todayKitchen.total).toFixed(2)),
-      weekTotalExpense: Number((weekOperatingExpense + weekKitchen.total).toFixed(2)),
-      monthTotalExpense: Number((monthOperatingExpense + monthKitchen.total).toFixed(2)),
+      periodOperatingExpense,
+      todayTotalExpense,
+      weekTotalExpense,
+      monthTotalExpense,
+      periodTotalExpense,
       grossProfit,
       grossProfitMargin,
       netProfit,
@@ -612,19 +1657,81 @@ coreRouter.get('/dashboard', requireAuth, requirePermission('dashboard', 'view')
       supplierBalances,
       todayKitchenExpense: todayKitchen.total,
       todayKitchenEntries: todayKitchen.count,
+      yesterdayKitchenExpense: yesterdayKitchen.total,
+      yesterdayKitchenEntries: yesterdayKitchen.count,
       weekKitchenExpense: weekKitchen.total,
       weekKitchenEntries: weekKitchen.count,
       monthKitchenExpense: monthKitchen.total,
       monthKitchenEntries: monthKitchen.count,
       periodKitchenExpense: periodKitchen.total,
       periodKitchenEntries: periodKitchen.count,
+      latestKitchenDate: latestKitchenRow.day,
+      latestKitchenExpense: latestKitchenRow.total,
+      latestKitchenEntries: latestKitchenRow.count,
+      todayStaffMealExpense: todayStaffMeal.total,
+      todayStaffMealEntries: todayStaffMeal.count,
+      yesterdayStaffMealExpense: yesterdayStaffMeal.total,
+      weekStaffMealExpense: weekStaffMeal.total,
+      monthStaffMealExpense: monthStaffMeal.total,
+      periodStaffMealExpense: periodStaffMeal.total,
+      periodStaffMealEntries: periodStaffMeal.count,
+      todayMaintenanceExpense: todayMaintenance.total,
+      weekMaintenanceExpense: weekMaintenance.total,
+      monthMaintenanceExpense: monthMaintenance.total,
+      periodMaintenanceExpense: periodMaintenance.total,
+      periodMaintenanceEntries: periodMaintenance.count,
+      pendingMaintenanceCount,
+      activeInsuranceCount: insuranceSummary.active_count,
+      insuranceAnnualPremium: Number(Number(insuranceSummary.total_premium || 0).toFixed(2)),
+      expiringInsuranceCount: insuranceSummary.expiring_count,
+      todayProducedUnits: todayProductionSummary.produced,
+      periodProducedUnits: periodProductionSummary.produced,
+      periodProductionCost: periodProductionSummary.cost,
+      periodWastageQty: periodProductionSummary.wastage,
+      periodProductionEntries: periodProductionSummary.entries,
+      pendingStoreRequests: storeRequestsSummary.pending_count,
+      periodStoreRequests: storeRequestsSummary.period_count,
+      periodStoreRequestsValue: storeRequestsSummary.period_est_cost,
+      periodStockIssues: stockIssuesSummary.period_count,
+      periodStockIssueValue: stockIssuesSummary.period_value,
+      periodGrnCount: grnSummary.period_count,
+      periodGrnValue: grnSummary.period_value,
+      todayCreditCollections: todayCreditCollections.total,
+      weekCreditCollections: weekCreditCollections.total,
+      monthCreditCollections: monthCreditCollections.total,
+      periodCreditCollections: periodCreditCollections.total,
+      periodCreditCollectionsCount: periodCreditCollections.count,
+      payrollRunsCount,
       permanentMonthlyExpense: permTotalMonthly,
       permanentFacilitiesMonthly: permFacilitiesMonthly,
     },
     permanentExpenseSummary,
+    inventorySummary,
+    recentStockMovements,
+    dispatchSummary: {
+      totalCount: dispatchSummary.total_count,
+      posCount: dispatchSummary.pos_count,
+      posQty: dispatchSummary.pos_qty,
+      posAmount: dispatchSummary.pos_amount,
+      b2bCount: dispatchSummary.b2b_count,
+      b2bQty: dispatchSummary.b2b_qty,
+      b2bAmount: dispatchSummary.b2b_amount,
+      pendingCount: dispatchSummary.pending_count,
+      dispatchedCount: dispatchSummary.dispatched_count,
+      deliveredCount: dispatchSummary.delivered_count,
+      receivedCount: dispatchSummary.received_count,
+      discrepancyCount: dispatchSummary.discrepancy_count,
+      totalQty: dispatchSummary.total_qty,
+      totalAmount: dispatchSummary.total_amount,
+    },
+    latestPayrollRun,
     lowStockAlerts,
     expiringProducts,
     dailyProduction,
+    recentDailyProduction,
+    recentStaffMeals,
+    recentDispatches,
+    recentActivityFeed,
     bestSellers,
     attendanceSummary,
     salesChart,
@@ -662,7 +1769,7 @@ function getCashierEmployees(branchId: number) {
 coreRouter.get('/pos/catalog', requireAuth, requirePermission('pos', 'view'), (req, res) => {
   const branchId = Number(req.query.branchId || req.authUser!.branch_id);
   const warehouse = db.prepare("SELECT id FROM warehouses WHERE branch_id = ? AND type LIKE '%Retail%' LIMIT 1").get(branchId) as { id: number } | undefined;
-  const whId = warehouse?.id || 1;
+  const whId = warehouse?.id ?? -1;
 
   const products = db.prepare(`
     SELECT p.*, c.name as category_name,
